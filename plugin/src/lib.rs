@@ -349,8 +349,8 @@ fn unsupported_summary(keys: impl Iterator<Item = String>) -> String {
 
 fn task_label(kind: quest::Kind) -> &'static str {
    match kind {
-      quest::Kind::Video => "Video",
-      quest::Kind::Game => "Desktop",
+      quest::Kind::Video => "🍿",
+      quest::Kind::Game => "🎮",
       quest::Kind::Activity => "Activity",
       quest::Kind::Achievement => "Achievement",
       quest::Kind::Stream | quest::Kind::Unsupported => "Unsupported",
@@ -1521,14 +1521,19 @@ mod regression_tests {
       RUNNING.set(true);
       DETAILS.set(true);
       LAST_SCAN.set(now());
+      ACTIVE.set(tasks.to_vec());
+      let status = status_text();
+      assert!(status.contains("🍿 · First: in slot"));
+      assert!(status.contains("🎮 · Third: in slot"));
+      assert!(status.contains("🍿 · Waiting: waiting"));
       let panel = panel_view(&tasks);
       assert_eq!(panel.title, "Phoenix Quests · Running");
       assert_eq!(panel.subtitle, concat!(
          "5 left · ~5m · 2 waiting\n",
          "Slots · Video 2/2 · Game 1/1\n",
-         "Video 0% ~2m · First\n",
-         "Video 50% ~1m · Second\n",
-         "Desktop 0% ~3m · Third\n",
+         "🍿 0% ~2m · First\n",
+         "🍿 50% ~1m · Second\n",
+         "🎮 0% ~3m · Third\n",
          "Waiting · Video 1 · Game 1\n",
          "Scan due in 30s"
       ));
@@ -1617,7 +1622,7 @@ mod regression_tests {
       SCAN.set(Scan::Busy);
       let panel = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
       assert!(panel.subtitle.contains("Scanning…"));
-      assert!(panel.subtitle.contains("Video 0% ~2m"));
+      assert!(panel.subtitle.contains("🍿 0% ~2m"));
       assert!(panel.subtitle.contains("Enrolled quests can continue"));
       SCAN.set(Scan::Failed);
       LAST_SCAN.set(now());
@@ -1634,7 +1639,7 @@ mod regression_tests {
       let mut task = pending("One\nTwo\t三四五六七八九十", quest::Kind::Video, i64::MAX, true);
       task.progress = i64::MAX - 1;
       let line = slot_line(&task, now());
-      assert!(line.starts_with("Video 99% <1m"));
+      assert!(line.starts_with("🍿 99% <1m"));
       assert!(line.chars().count() <= 31 && !line.contains(char::is_control));
       let lane = Lane { held: vec![&task, &task], waiting: vec![] };
       assert_eq!(lane.duration(1, now()), None);
