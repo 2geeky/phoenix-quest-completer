@@ -1,6 +1,6 @@
 # Use the plugin
 
-The plugin exposes a local `/orion` command, a status panel, and settings in Sunbird. The legacy command name also appears in some messages and log entries.
+Phoenix Quests exposes a local `/orion` command, a status panel, and settings in Sunbird. The legacy command name also appears in some messages and log entries.
 
 ## First run
 

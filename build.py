@@ -11,15 +11,15 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parent
 sdk = args.sdk.resolve()
 workspace = root / "cache/build"
-plugin = workspace / "phoenix-quest-completer"
+plugin = workspace / "phoenix-quests"
 if not (sdk / "crates/plugin-pack/src/main.rs").is_file():
     parser.error("The SDK must contain plugin-pack.")
 if "start-game-session" not in (sdk / "wit/discord.wit").read_text():
-    parser.error("The SDK lacks the desktop session extensions required by 0.1.4.")
+    parser.error("The SDK lacks the desktop session extensions required by 0.1.5.")
 workspace.mkdir(parents=True, exist_ok=True)
 sdk_path = (sdk / "crates/sdk").as_posix().replace('"', '\\"')
 (workspace / "Cargo.toml").write_text(
-    '[workspace]\nmembers = ["phoenix-quest-completer"]\nresolver = "3"\n'
+    '[workspace]\nmembers = ["phoenix-quests"]\nresolver = "3"\n'
     '[workspace.package]\nedition = "2024"\npublish = false\n'
     f'[workspace.dependencies]\nsunbird-sdk = {{ path = "{sdk_path}" }}\n'
     '[profile.release]\nopt-level = "z"\nlto = true\npanic = "abort"\nstrip = true\n'
@@ -30,7 +30,7 @@ shutil.copytree(root / "plugin", plugin, dirs_exist_ok=True)
 lock = workspace / "Cargo.lock"
 shutil.copy2(sdk / "plugins/Cargo.lock", lock)
 with lock.open("a") as output:
-    output.write('\n[[package]]\nname = "phoenix-quest-completer"\nversion = "0.1.4"\ndependencies = ["sunbird-sdk"]\n')
+    output.write('\n[[package]]\nname = "phoenix-quests"\nversion = "0.1.5"\ndependencies = ["sunbird-sdk"]\n')
 # Resolve this smaller workspace without upgrading the SDK's locked packages.
 subprocess.run([os.environ.get("CARGO", "cargo"), "+nightly-2026-11-20", "metadata", "--offline", "--format-version", "1"], cwd=workspace, stdout=subprocess.DEVNULL, check=True)
 pack = sdk / "crates/plugin-pack/src/main.rs"

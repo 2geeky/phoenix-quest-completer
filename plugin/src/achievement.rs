@@ -236,13 +236,13 @@ async fn cleanup(app_id: &str, before: &[String], account: u64) {
          Ok(answer) => write(
             Level::Warn,
             &format!(
-               "orion-quests: grant cleanup {id} returned HTTP {}",
+               "phoenix-quests: grant cleanup {id} returned HTTP {}",
                answer.status
             ),
          ),
          Err(err) => write(
             Level::Warn,
-            &format!("orion-quests: grant cleanup {id}: {err}"),
+            &format!("phoenix-quests: grant cleanup {id}: {err}"),
          ),
       }
    }
@@ -253,7 +253,7 @@ fn cleanup_allowed(account: u64, stage: &str) -> bool {
    match check_account(account, stage) {
       Ok(()) => true,
       Err(err) => {
-         write(Level::Warn, &format!("orion-quests: {err}"));
+         write(Level::Warn, &format!("phoenix-quests: {err}"));
          false
       },
    }

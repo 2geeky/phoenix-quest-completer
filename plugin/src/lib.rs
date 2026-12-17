@@ -203,7 +203,7 @@ thread_local! {
 }
 
 fn log(level: Level, text: &str) {
-   write(level, &format!("orion-quests: {text}"));
+   write(level, &format!("phoenix-quests: {text}"));
 }
 
 pub(crate) fn log_info(text: &str) {
@@ -280,7 +280,7 @@ fn status_text() -> String {
    let running = RUNNING.get();
    let scanned = SCANNED.get();
    let mut lines = vec![
-      format!("OrionQuests is {}", if running { "running" } else { "stopped" }),
+      format!("Phoenix Quests is {}", if running { "running" } else { "stopped" }),
       format!(
          "{scanned} quests in the last scan ({} with tasks, {} runnable, {} enrolled)",
          WITH_TASKS.get(),
@@ -421,7 +421,7 @@ fn panel_view() -> Panel {
    }
    Panel {
       image: None,
-      title: "OrionQuests running".to_owned(),
+      title: "Phoenix Quests running".to_owned(),
       subtitle,
       progress: (total > 0).then(|| PanelProgress {
          value: completed as f32 / total as f32,
@@ -439,7 +439,7 @@ fn panel_view() -> Panel {
 
 fn preview_view() -> Panel {
    let mut panel = panel_view();
-   panel.title = "OrionQuests preview".to_owned();
+   panel.title = "Phoenix Quests preview".to_owned();
    if ACTIVE.with_borrow(Vec::is_empty) {
       panel.subtitle = "Status card preview\nStart with /orion start".to_owned();
    }
@@ -723,7 +723,7 @@ async fn claim_done() {
                }
             });
             if Options::load().notify {
-               toast(&format!("OrionQuests claimed {}", active.name));
+               toast(&format!("Phoenix Quests claimed {}", active.name));
             }
          },
          Ok(claim) if claim.captcha => {
@@ -769,7 +769,7 @@ async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
       Ok(()) => {
          done(&active.id, &format!("achievement bypassed ({})", active.name), true);
          if Options::load().notify {
-            toast(&format!("OrionQuests completed {}", active.name));
+            toast(&format!("Phoenix Quests completed {}", active.name));
          }
       },
       Err(err) => done(&active.id, &err, false),
@@ -829,7 +829,7 @@ async fn play_game(active: Active, stamp: u64) {
             next.completed = true;
             next.note = "completed".to_owned();
             if Options::load().notify {
-               toast(&format!("OrionQuests completed {}", next.name));
+               toast(&format!("Phoenix Quests completed {}", next.name));
             }
          } else if next.failures >= MAX_FAILURES {
             next.done = true;
@@ -878,7 +878,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("OrionQuests completed {}", next.name));
+                     toast(&format!("Phoenix Quests completed {}", next.name));
                   }
                }
                store(next);
@@ -924,7 +924,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("OrionQuests completed {}", next.name));
+                     toast(&format!("Phoenix Quests completed {}", next.name));
                   }
                } else if next.progress >= next.target {
                   // Discord expects one last beat marked terminal after the
@@ -975,7 +975,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("OrionQuests completed {}", next.name));
+                     toast(&format!("Phoenix Quests completed {}", next.name));
                   }
                } else if next.progress >= next.target {
                   // Discord expects one last beat marked terminal after the
@@ -1005,7 +1005,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("OrionQuests completed {}", next.name));
+                     toast(&format!("Phoenix Quests completed {}", next.name));
                   }
                   store(next);
                   return;
@@ -1029,7 +1029,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("OrionQuests completed {}", next.name));
+                     toast(&format!("Phoenix Quests completed {}", next.name));
                   }
                   store(next);
                } else if active.failures + 1 >= MAX_FAILURES {
@@ -1161,20 +1161,20 @@ async fn tick() {
    join_all(jobs).await;
 }
 
-struct OrionQuests;
+struct PhoenixQuests;
 
 #[sunbird_sdk::plugin(
    tags: Hook,
    settings: Options,
    grants: [discord_write, http, gateway],
-   description: "Phoenix Quest Completer: desktop play, video and activity progress (OrionQuests port)",
-   version: "0.1.4",
+   description: "Desktop play, video and activity quest progress (OrionQuests fork)",
+   version: "0.1.5",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
    platform: "desktop",
 )]
-impl Plugin for OrionQuests {
+impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
       let command = declare(
          Hook::Command.into(),
@@ -1254,11 +1254,11 @@ impl Plugin for OrionQuests {
       match action.trim().to_lowercase().as_str() {
          "start" => {
             start();
-            Outcome::Reply("OrionQuests started".to_owned())
+            Outcome::Reply("Phoenix Quests started".to_owned())
          },
          "stop" => {
             stop();
-            Outcome::Reply("OrionQuests stopped".to_owned())
+            Outcome::Reply("Phoenix Quests stopped".to_owned())
          },
          "status" => Outcome::Reply(status_text()),
          "types" => Outcome::Reply(match quest_types().await {
@@ -1330,7 +1330,7 @@ impl Plugin for OrionQuests {
       SKIPPED.set(Vec::new());
       STREAM_KEY.set(None);
       LAST_SCAN.set(0);
-      toast("OrionQuests stopped after an account switch. Restart Sunbird before starting again.");
+      toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
    }
 
    async fn setting_changed(key: OptionsKey, _options: Options) {
@@ -1342,10 +1342,10 @@ impl Plugin for OrionQuests {
          return;
       }
       stop();
-      toast("OrionQuests stopped");
+      toast("Phoenix Quests stopped");
    }
 
-   /// The debug shell's `POST /plugins/orion-quests/press` reaches this; with
+   /// The debug shell's `POST /plugins/phoenix-quests/press` reaches this; with
    /// `preview` it shows the card for 15 seconds without running a quest.
    async fn setting_pressed(key: String) {
       if key != "preview" {
@@ -1394,7 +1394,7 @@ mod regression_tests {
       SKIPPED.set(vec!["old skip".to_owned()]);
       STREAM_KEY.set(Some("old channel".to_owned()));
       LAST_SCAN.set(123);
-      let mut callback = std::pin::pin!(OrionQuests::account_switched(123));
+      let mut callback = std::pin::pin!(PhoenixQuests::account_switched(123));
       let mut context = std::task::Context::from_waker(std::task::Waker::noop());
       assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
       assert!(!RUNNING.get());

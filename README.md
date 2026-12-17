@@ -1,4 +1,4 @@
-# Phoenix Quest Completer
+# Phoenix Quests
 
 A Rust/WebAssembly quest plugin for Sunbird Desktop and Discord Phoenix. It reads the signed-in account's quests, reports progress for supported tasks, and shows a status panel with local controls.
 
@@ -23,7 +23,7 @@ Local RPC presence and quest progress are separate. The plugin does not inject n
 ## Get started
 
 1. [Build the plugin](docs/BUILDING.md) with a compatible Sunbird source checkout.
-2. In Sunbird, open Plugins and select **+ File**. Choose the generated Wasm component.
+2. In Sunbird, open Plugins and select **+ File**. Choose the generated `phoenix-quests.wasm` component.
 3. Review the [settings and their defaults](docs/USAGE.md#settings) before starting. Automatic enrollment is enabled by default.
 4. Use `/orion preview` to view the panel without starting the engine.
 5. Use `/orion start` to start. Use `/orion stop` or the panel's Stop button to stop.
@@ -46,4 +46,4 @@ Full quest completion and live behavior on Windows and Linux remain unverified. 
 
 ## License
 
-[MIT](LICENSE). Original copyright notices remain in place. Phoenix Quest Completer builds on nyxxbit's OrionQuests and alunit3's Sunbird Rust port. 2geeky maintains this fork and its extensions. See [credits and attribution](docs/CREDITS.md).
+[MIT](LICENSE). Original copyright notices remain in place. Phoenix Quests builds on nyxxbit's OrionQuests and alunit3's Sunbird Rust port. 2geeky maintains this fork and its extensions. See [credits and attribution](docs/CREDITS.md).

@@ -1,6 +1,6 @@
 # Build and test
 
-Build a Wasm component from this repository and a separate Sunbird checkout. The result is `dist/phoenix-quest-completer.wasm`.
+Build a Wasm component from this repository and a separate Sunbird checkout. The result is `dist/phoenix-quests.wasm`.
 
 ## Host requirements
 
@@ -28,7 +28,7 @@ The script resolves plugin metadata in offline mode. It cannot start from an emp
 
 ## Build the component
 
-Keep the two checkouts separate. For example, place `phoenix-quest-completer` and `sunbird` beside each other. Run this command from the Phoenix Quest Completer checkout:
+Keep the two checkouts separate. For example, place `phoenix-quest-completer` and `sunbird` beside each other. Run this command from the Phoenix Quests source checkout:
 
 ```sh
 CARGO_NET_OFFLINE=true python3 build.py ../sunbird
@@ -40,7 +40,7 @@ The script checks for the host packager and the session API. It then:
 2. Copies the plugin source and the host's plugin toolchain configuration.
 3. Copies the host's plugin lockfile and resolves the smaller workspace offline.
 4. Invokes the host packager with locked dependencies.
-5. Writes the component to `dist/phoenix-quest-completer.wasm`.
+5. Writes the component to `dist/phoenix-quests.wasm`.
 
 The build currently skips the packager's Binaryen optimization stage. It retains component creation and validation. See [build boundaries](ARCHITECTURE.md#build-boundaries).
 
