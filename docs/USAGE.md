@@ -1,6 +1,6 @@
 # Use the plugin
 
-Phoenix Quests exposes a local `/orion` command, a status panel, and settings in Sunbird. Both `/orion` and `/phoenix` commands are available and run the same actions. Keep using `/orion` in existing shortcuts and instructions.
+Use `/phoenix` or `/orion` for the same local commands in Sunbird. Existing `/orion` shortcuts still work.
 
 ## First run
 
@@ -71,6 +71,8 @@ The card opens next to the account controls at the foot of the sidebar. Select *
 | Scan due | Time until the next scan is due. A busy engine can start it later. |
 | New signups blocked | Time in minutes and seconds until this account can try to enroll again. Already enrolled quests can continue. |
 | Done | Completed supported quests out of all supported quests. Failed quests stay in the total. Unsupported tasks stay outside the bar. |
+
+Slot rows send up to 256 characters of each quest name to Sunbird. The host controls how much fits in the sidebar. Some hosts clip long names without an ellipsis. Use `/phoenix status` to read the full name.
 
 For example, two videos with two and five minutes left can share the next five minutes. A third three-minute video can use the first free slot after two minutes. The estimate for all three is about five minutes. A concurrent seven-minute game brings the estimate to seven minutes.
 
