@@ -59,8 +59,6 @@ const MAX_FAILURES: u32 = 5;
 /// Upstream's slider ranges: game 1 to 3, video 1 to 4.
 const MAX_GAME_CONCURRENCY: usize = 3;
 const MAX_VIDEO_CONCURRENCY: usize = 4;
-/// How many characters of a quest name fit in the panel's subtitle.
-const PANEL_NAME: usize = 22;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
@@ -68,6 +66,15 @@ enum Hook {
    Tick,
    Sessions,
    Panel,
+   Details,
+   Close,
+}
+
+#[derive(Clone, Copy)]
+enum Scan {
+   Idle,
+   Busy,
+   Failed,
 }
 
 #[derive(sunbird_sdk::Settings)]
@@ -187,6 +194,8 @@ thread_local! {
    static PAUSED: RefCell<Vec<String>> = RefCell::new(Vec::new());
    static SKIPPED: RefCell<Vec<String>> = RefCell::new(Vec::new());
    static STREAM_KEY: RefCell<Option<String>> = const { RefCell::new(None) };
+   static DETAILS: Cell<bool> = const { Cell::new(false) };
+   static SCAN: Cell<Scan> = const { Cell::new(Scan::Idle) };
    static LAST_SCAN: Cell<u64> = const { Cell::new(0) };
    static SCANNED: Cell<usize> = const { Cell::new(0) };
    static WITH_TASKS: Cell<usize> = const { Cell::new(0) };
@@ -279,6 +288,7 @@ fn done(id: &str, note: &str, completed: bool) {
 fn status_text() -> String {
    let running = RUNNING.get();
    let scanned = SCANNED.get();
+   let stamp = now();
    let mut lines = vec![
       format!("Phoenix Quests is {}", if running { "running" } else { "stopped" }),
       format!(
@@ -293,14 +303,20 @@ fn status_text() -> String {
          lines.push("Nothing queued.".to_owned());
       }
       for active in active_list {
-         let state = if active.done {
+         let state = if is_unsupported(active.kind) {
+            active.key.clone()
+         } else if active.done {
             active.note.clone()
          } else if paused(&active.id, &active.name) {
             "paused".to_owned()
+         } else if running {
+            let slot = if active.started { "in slot" } else { "waiting" };
+            let duration = estimate(remaining(active, stamp));
+            format!("{slot} · {} of {} · {duration}", active.progress, active.target)
          } else {
             format!("{} of {}", active.progress, active.target)
          };
-         lines.push(format!("{}: {state}", active.name));
+         lines.push(format!("{} · {}: {state}", task_label(active.kind), active.name));
       }
    });
    let paused = PAUSED.with_borrow(|paused| paused.clone());
@@ -308,23 +324,6 @@ fn status_text() -> String {
       lines.push(format!("Paused: {}", paused.join(", ")));
    }
    lines.join("\n")
-}
-
-fn percent(progress: i64, target: i64) -> i64 {
-   if target <= 0 {
-      100
-   } else {
-      (progress.clamp(0, target) * 100 / target).clamp(0, 100)
-   }
-}
-
-fn shortened(name: &str, limit: usize) -> String {
-   if name.chars().count() <= limit {
-      return name.to_owned();
-   }
-   let mut short = name.chars().take(limit).collect::<String>();
-   short.push_str("...");
-   short
 }
 
 fn is_unsupported(kind: quest::Kind) -> bool {
@@ -348,102 +347,203 @@ fn unsupported_summary(keys: impl Iterator<Item = String>) -> String {
    summary
 }
 
-/// What the status card shows: the unfinished count, the nearest quest, and
-/// overall completion. Tasks this plugin cannot drive are left out.
+fn task_label(kind: quest::Kind) -> &'static str {
+   match kind {
+      quest::Kind::Video => "Video",
+      quest::Kind::Game => "Desktop",
+      quest::Kind::Activity => "Activity",
+      quest::Kind::Achievement => "Achievement",
+      quest::Kind::Stream | quest::Kind::Unsupported => "Unsupported",
+   }
+}
+
+/// Time to the numeric target, assuming one second of credit per second.
+fn remaining(active: &Active, stamp: u64) -> Option<u64> {
+   if active.failures > 0 || active.progress < 0 || active.progress >= active.target {
+      return None;
+   }
+   match active.key.as_str() {
+      "WATCH_VIDEO" | "WATCH_VIDEO_ON_MOBILE" | "PLAY_ON_DESKTOP" | "PLAY_ACTIVITY" => {
+         let seconds = u64::try_from(active.target - active.progress).ok()?;
+         Some(seconds.max(active.next_due.saturating_sub(stamp).div_ceil(1_000)))
+      },
+      _ => None,
+   }
+}
+
+fn estimate(seconds: Option<u64>) -> String {
+   match seconds {
+      None => "No ETA".to_owned(),
+      Some(s) if s < 60 => "<1m".to_owned(),
+      Some(s) if s < 3_600 => format!("~{}m", s.div_ceil(60)),
+      Some(s) => {
+         let minutes = s.div_ceil(60);
+         format!("~{}h {:02}m", minutes / 60, minutes % 60)
+      },
+   }
+}
+
+#[derive(Default)]
+struct Lane<'a> {
+   held: Vec<&'a Active>,
+   waiting: Vec<&'a Active>,
+}
+
+impl Lane<'_> {
+   fn duration(&self, limit: usize, stamp: u64) -> Option<u64> {
+      if self.held.len() > limit {
+         return None;
+      }
+      let mut slots = vec![0u64; limit];
+      for (slot, active) in slots.iter_mut().zip(&self.held) {
+         *slot = remaining(active, stamp)?;
+      }
+      // Reserve held slots first, even when waiting entries come first in the queue.
+      for active in &self.waiting {
+         let slot = slots.iter_mut().min()?;
+         *slot = slot.checked_add(remaining(active, stamp)?)?;
+      }
+      slots.into_iter().max()
+   }
+}
+
+fn slot_line(active: &Active, stamp: u64) -> String {
+   let label = task_label(active.kind);
+   let progress = if active.target > 0 {
+      let value = i128::from(active.progress.clamp(0, active.target));
+      format!("{}%", value * 100 / i128::from(active.target))
+   } else {
+      "?".to_owned()
+   };
+   let eta = estimate(remaining(active, stamp));
+   let prefix = format!("{label} {progress} {eta} · ");
+   let limit = 30usize.saturating_sub(prefix.chars().count());
+   prefix + &short_name(&active.name, limit)
+}
+
+fn short_name(name: &str, limit: usize) -> String {
+   let mut chars = name.chars().map(|ch| if ch.is_control() { ' ' } else { ch });
+   let mut short: String = chars.by_ref().take(limit).collect();
+   if chars.next().is_some() {
+      short.push('…');
+   }
+   short
+}
+
+fn scan_line(stamp: u64) -> String {
+   if !RUNNING.get() {
+      return "Preview · /phoenix start".to_owned();
+   }
+   let delay = LAST_SCAN.get().saturating_add(SCAN_MS).saturating_sub(stamp);
+   match SCAN.get() {
+      Scan::Busy => "Scanning…".to_owned(),
+      Scan::Failed => format!("Scan failed · Retry due in {}s", delay.div_ceil(1_000)),
+      Scan::Idle if LAST_SCAN.get() == 0 || delay == 0 => "Scan due".to_owned(),
+      Scan::Idle => format!("Scan due in {}s", delay.div_ceil(1_000)),
+   }
+}
+
 #[expect(
    clippy::cast_precision_loss,
    reason = "the panel bar takes a fraction of a small quest count"
 )]
-fn panel_view() -> Panel {
-   let mut total = 0usize;
-   let mut completed = 0usize;
-   let mut failed = 0usize;
-   let mut unsupported = Vec::new();
-   let mut paused_count = 0usize;
-   let mut lead: Option<(String, i64)> = None;
-   ACTIVE.with_borrow(|active_list| {
-      for active in active_list {
-         if is_unsupported(active.kind) {
-            if !active.completed {
-               unsupported.push(active.key.clone());
-            }
-            continue;
+fn panel_view(active_list: &[Active]) -> Panel {
+   let running = RUNNING.get();
+   let expanded = DETAILS.get();
+   let options = Options::load();
+   let video_limit = lane_limit(options.video_concurrency, MAX_VIDEO_CONCURRENCY);
+   let game_limit = lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY);
+   let stamp = now();
+   let mut video = Lane::default();
+   let mut game = Lane::default();
+   let (mut completed, mut failed, mut paused_count) = (0usize, 0usize, 0usize);
+   let mut unsupported = 0;
+   for active in active_list {
+      if is_unsupported(active.kind) {
+         if !active.completed {
+            unsupported += 1;
          }
-         total += 1;
-         if active.completed {
-            completed += 1;
-            continue;
-         }
-         if active.done {
-            failed += 1;
-            continue;
-         }
-         if paused(&active.id, &active.name) {
-            paused_count += 1;
-            continue;
-         }
-         let pct = percent(active.progress, active.target);
-         if lead.as_ref().is_none_or(|(_, best)| pct > *best) {
-            lead = Some((active.name.clone(), pct));
+      } else if active.completed {
+         completed += 1;
+      } else if active.done {
+         failed += 1;
+      } else if paused(&active.id, &active.name) {
+         paused_count += 1;
+      } else {
+         let lane = if active.kind == quest::Kind::Video { &mut video } else { &mut game };
+         if running && active.started {
+            lane.held.push(active);
+         } else {
+            lane.waiting.push(active);
          }
       }
-   });
-   let left = total.saturating_sub(completed + failed);
-   let mut subtitle = if total == 0 {
-      "No quests queued.".to_owned()
-   } else if left == 0 && failed == 0 {
-      "Supported quests completed.".to_owned()
+   }
+   let waiting = video.waiting.len() + game.waiting.len();
+   let left = video.held.len() + game.held.len() + waiting + paused_count;
+   let total = left + completed + failed;
+   let queue = if total == 0 {
+      "Queue empty".to_owned()
    } else if left == 0 {
-      format!("Queue ended: {completed} completed, {failed} failed.")
-   } else if paused_count == left {
-      format!("{left} paused.")
+      if failed == 0 { "Queue complete" } else { "Queue ended" }.to_owned()
+   } else if left == paused_count {
+      format!("Queue paused · {paused_count} left")
+   } else if !running || paused_count > 0 {
+      format!("{left} left · {paused_count} paused")
    } else {
-      format!("{left} left, {completed} completed, {failed} failed")
+      let duration = video.duration(video_limit, stamp)
+         .zip(game.duration(game_limit, stamp))
+         .map(|(v, g)| v.max(g));
+      format!("{left} left · {} · {waiting} waiting", estimate(duration))
    };
-   if let Some((name, pct)) = lead {
-      subtitle.push('\n');
-      subtitle.push_str(&format!("{} {pct}%", shortened(&name, PANEL_NAME)));
-      if left > 1 {
-         subtitle.push_str(&format!(" (+{} more)", left - 1));
+   let mut lines = vec![
+      queue,
+      format!("Slots · Video {}/{video_limit} · Game {}/{game_limit}", video.held.len(), game.held.len()),
+   ];
+   if expanded {
+      for active in video.held.iter().chain(&game.held) {
+         lines.push(slot_line(active, stamp));
+      }
+      if waiting > 0 && running {
+         lines.push(format!("Waiting · Video {} · Game {}", video.waiting.len(), game.waiting.len()));
+      }
+      if !running {
+         lines.push("Preview only · No tasks run".to_owned());
       }
    }
-   let unsupported = unsupported_summary(unsupported.into_iter());
-   if !unsupported.is_empty() {
-      subtitle.push('\n');
-      subtitle.push_str(&unsupported);
-   }
-   if failed > 0 {
-      subtitle.push_str("\nFailure details: /orion status");
-   }
-   let wait = cooldown::until(current_user()).saturating_sub(now());
+   lines.push(scan_line(stamp));
+   let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    if wait > 0 {
-      subtitle.push_str(&format!("\nEnrollment cooldown: {} min", wait.div_ceil(60_000)));
+      lines.push(format!("New signups blocked · {}:{:02}", wait / 60, wait % 60));
+      if expanded {
+         lines.push("Enrolled quests can continue".to_owned());
+      }
    }
+   if unsupported > 0 {
+      lines.push(format!("{unsupported} unsupported"));
+   }
+   if expanded && failed + unsupported > 0 {
+      lines.push("See /phoenix status".to_owned());
+   }
+   let button = |tag: Hook, label: &str| PanelButton {
+      tag: tag.into(),
+      label: label.to_owned(),
+      icon: None,
+      active: false,
+   };
    Panel {
       image: None,
-      title: "Phoenix Quests running".to_owned(),
-      subtitle,
+      title: if running { "Phoenix Quests · Running" } else { "Phoenix Quests · Stopped" }.to_owned(),
+      subtitle: lines.join("\n"),
       progress: (total > 0).then(|| PanelProgress {
          value: completed as f32 / total as f32,
-         start: format!("{completed} completed"),
-         end: format!("{total} quests"),
+         start: format!("{completed}/{total} done"),
+         end: format!("{failed} failed"),
       }),
-      buttons: vec![PanelButton {
-         tag: Hook::Panel.into(),
-         label: "Stop".to_owned(),
-         icon: None,
-         active: false,
-      }],
+      buttons: vec![
+         button(Hook::Details, if expanded { "Less" } else { "Details" }),
+         if running { button(Hook::Panel, "Stop") } else { button(Hook::Close, "Close") },
+      ],
    }
-}
-
-fn preview_view() -> Panel {
-   let mut panel = panel_view();
-   panel.title = "Phoenix Quests preview".to_owned();
-   if ACTIVE.with_borrow(Vec::is_empty) {
-      panel.subtitle = "Status card preview\nStart with /orion start".to_owned();
-   }
-   panel
 }
 
 fn draw_panel() {
@@ -453,15 +553,16 @@ fn draw_panel() {
    if !visible && !PANEL_SHOWN.get() {
       return;
    }
+   if !visible {
+      DETAILS.set(false);
+   }
    PANEL_SHOWN.set(visible);
    PANEL.with_borrow(|panel| {
       let Some(panel) = panel else {
          return;
       };
-      if running {
-         panel.update(Some(&panel_view()));
-      } else if preview {
-         panel.update(Some(&preview_view()));
+      if visible {
+         panel.update(Some(&ACTIVE.with_borrow(|items| panel_view(items))));
       } else {
          panel.update(None);
       }
@@ -469,6 +570,7 @@ fn draw_panel() {
 }
 
 fn start() {
+   DETAILS.set(true);
    RUNNING.set(true);
    PREVIEW_UNTIL.set(0);
    draw_panel();
@@ -723,7 +825,7 @@ async fn claim_done() {
                }
             });
             if Options::load().notify {
-               toast(&format!("Phoenix Quests claimed {}", active.name));
+               toast(&format!("Claimed · {}", short_name(&active.name, 24)));
             }
          },
          Ok(claim) if claim.captcha => {
@@ -769,7 +871,7 @@ async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
       Ok(()) => {
          done(&active.id, &format!("achievement bypassed ({})", active.name), true);
          if Options::load().notify {
-            toast(&format!("Phoenix Quests completed {}", active.name));
+            toast(&format!("Completed · {}", short_name(&active.name, 24)));
          }
       },
       Err(err) => done(&active.id, &err, false),
@@ -829,7 +931,7 @@ async fn play_game(active: Active, stamp: u64) {
             next.completed = true;
             next.note = "completed".to_owned();
             if Options::load().notify {
-               toast(&format!("Phoenix Quests completed {}", next.name));
+               toast(&format!("Completed · {}", short_name(&next.name, 24)));
             }
          } else if next.failures >= MAX_FAILURES {
             next.done = true;
@@ -878,7 +980,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("Phoenix Quests completed {}", next.name));
+                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
                   }
                }
                store(next);
@@ -924,7 +1026,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("Phoenix Quests completed {}", next.name));
+                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
                   }
                } else if next.progress >= next.target {
                   // Discord expects one last beat marked terminal after the
@@ -975,7 +1077,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("Phoenix Quests completed {}", next.name));
+                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
                   }
                } else if next.progress >= next.target {
                   // Discord expects one last beat marked terminal after the
@@ -1005,7 +1107,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("Phoenix Quests completed {}", next.name));
+                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
                   }
                   store(next);
                   return;
@@ -1029,7 +1131,7 @@ async fn process(index: usize, stamp: u64) {
                   next.completed = true;
                   next.note = "completed".to_owned();
                   if options.notify {
-                     toast(&format!("Phoenix Quests completed {}", next.name));
+                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
                   }
                   store(next);
                } else if active.failures + 1 >= MAX_FAILURES {
@@ -1097,9 +1199,14 @@ fn lane_limit(value: f64, cap: usize) -> usize {
 async fn tick() {
    let stamp = now();
    if stamp.saturating_sub(LAST_SCAN.get()) >= SCAN_MS {
+      SCAN.set(Scan::Busy);
+      draw_panel();
       if let Err(err) = refresh().await {
+         SCAN.set(Scan::Failed);
          log(Level::Warn, &format!("scan: {err}"));
          LAST_SCAN.set(stamp);
+      } else {
+         SCAN.set(Scan::Idle);
       }
    }
    claim_done().await;
@@ -1158,6 +1265,9 @@ async fn tick() {
          jobs.push(Box::pin(process(index, stamp)));
       }
    });
+   if !jobs.is_empty() {
+      draw_panel();
+   }
    join_all(jobs).await;
 }
 
@@ -1168,7 +1278,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.1.4",
+   version: "0.1.5",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1336,6 +1446,7 @@ impl Plugin for PhoenixQuests {
       SKIPPED.set(Vec::new());
       STREAM_KEY.set(None);
       LAST_SCAN.set(0);
+      SCAN.set(Scan::Idle);
       toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
    }
 
@@ -1344,11 +1455,24 @@ impl Plugin for PhoenixQuests {
    }
 
    async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
-      if tag != Hook::Panel || !matches!(event, ui_handler::Event::Press) {
+      if !matches!(event, ui_handler::Event::Press) {
          return;
       }
-      stop();
-      toast("Phoenix Quests stopped");
+      match tag {
+         Hook::Details => {
+            DETAILS.set(!DETAILS.get());
+            draw_panel();
+         },
+         Hook::Close if !RUNNING.get() => {
+            PREVIEW_UNTIL.set(0);
+            draw_panel();
+         },
+         Hook::Panel if RUNNING.get() => {
+            stop();
+            toast("Phoenix Quests stopped");
+         },
+         _ => {},
+      }
    }
 
    /// The debug shell's `POST /plugins/phoenix-quests/press` reaches this; with
@@ -1373,6 +1497,151 @@ mod regression_tests {
          next_due: 0, last_post: 0, failures: 0, done: true, completed,
          claimed: false, sealed: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
       }
+   }
+
+   fn pending(name: &str, kind: quest::Kind, seconds: i64, started: bool) -> Active {
+      let key = match kind {
+         quest::Kind::Game => "PLAY_ON_DESKTOP",
+         quest::Kind::Activity => "PLAY_ACTIVITY",
+         quest::Kind::Achievement => "ACHIEVEMENT_IN_ACTIVITY",
+         _ => "WATCH_VIDEO",
+      };
+      Active {
+         key: key.to_owned(), target: seconds, started, done: false,
+         ..item(name, kind, false)
+      }
+   }
+
+   #[test]
+   fn parallel_slots_and_queue_use_the_longer_lane() {
+      use quest::Kind::{Activity, Game, Video};
+      let tasks = [
+         pending("Waiting", Video, 180, false),
+         pending("First", Video, 120, true),
+         Active { progress: 60, ..pending("Second", Video, 120, true) },
+         pending("Third", Game, 180, true),
+         pending("Fourth", Activity, 120, false),
+      ];
+      RUNNING.set(true);
+      DETAILS.set(true);
+      LAST_SCAN.set(now());
+      let panel = panel_view(&tasks);
+      assert_eq!(panel.title, "Phoenix Quests · Running");
+      assert_eq!(panel.subtitle, concat!(
+         "5 left · ~5m · 2 waiting\n",
+         "Slots · Video 2/2 · Game 1/1\n",
+         "Video 0% ~2m · First\n",
+         "Video 50% ~1m · Second\n",
+         "Desktop 0% ~3m · Third\n",
+         "Waiting · Video 1 · Game 1\n",
+         "Scan due in 30s"
+      ));
+      assert_eq!(panel.buttons[1].label, "Stop");
+      assert!(panel.subtitle.lines().all(|line| line.chars().count() <= 31));
+      let videos = panel_view(&tasks[..3]);
+      assert!(videos.subtitle.starts_with("3 left · ~4m · 1 waiting"));
+      DETAILS.set(false);
+      let compact = panel_view(&tasks);
+      assert_eq!(compact.subtitle.lines().count(), 3);
+      assert_eq!(compact.buttons[0].label, "Details");
+      assert_eq!(compact.buttons[1].label, "Stop");
+   }
+
+   #[test]
+   fn uncertain_targets_and_retries_have_no_estimate() {
+      let mut task = pending("Task", quest::Kind::Achievement, 1, true);
+      RUNNING.set(true);
+      DETAILS.set(true);
+      let panel = panel_view(std::slice::from_ref(&task));
+      assert!(panel.subtitle.contains("Game 1/1"));
+      assert!(panel.subtitle.contains("Achievement 0% No ETA"));
+      assert!(panel.subtitle.lines().next().unwrap().contains("No ETA"));
+      task = pending("Task", quest::Kind::Video, 100, true);
+      task.failures = 1;
+      assert_eq!(remaining(&task, now()), None);
+      task.failures = 0;
+      task.progress = 100;
+      assert_eq!(remaining(&task, now()), None);
+      task.progress = 99;
+      task.next_due = now() + 8_500;
+      assert_eq!(remaining(&task, now()), Some(9));
+      task.key = "FUTURE_VIDEO".to_owned();
+      assert_eq!(remaining(&task, now()), None);
+   }
+
+   #[test]
+   fn paused_and_terminal_entries_never_hold_slots() {
+      let tasks = [
+         pending("Paused", quest::Kind::Video, 10, true),
+         Active { started: true, ..item("Done", quest::Kind::Game, true) },
+         Active { started: true, ..item("Failed", quest::Kind::Game, false) },
+      ];
+      PAUSED.set(vec!["paused".to_owned()]);
+      RUNNING.set(true);
+      let panel = panel_view(&tasks);
+      assert!(panel.subtitle.contains("Queue paused · 1 left"));
+      assert!(panel.subtitle.contains("Video 0/2 · Game 0/1"));
+      let bar = panel.progress.unwrap();
+      assert_eq!(bar.start, "1/3 done");
+      assert_eq!(bar.end, "1 failed");
+      assert!(panel_view(&tasks[1..]).subtitle.starts_with("Queue ended"));
+   }
+
+   #[test]
+   fn preview_controls_do_not_start_work_and_stop_frees_slots() {
+      fn press(tag: Hook) {
+         let mut callback = std::pin::pin!(PhoenixQuests::ui_event(tag, ui_handler::Event::Press, ()));
+         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+         assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
+      }
+      PREVIEW_UNTIL.set(now() + 15_000);
+      press(Hook::Details);
+      assert!(DETAILS.get() && PANEL_SHOWN.get() && !RUNNING.get());
+      let preview = panel_view(&[]);
+      assert!(preview.title.contains("Stopped"));
+      assert_eq!(preview.buttons[1].label, "Close");
+      press(Hook::Close);
+      assert!(!PANEL_SHOWN.get() && !DETAILS.get());
+      ACTIVE.set(vec![pending("One", quest::Kind::Video, 30, true)]);
+      start();
+      press(Hook::Details);
+      assert!(!DETAILS.get() && RUNNING.get());
+      press(Hook::Panel);
+      assert!(!RUNNING.get() && !PANEL_SHOWN.get());
+      assert!(!ACTIVE.with_borrow(|items| items[0].started));
+   }
+
+   #[test]
+   fn scan_and_signup_deadlines_are_independent() {
+      RUNNING.set(true);
+      DETAILS.set(true);
+      TEST_USER.set(Some(7));
+      cooldown::record(7, now() + 871_000).unwrap();
+      assert!(panel_view(&[]).subtitle.contains("New signups blocked · 14:31"));
+      SCAN.set(Scan::Busy);
+      let panel = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
+      assert!(panel.subtitle.contains("Scanning…"));
+      assert!(panel.subtitle.contains("Video 0% ~2m"));
+      assert!(panel.subtitle.contains("Enrolled quests can continue"));
+      SCAN.set(Scan::Failed);
+      LAST_SCAN.set(now());
+      assert!(panel_view(&[]).subtitle.contains("Scan failed · Retry due in 30s"));
+      cooldown::record(7, now()).unwrap();
+      assert!(!panel_view(&[]).subtitle.contains("blocked"));
+   }
+
+   #[test]
+   fn estimates_respect_clamps_and_untrusted_values() {
+      assert_eq!(lane_limit(99.0, MAX_VIDEO_CONCURRENCY), 4);
+      assert_eq!(lane_limit(2.9, MAX_GAME_CONCURRENCY), 2);
+      assert_eq!(lane_limit(f64::NAN, MAX_GAME_CONCURRENCY), 1);
+      let mut task = pending("One\nTwo\t三四五六七八九十", quest::Kind::Video, i64::MAX, true);
+      task.progress = i64::MAX - 1;
+      let line = slot_line(&task, now());
+      assert!(line.starts_with("Video 99% <1m"));
+      assert!(line.chars().count() <= 31 && !line.contains(char::is_control));
+      let lane = Lane { held: vec![&task, &task], waiting: vec![] };
+      assert_eq!(lane.duration(1, now()), None);
    }
 
    #[test]
@@ -1417,7 +1686,7 @@ mod regression_tests {
       PAUSED.set(Vec::new());
       TEST_USER.set(Some(44));
       cooldown::record(44, 61_000).unwrap();
-      assert!(panel_view().subtitle.contains("Enrollment cooldown"));
+      assert!(panel_view(&[]).subtitle.contains("New signups blocked · 1:00"));
       TEST_USER.set(None);
    }
 
@@ -1434,11 +1703,11 @@ mod regression_tests {
    fn failed_quest_is_not_completed_in_panel() {
       ACTIVE.set(vec![item("failed video", quest::Kind::Video, false)]);
       PAUSED.set(Vec::new());
-      let panel = panel_view();
+      let panel = ACTIVE.with_borrow(|items| panel_view(items));
       let progress = panel.progress.unwrap();
+      assert_eq!(progress.end, "1 failed");
       assert_eq!(progress.value, 0.0, "a failed quest must not fill the completion bar");
-      assert!(panel.subtitle.contains("failed"), "the panel must explain failure: {}", panel.subtitle);
-      assert!(!panel.subtitle.contains("All quests finished"));
+      assert!(panel.subtitle.starts_with("Queue ended"));
    }
 
    #[test]
@@ -1457,12 +1726,13 @@ mod regression_tests {
          unsupported("completed game", "PLAY_ON_DESKTOP", quest::Kind::Game, true),
       ]);
       PAUSED.set(Vec::new());
-      let panel = panel_view();
-      assert!(!panel.subtitle.contains("All quests finished"));
-      assert_eq!(
-         panel.subtitle,
-         "Supported quests completed.\n3 unsupported quests\nPLAY_ON_CONSOLE: 1\nSTREAM_ON_DESKTOP: 1\nUNKNOWN_TASK: 1"
-      );
+      let panel = ACTIVE.with_borrow(|items| panel_view(items));
+      assert!(panel.subtitle.starts_with("Queue complete"));
+      assert!(panel.subtitle.contains("3 unsupported"));
+      let status = status_text();
+      for key in ["PLAY_ON_CONSOLE", "STREAM_ON_DESKTOP", "UNKNOWN_TASK"] {
+         assert!(status.contains(key));
+      }
       assert_eq!(panel.progress.unwrap().value, 1.0);
    }
 }

@@ -192,7 +192,7 @@ fn task_selection_keeps_its_own_application_and_blocks_console_tasks() {
 active = section(lib, "#[derive(Clone)]\nstruct Active", "thread_local! {")
 state = section(lib, "fn store(", "fn status_text(")
 paused = section(lib, "fn paused(", "fn skipped(")
-play = section(lib, "fn game_active(", "async fn process(")
+play = section(lib, "fn short_name(", "fn scan_line(") + section(lib, "fn game_active(", "async fn process(")
 types = section(quest, "#[derive(Clone, Debug)]\npub struct Task", "#[derive(Clone, Debug)]\npub struct Claim")
 blocked = section(quest, "const BLOCKED:", "fn non_null(")
 selection = section(quest, "fn blocked(", "/// A JSON string for")
