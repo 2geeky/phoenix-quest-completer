@@ -1,4 +1,4 @@
-# Phoenix Quests
+# Phoenix Quest Completer
 
 A Rust/WebAssembly quest plugin for Sunbird Desktop and Discord Phoenix. It reads the signed-in account's quests, reports progress for supported tasks, and shows a status panel with local controls.
 
