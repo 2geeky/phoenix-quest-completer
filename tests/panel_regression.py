@@ -51,7 +51,7 @@ rs = output / "panel.rs"
 fixture = fixture.replace("mod quest {", "mod quest {\n" + expiry)
 callback = source[source.index("   async fn account_switched("):source.index("   async fn setting_changed(")]
 cooldown = (root / "plugin/src/cooldown.rs").read_text() if (root / "plugin/src/cooldown.rs").exists() else ""
-rs.write_text(fixture + "mod cooldown {" + cooldown + "}" + active + paused + panel + "struct OrionQuests; impl OrionQuests {" + callback + "}" + tests)
+rs.write_text(fixture + "mod cooldown {" + cooldown + "}" + active + paused + panel + "struct PhoenixQuests; impl PhoenixQuests {" + callback + "}" + tests)
 env = dict(os.environ)
 rustc = env.get("RUSTC", "rustc")
 subprocess.run([rustc, "--edition=2024", "--test", str(rs), "-o", str(output / "panel-tests")], env=env, check=True)

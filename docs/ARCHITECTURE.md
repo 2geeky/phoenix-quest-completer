@@ -1,6 +1,6 @@
 # Architecture
 
-Phoenix Quest Completer is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI. Native IPC and sound live in the host.
+Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI. Native IPC and sound live in the host.
 
 The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` command, and the settings and panel handlers.
 
