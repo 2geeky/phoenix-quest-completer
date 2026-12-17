@@ -417,8 +417,7 @@ fn slot_line(active: &Active, stamp: u64) -> String {
    };
    let eta = estimate(remaining(active, stamp));
    let prefix = format!("{label} {progress} {eta} · ");
-   let limit = 33usize.saturating_sub(prefix.chars().count());
-   prefix + &short_name(&active.name, limit)
+   prefix + &short_name(&active.name, 256)
 }
 
 fn short_name(name: &str, limit: usize) -> String {
@@ -1542,7 +1541,6 @@ mod regression_tests {
          "Scan due in 30s"
       ));
       assert_eq!(panel.buttons[1].label, "Stop");
-      assert!(panel.subtitle.lines().all(|line| line.chars().count() <= 34));
       let videos = panel_view(&tasks[..3]);
       assert!(videos.subtitle.starts_with("3 left · ~4m · 1 waiting"));
       DETAILS.set(false);
@@ -1645,7 +1643,9 @@ mod regression_tests {
       task.progress = i64::MAX - 1;
       let line = slot_line(&task, now());
       assert!(line.starts_with("🍿 99% <1m"));
-      assert!(line.chars().count() <= 34 && !line.contains(char::is_control));
+      assert!(line.contains("One Two 三四五六七八九十") && !line.contains(char::is_control));
+      task.name = "i".repeat(60);
+      assert!(slot_line(&task, now()).ends_with(&task.name));
       let lane = Lane { held: vec![&task, &task], waiting: vec![] };
       assert_eq!(lane.duration(1, now()), None);
    }
