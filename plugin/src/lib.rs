@@ -486,8 +486,10 @@ fn panel_view(active_list: &[Active]) -> Panel {
       if failed == 0 { "Queue complete" } else { "Queue ended" }.to_owned()
    } else if left == paused_count {
       format!("Queue paused · {paused_count} left")
-   } else if !running || paused_count > 0 {
+   } else if paused_count > 0 {
       format!("{left} left · {paused_count} paused")
+   } else if !running {
+      format!("{left} left · Queue stopped")
    } else {
       let duration = video.duration(video_limit, stamp)
          .zip(game.duration(game_limit, stamp))
@@ -1604,6 +1606,8 @@ mod regression_tests {
       assert!(preview.title.contains("Stopped"));
       assert!(preview.subtitle.contains("🍿 Video · 🎮 Desktop"));
       assert_eq!(preview.buttons[1].label, "Close");
+      let queued = pending("Sample", quest::Kind::Game, 120, false);
+      assert!(panel_view(&[queued]).subtitle.starts_with("1 left · Queue stopped\n"));
       press(Hook::Close);
       assert!(!PANEL_SHOWN.get() && !DETAILS.get());
       ACTIVE.set(vec![pending("One", quest::Kind::Video, 30, true)]);
@@ -1644,10 +1648,21 @@ mod regression_tests {
       let line = slot_line(&task, now());
       assert!(line.starts_with("🍿 99% <1m"));
       assert!(line.contains("One Two 三四五六七八九十") && !line.contains(char::is_control));
-      task.name = "i".repeat(60);
-      assert!(slot_line(&task, now()).ends_with(&task.name));
       let lane = Lane { held: vec![&task, &task], waiting: vec![] };
       assert_eq!(lane.duration(1, now()), None);
+   }
+
+   #[test]
+   fn slot_names_leave_display_width_to_the_host() {
+      let mut task = pending("Sample", quest::Kind::Game, 120, true);
+      for name in ["i".repeat(60), "W".repeat(60), "界".repeat(256)] {
+         task.name = name;
+         assert_eq!(slot_line(&task, now()), format!("🎮 0% ~2m · {}", task.name));
+      }
+      task.name.push('尾');
+      assert_eq!(slot_line(&task, now()), format!("🎮 0% ~2m · {}…", "界".repeat(256)));
+      ACTIVE.set(vec![task]);
+      assert!(status_text().contains("界尾"));
    }
 
    #[test]
