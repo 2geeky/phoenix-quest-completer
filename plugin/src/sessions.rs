@@ -16,8 +16,8 @@ struct Playing {
 }
 
 thread_local! {
-   static PLAYING: RefCell<BTreeMap<String, Playing>> = RefCell::new(BTreeMap::new());
-   static FAILED: RefCell<Vec<String>> = RefCell::new(Vec::new());
+   static PLAYING: RefCell<BTreeMap<String, Playing>> = const { RefCell::new(BTreeMap::new()) };
+   static FAILED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
    static HIDDEN: RefCell<Option<ActivitySuppression>> = const { RefCell::new(None) };
    static COMPLETED: Cell<bool> = const { Cell::new(false) };
    static QUEUE_NOTIFIED: Cell<bool> = const { Cell::new(false) };
@@ -85,8 +85,8 @@ fn tail_ms(minutes: f64, fraction: u64) -> u64 {
 }
 
 fn cue(sound: Sound) {
-   if Options::load().play_sound {
-      if let Err(err) = play_sound(sound) { log(Level::Warn, &format!("completion sound: {}", err.name())); }
+   if Options::load().play_sound && let Err(err) = play_sound(sound) {
+      log(Level::Warn, &format!("completion sound: {}", err.name()));
    }
 }
 
@@ -108,8 +108,8 @@ pub async fn sync() {
    let has_game = PLAYING.with_borrow(|items| !items.is_empty()) || ACTIVE.with_borrow(|items|
       items.iter().any(|item| item.kind == quest::Kind::Game && item.started && !item.done && !paused(&item.id, &item.name)));
    if has_game && RUNNING.get() {
-      if let Some(account) = current_user() {
-         if !sync_hidden(account).await { PLAYING.with_borrow_mut(BTreeMap::clear); }
+      if let Some(account) = current_user() && !sync_hidden(account).await {
+         PLAYING.with_borrow_mut(BTreeMap::clear);
       }
    } else { HIDDEN.set(None); }
    let finished = ACTIVE.with_borrow(|items| !items.is_empty() && items.iter().all(|item|

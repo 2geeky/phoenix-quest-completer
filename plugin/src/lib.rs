@@ -190,9 +190,9 @@ struct Active {
 
 thread_local! {
    static RUNNING: Cell<bool> = const { Cell::new(false) };
-   static ACTIVE: RefCell<Vec<Active>> = RefCell::new(Vec::new());
-   static PAUSED: RefCell<Vec<String>> = RefCell::new(Vec::new());
-   static SKIPPED: RefCell<Vec<String>> = RefCell::new(Vec::new());
+   static ACTIVE: RefCell<Vec<Active>> = const { RefCell::new(Vec::new()) };
+   static PAUSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+   static SKIPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
    static STREAM_KEY: RefCell<Option<String>> = const { RefCell::new(None) };
    static DETAILS: Cell<bool> = const { Cell::new(false) };
    static SCAN: Cell<Scan> = const { Cell::new(Scan::Idle) };
@@ -202,9 +202,9 @@ thread_local! {
    static RUNNABLE: Cell<usize> = const { Cell::new(0) };
    static ENROLLED: Cell<usize> = const { Cell::new(0) };
    static CLAIMED: Cell<usize> = const { Cell::new(0) };
-   static COMMAND: RefCell<Option<Vec<Command>>> = RefCell::new(None);
+   static COMMAND: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) };
    /// The status card above the account row, present for the plugin's lifetime.
-   static PANEL: RefCell<Option<UserPanel>> = RefCell::new(None);
+   static PANEL: RefCell<Option<UserPanel>> = const { RefCell::new(None) };
    /// Until when the debug preview keeps the card up, in epoch milliseconds.
    static PREVIEW_UNTIL: Cell<u64> = const { Cell::new(0) };
    /// Whether the card is currently on screen, so idle ticks skip the host.
@@ -690,11 +690,9 @@ async fn refresh() -> Result<(), String> {
             continue;
          }
          let response = quest::enroll(quest, options.verbose, account).await;
-         if let Ok(response) = &response {
-            if response.status == 429 {
-               let wait = traffic::cooldown(response).unwrap_or(60_000);
-               cooldown::record(account, now().saturating_add(wait))?;
-            }
+         if let Ok(response) = &response && response.status == 429 {
+            let wait = traffic::cooldown(response).unwrap_or(60_000);
+            cooldown::record(account, now().saturating_add(wait))?;
          }
          if current_user() != Some(account) {
             return Err("account changed during enrollment".to_owned());
@@ -785,10 +783,8 @@ async fn refresh() -> Result<(), String> {
          quests.len()
       ),
    );
-   if with_tasks == 0 && !quests.is_empty() {
-      if let Some(sample) = quest::first_config() {
-         log(Level::Warn, &format!("scan sample: {sample}"));
-      }
+   if with_tasks == 0 && !quests.is_empty() && let Some(sample) = quest::first_config() {
+      log(Level::Warn, &format!("scan sample: {sample}"));
    }
    Ok(())
 }
