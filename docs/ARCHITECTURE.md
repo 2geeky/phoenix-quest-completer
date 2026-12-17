@@ -64,6 +64,8 @@ A scan fetches `GET /quests/@me`. The parser accepts a `quests` array in an obje
 
 The parser reads the quest name, enrollment and completion timestamps, Orb amounts, task targets, application IDs, progress values, and sealed traffic metadata. A task-specific application ID takes precedence over the quest application ID.
 
+Each reward contributes its base quantity to one total and its boosted quantity to another. When the boosted quantity is absent or zero, that entry contributes its base amount to both. The plugin uses the rewards from the existing scan. It makes no extra account requests to infer boost eligibility.
+
 Incomplete quests with a recognized expired UTC timestamp are excluded. The expiry parser accepts `Z` and `+00:00`. Unknown timestamp formats stay eligible. Tasks without a positive target are excluded.
 
 Scans run approximately every 30 seconds while the engine is active. A scan can enroll eligible quests, retain terminal entries, update credited progress, and add new queue entries. Timing depends on request latency and pacing.

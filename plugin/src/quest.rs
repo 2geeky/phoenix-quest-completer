@@ -84,6 +84,25 @@ pub enum Kind {
    Unsupported,
 }
 
+/// Discord quotes two alternative payouts for each reward.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Orbs {
+   pub base: i64,
+   pub boosted: i64,
+}
+
+impl Orbs {
+   pub fn add(&mut self, base: i64, boosted: i64) {
+      let base = base.max(0);
+      self.base = self.base.saturating_add(base);
+      self.boosted = self.boosted.saturating_add(if boosted > 0 { boosted } else { base });
+   }
+
+   pub fn any(self) -> bool {
+      self.base > 0 || self.boosted > 0
+   }
+}
+
 /// A quest from `GET /quests/@me`, flattened to what the engine needs.
 #[derive(Clone, Debug)]
 pub struct Quest {
@@ -92,7 +111,7 @@ pub struct Quest {
    pub enrolled:   bool,
    pub completed:  bool,
    pub claimed:    bool,
-   pub orb:        i64,
+   pub orbs:       Orbs,
    /// Task targets and their application ids from `config.task_config_v2.tasks`.
    pub tasks:      Vec<Task>,
    /// `user_status.progress[key].value` for every task the server reports.
@@ -227,18 +246,19 @@ fn parse_quest(value: &Value) -> Option<Quest> {
    if expired && !completed {
       return None;
    }
-   let orb = config
+   let mut orbs = Orbs::default();
+   if let Some(rewards) = config
       .as_ref()
       .and_then(|config| either(config, "rewards_config", "rewardsConfig"))
       .and_then(|rewards| rewards.get("rewards"))
-      .map(|rewards| rewards.items())
-      .unwrap_or_default()
-      .iter()
-      .map(|reward| {
-         quantity(reward, "orb_quantity", "orbQuantity")
-            + quantity(reward, "premium_orb_quantity", "premiumOrbQuantity")
-      })
-      .sum::<i64>();
+   {
+      for reward in rewards.items() {
+         orbs.add(
+            quantity(&reward, "orb_quantity", "orbQuantity"),
+            quantity(&reward, "premium_orb_quantity", "premiumOrbQuantity"),
+         );
+      }
+   }
    let tasks = config
       .as_ref()
       .and_then(|config| either(config, "task_config_v2", "taskConfigV2"))
@@ -289,7 +309,7 @@ fn parse_quest(value: &Value) -> Option<Quest> {
       enrolled,
       completed,
       claimed,
-      orb,
+      orbs,
       tasks,
       progress,
       sealed,
@@ -335,10 +355,10 @@ pub async fn snapshot() -> Result<Snapshot, String> {
    Ok(Snapshot {
       scanned:    quests.len(),
       with_tasks: quests.iter().filter(|quest| !quest.tasks.is_empty()).count(),
-      runnable:   quests.iter().filter(|quest| pick(quest).is_some()).count(),
+      runnable:   quests.iter().filter_map(pick).filter(|task| !crate::is_unsupported(task.kind)).count(),
       enrolled:   quests.iter().filter(|quest| quest.enrolled).count(),
       claimed:    quests.iter().filter(|quest| quest.claimed).count(),
-      orb_quests: quests.iter().filter(|quest| quest.orb > 0).count(),
+      orb_quests: quests.iter().filter(|quest| quest.orbs.any()).count(),
       sample:     first_config(),
    })
 }

@@ -183,6 +183,7 @@ struct Active {
    done:        bool,
    completed:   bool,
    claimed:     bool,
+   orbs:        quest::Orbs,
    sealed:      Option<String>,
    bypass_tried: bool,
    note:        String,
@@ -203,7 +204,7 @@ thread_local! {
    static ENROLLED: Cell<usize> = const { Cell::new(0) };
    static CLAIMED: Cell<usize> = const { Cell::new(0) };
    static COMMAND: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) };
-   /// The status card above the account row, present for the plugin's lifetime.
+   /// The status card next to the account controls, present for the plugin's lifetime.
    static PANEL: RefCell<Option<UserPanel>> = const { RefCell::new(None) };
    /// Until when the debug preview keeps the card up, in epoch milliseconds.
    static PREVIEW_UNTIL: Cell<u64> = const { Cell::new(0) };
@@ -289,22 +290,20 @@ fn status_text() -> String {
    let running = RUNNING.get();
    let scanned = SCANNED.get();
    let stamp = now();
-   let mut lines = vec![
-      format!("Phoenix Quests is {}", if running { "running" } else { "stopped" }),
-      format!(
-         "{scanned} quests in the last scan ({} with tasks, {} runnable, {} enrolled)",
-         WITH_TASKS.get(),
-         RUNNABLE.get(),
-         ENROLLED.get()
-      ),
-   ];
+   let state = if running { "Running" } else { "Stopped" };
+   let mut lines = vec![format!("Phoenix Quests · {state}")];
    ACTIVE.with_borrow(|active_list| {
+      lines.extend(orb_line(active_list));
+      if scanned > 0 {
+         lines.push(format!("{scanned} scanned · {} with tasks", WITH_TASKS.get()));
+         lines.push(format!("{} runnable · {} enrolled", RUNNABLE.get(), ENROLLED.get()));
+      }
       if active_list.is_empty() {
-         lines.push("Nothing queued.".to_owned());
+         lines.push("Queue empty".to_owned());
       }
       for active in active_list {
          let state = if is_unsupported(active.kind) {
-            active.key.clone()
+            format!("{} · {}", unsupported_reason(&active.key), active.key)
          } else if active.done {
             active.note.clone()
          } else if paused(&active.id, &active.name) {
@@ -324,6 +323,34 @@ fn status_text() -> String {
       lines.push(format!("Paused: {}", paused.join(", ")));
    }
    lines.join("\n")
+}
+
+fn orb_line(items: &[Active]) -> Option<String> {
+   let mut total = quest::Orbs::default();
+   for item in items {
+      if !item.done && !item.completed && !item.claimed && !is_unsupported(item.kind)
+         && !paused(&item.id, &item.name)
+      {
+         total.add(item.orbs.base, item.orbs.boosted);
+      }
+   }
+   total.any().then(|| {
+      let mut line = format!("Orbs left · {}", total.base);
+      if total.boosted != total.base {
+         line.push_str(&format!(" ({} boosted)", total.boosted));
+      }
+      line
+   })
+}
+
+fn unsupported_reason(key: &str) -> &'static str {
+   match key {
+      "PLAY_ON_PLAYSTATION" => "Requires PlayStation",
+      "PLAY_ON_XBOX" => "Requires Xbox",
+      "ACHIEVEMENT_IN_GAME" => "Requires an in-game achievement",
+      _ if key.starts_with("STREAM") => "Requires streaming",
+      _ => "No supported task",
+   }
 }
 
 fn is_unsupported(kind: quest::Kind) -> bool {
@@ -496,10 +523,9 @@ fn panel_view(active_list: &[Active]) -> Panel {
          .map(|(v, g)| v.max(g));
       format!("{left} left · {} · {waiting} waiting", estimate(duration))
    };
-   let mut lines = vec![
-      queue,
-      format!("Slots · Video {}/{video_limit} · Game {}/{game_limit}", video.held.len(), game.held.len()),
-   ];
+   let mut lines = vec![queue];
+   lines.extend(orb_line(active_list));
+   lines.push(format!("Slots · Video {}/{video_limit} · Game {}/{game_limit}", video.held.len(), game.held.len()));
    if expanded {
       for active in video.held.iter().chain(&game.held) {
          lines.push(slot_line(active, stamp));
@@ -604,7 +630,7 @@ async fn quest_types() -> Result<String, String> {
       .iter()
       .filter(|quest| {
          !quest.completed && !quest.claimed
-            && (!orb_only || quest.orb > 0)
+            && (!orb_only || quest.orbs.any())
             && !skipped(&quest.id)
             && !paused(&quest.id, &quest.name)
       })
@@ -642,6 +668,9 @@ async fn refresh() -> Result<(), String> {
       }
       if quest.claimed {
          claimed_count += 1;
+         if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
+            active.claimed = true;
+         }
       }
       if quest.claimed || skipped(&quest.id) || paused(&quest.id, &quest.name) {
          continue;
@@ -649,13 +678,14 @@ async fn refresh() -> Result<(), String> {
       let Some(task) = quest::pick(quest) else {
          continue;
       };
-      runnable += 1;
-      if options.orb_quests_only && quest.orb <= 0 {
+      runnable += usize::from(!is_unsupported(task.kind));
+      if options.orb_quests_only && !quest.orbs.any() {
          continue;
       }
-      if matches!(task.kind, quest::Kind::Stream | quest::Kind::Unsupported) {
-         let note = "needs game presence, which this plugin cannot send";
+      if is_unsupported(task.kind) {
+         let note = unsupported_reason(&task.key);
          if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
+            active.orbs = quest.orbs;
             active.key = task.key;
             active.kind = task.kind;
             active.completed = quest.completed;
@@ -678,6 +708,7 @@ async fn refresh() -> Result<(), String> {
                done: false,
                completed: quest.completed,
                claimed: false,
+               orbs: quest.orbs,
                sealed: quest.sealed.clone(),
                bypass_tried: false,
                note: note.to_owned(),
@@ -736,6 +767,7 @@ async fn refresh() -> Result<(), String> {
       let progress = progress_of(quest, &task.key);
       if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
          active.name = quest.name.clone();
+         active.orbs = quest.orbs;
          active.key = task.key.clone();
          active.target = task.target;
          active.app_id = task.app_id.clone();
@@ -763,6 +795,7 @@ async fn refresh() -> Result<(), String> {
             done: quest.completed,
             completed: quest.completed,
             claimed: quest.claimed,
+            orbs: quest.orbs,
             sealed: quest.sealed.clone(),
             bypass_tried: false,
             note: if quest.completed {
@@ -812,7 +845,7 @@ async fn claim_done() {
          enrolled: true,
          completed: true,
          claimed: false,
-         orb: 0,
+         orbs: active.orbs,
          tasks: Vec::new(),
          progress: Vec::new(),
          sealed: active.sealed.clone(),
@@ -1496,7 +1529,7 @@ mod regression_tests {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, progress: 0,
          next_due: 0, last_post: 0, failures: 0, done: true, completed,
-         claimed: false, sealed: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
+         claimed: false, orbs: quest::Orbs::default(), sealed: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
       }
    }
 
@@ -1511,6 +1544,42 @@ mod regression_tests {
          key: key.to_owned(), target: seconds, started, done: false,
          ..item(name, kind, false)
       }
+   }
+
+   #[test]
+   fn orbs_count_remaining_rewards_once_and_show_alternative_payouts() {
+      use quest::Kind::{Game, Video, Unsupported};
+      assert_eq!(status_text(), "Phoenix Quests · Stopped\nQueue empty");
+      let mut first = pending("Trailer", Video, 120, true);
+      first.orbs.add(100, 120);
+      first.orbs.add(50, 0);
+      first.orbs.add(-10, -5);
+      let mut next = pending("Game", Game, 900, false);
+      next.orbs.add(200, 200);
+      assert_eq!(orb_line(std::slice::from_ref(&next)).unwrap(), "Orbs left · 200");
+      let mut console = pending("Console", Unsupported, 900, false);
+      console.key = "PLAY_ON_PLAYSTATION".to_owned();
+      console.orbs = next.orbs;
+      PAUSED.set(vec!["paused".to_owned()]);
+      let tasks = vec![
+         first, console,
+         Active { orbs: next.orbs, ..item("Done", Game, true) },
+         Active { orbs: next.orbs, ..item("Failed", Game, false) },
+         Active { orbs: next.orbs, ..pending("Paused", Game, 60, false) },
+         Active { orbs: next.orbs, claimed: true, ..pending("Claimed", Game, 60, false) },
+         next,
+      ];
+      let line = "Orbs left · 350 (370 boosted)";
+      assert_eq!(panel_view(&tasks).subtitle.lines().nth(1), Some(line));
+      RUNNING.set(true);
+      DETAILS.set(true);
+      assert_eq!(panel_view(&tasks).subtitle.lines().nth(1), Some(line));
+      ACTIVE.set(tasks);
+      let status = status_text();
+      assert_eq!(status.lines().nth(1), Some(line));
+      assert!(status.contains("Requires PlayStation · PLAY_ON_PLAYSTATION"));
+      ACTIVE.with_borrow_mut(|tasks| tasks.iter_mut().for_each(|item| item.done = true));
+      assert!(!status_text().contains("Orbs left"));
    }
 
    #[test]

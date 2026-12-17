@@ -13,6 +13,7 @@ limits = limits.replace(", sunbird_sdk::Tag", "")
 limits += source[source.index("/// Upstream floors"):source.index("async fn tick(")]
 tests = source[source.index("#[cfg(test)]\nmod regression_tests"):]
 quest_source = (root / "plugin/src/quest.rs").read_text()
+orbs = quest_source[quest_source.index("/// Discord quotes"):quest_source.index("/// A quest from")]
 expiry = quest_source[quest_source.index("pub(crate) fn expiry_ms("):quest_source.index("fn parse_quest(")]
 fixture = r'''
 #![allow(dead_code, unused_imports)]
@@ -52,7 +53,7 @@ thread_local! {
 output = root / "cache/panel-tests"
 output.mkdir(parents=True, exist_ok=True)
 rs = output / "panel.rs"
-fixture = fixture.replace("mod quest {", "mod quest {\n" + expiry)
+fixture = fixture.replace("mod quest {", "mod quest {\n" + orbs + expiry)
 callback = source[source.index("   async fn account_switched("):source.index("   async fn setting_changed(")]
 callback += source[source.index("   async fn ui_event("):source.index("   /// The debug shell")]
 state = source[source.index("thread_local! {"):source.index("   static COMMAND:")]
