@@ -20,7 +20,7 @@ These are local Sunbird commands. The examples below show the command and its te
 | --- | --- |
 | `/orion start` | Starts the engine. A later tick scans and processes eligible quests. |
 | `/orion stop` | Stops scheduling and releases local presence and activity-suppression resources. |
-| `/orion status` | Shows the last scan counts, queue entries, failure notes, and pause filters. |
+| `/orion status` | Shows remaining Orb rewards, scan counts, queue entries, unsupported task reasons, failure notes and pause filters. |
 | `/orion preview` | Shows the status panel for 15 seconds while stopped. Does not start quest work. |
 | `/orion types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/orion debug` | Fetches a read-only summary and a sample configuration shape. |
@@ -65,12 +65,17 @@ The card opens next to the account controls at the foot of the sidebar. Select *
 | Running | The engine can scan and schedule work. A scan can continue after the queue ends. |
 | Left | Unfinished supported quests, including paused ones. Waiting quests have no slot yet. |
 | 🍿 and 🎮 | Video and desktop play. The same icons appear in the status command. |
+| Orbs left | Potential payout for active and waiting quests. When the boosted amount differs, it appears in parentheses. |
 | Slots | Used slots and the current limit. Video has its own slots. Desktop play, activities and achievements share game slots. A quest can hold a slot between updates. |
 | ~5m | Rough time left for the current queue. Each slot row has its own estimate beside its percentage. |
 | No ETA | A duration is unknown, a request needs a retry, or completion needs confirmation. Pauses hide the queue estimate. |
 | Scan due | Time until the next scan is due. A busy engine can start it later. |
 | New signups blocked | Time in minutes and seconds until this account can try to enroll again. Already enrolled quests can continue. |
 | Done | Completed supported quests out of all supported quests. Failed quests stay in the total. Unsupported tasks stay outside the bar. |
+
+The Orb total excludes paused, completed, failed, claimed and unsupported quests. It disappears when the remaining queue offers no Orbs. For example, `Orbs left · 350 (370 boosted)` means 350 Orbs at the base rate or 370 if eligible for the boost. Discord determines eligibility. The total is independent of your wallet balance.
+
+A console-only quest can appear in the status list with `Requires PlayStation` or `Requires Xbox` and the original task key. The plugin skips that task. If the same quest also offers a supported desktop task, it can use that task.
 
 Slot rows send up to 256 characters of each quest name to Sunbird. The host controls how much fits in the sidebar. Some hosts clip long names without an ellipsis. Use `/phoenix status` to read the full name.
 

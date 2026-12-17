@@ -69,7 +69,7 @@ fn setup() -> Active {
         id: "quest".into(), name: "game".into(), key: "PLAY_ON_DESKTOP".into(),
         target: 120, app_id: Some("123".into()), kind: quest::Kind::Game,
         started: true, progress: 0, next_due: 0, last_post: 0, failures: 0,
-        done: false, completed: false, claimed: false, sealed: None,
+        done: false, completed: false, claimed: false, orbs: quest::Orbs::default(), sealed: None,
         bypass_tried: false, note: String::new(),
     };
     ACTIVE.set(vec![item.clone()]);
@@ -175,7 +175,7 @@ fn missing_application_never_sends_a_heartbeat() {
 fn task_selection_keeps_its_own_application_and_blocks_console_tasks() {
     let mut quest = quest::Quest {
         id: "quest".into(), name: "game".into(),
-        enrolled: true, completed: false, claimed: false, orb: 0,
+        enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(),
         tasks: vec![quest::Task { key: "PLAY_ON_DESKTOP".into(), target: 120,
             app_id: Some("123".into()), kind: quest::Kind::Unsupported }],
         progress: Vec::new(), sealed: None,
