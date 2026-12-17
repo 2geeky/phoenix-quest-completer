@@ -4,7 +4,7 @@ A Rust and WebAssembly port of OrionQuests for Sunbird Desktop and Discord Phoen
 
 ## Host requirements
 
-The plugin requires Sunbird with the desktop session extensions from [the companion host changes](https://github.com/2geeky/sunbird/pull/1). Stock Sunbird does not provide all required APIs. The compatible host replacement is pending review. Use a host that includes those changes.
+The plugin requires the desktop session extensions in [the compatible Sunbird fork](https://github.com/2geeky/sunbird). Stock Sunbird does not provide all required APIs.
 
 Desktop play progress uses REST quest heartbeats. Local Discord RPC presence is separate and optional. The plugin does not inject native game-detection records. Video and activity tasks are also supported. Stream and console tasks are skipped. The achievement flow requires an opt-in setting.
 
