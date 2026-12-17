@@ -58,12 +58,13 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The card opens above the account row. Select **Less** for a compact view or **Details** for one row per occupied slot. **Stop** stays in the same place. It hides the card. While stopped, `/phoenix preview` shows the current queue for 15 seconds. **Close** dismisses the preview.
+The card opens next to the account controls at the foot of the sidebar. Select **Less** for a compact view or **Details** for one row per occupied slot. **Stop** stays in the same place. It hides the card. While stopped, `/phoenix preview` shows the current queue for 15 seconds. **Close** dismisses the preview.
 
 | Label | Meaning |
 | --- | --- |
 | Running | The engine can scan and schedule work. A scan can continue after the queue ends. |
 | Left | Unfinished supported quests, including paused ones. Waiting quests have no slot yet. |
+| 🍿 and 🎮 | Video and desktop play. The same icons appear in the status command. |
 | Slots | Used slots and the current limit. Video has its own slots. Desktop play, activities and achievements share game slots. A quest can hold a slot between updates. |
 | ~5m | Rough time left for the current queue. Each slot row has its own estimate beside its percentage. |
 | No ETA | A duration is unknown, a request needs a retry, or completion needs confirmation. Pauses hide the queue estimate. |
