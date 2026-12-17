@@ -2,7 +2,7 @@
 
 Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI. Native IPC and sound live in the host.
 
-The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` command, and the settings and panel handlers.
+The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` and `/phoenix` commands, and the settings and panel handlers.
 
 ## System boundaries
 
@@ -35,7 +35,7 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion`, attempts to create a status panel, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
+Initialization declares `/orion` and `/phoenix`, attempts to create a status panel, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
 
 Each callback runs its own one-second loop:
 
