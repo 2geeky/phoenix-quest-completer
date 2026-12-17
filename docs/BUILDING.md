@@ -66,7 +66,7 @@ rustup run nightly-2026-11-20 python3 tests/session_regression.py
 
 | Suite | Coverage |
 | --- | --- |
-| Panel, 7 tests | Completion and failure counts, unsupported task labels, account-scoped cooldowns, account-switch cleanup, and UTC expiry parsing. |
+| Panel, 15 tests | Base and boosted Orb totals, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches and UTC expiry. |
 | Desktop play, 8 tests | Request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
 | Sessions, 7 tests | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
 
