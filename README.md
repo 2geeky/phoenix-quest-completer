@@ -1,37 +1,49 @@
 # Phoenix Quest Completer
 
-A Rust and WebAssembly port of OrionQuests for Sunbird Desktop and Discord Phoenix. The plugin reports supported quest progress and provides a status panel and slash commands.
+A Rust/WebAssembly quest plugin for Sunbird Desktop and Discord Phoenix. It reads the signed-in account's quests, reports progress for supported tasks, and shows a status panel with local controls.
 
-## Host requirements
+This repository contains source code and build instructions. It does not publish prebuilt plugins or include a Discord client.
 
-The plugin requires the desktop session extensions in [the compatible Sunbird fork](https://github.com/2geeky/sunbird). Stock Sunbird does not provide all required APIs.
+## Compatibility
 
-Desktop play progress uses REST quest heartbeats. Local Discord RPC presence is separate and optional. The plugin does not inject native game-detection records. Video and activity tasks are also supported. Stream and console tasks are skipped. The achievement flow requires an opt-in setting.
+Use [the compatible Sunbird fork](https://github.com/2geeky/sunbird). The plugin imports desktop session and sound APIs that stock Sunbird does not yet provide. A matching version number alone does not establish compatibility. See [host requirements](docs/BUILDING.md#host-requirements).
 
-The host grants cover Discord writes, HTTP, and gateway stores. Hide Activity uses the cached setting to restore the previous value when its resources are released. A process crash can prevent restoration. The host checks account identity for local sessions. If IPC is unavailable, REST reporting continues without local presence.
+| Task | Current behavior |
+| --- | --- |
+| Desktop play | Reports progress through Discord REST heartbeats. Attempts a separate local RPC presence session. |
+| Video | Reports video timestamps through Discord REST. |
+| Activity | Sends activity heartbeats using a channel-derived stream key. |
+| Activity achievement | Tries heartbeats first. An optional OAuth fallback is off by default. |
+| Streaming, console play, in-game achievement | Does not run these tasks. The panel lists recognized unsupported tasks separately. |
 
-## Build and install
+Task selection follows the server's task keys. Generic video and activity keys can also match. See [task selection](docs/ARCHITECTURE.md#task-selection) for the exact order.
 
-Use Python 3, Rust `nightly-2026-11-20`, `rust-src`, and the `wasm32-unknown-unknown` target. Use a separate compatible host checkout with its locked dependencies available. The build script temporarily changes its plugin packager and restores it afterwards. Do not use a checkout with unrelated edits to that file.
+Local RPC presence and quest progress are separate. The plugin does not inject native game-detection records. A successful heartbeat or RPC connection does not guarantee quest completion or a reward.
 
-```sh
-python3 build.py /path/to/compatible-sunbird
-```
+## Get started
 
-The component is written to `dist/phoenix-quest-completer.wasm`. In Sunbird, open Plugins and select + File to install it. Auto-start is off by default. The `/orion` command supports `start`, `stop`, `status`, `preview`, `types`, `debug`, `pause`, and `resume`.
+1. [Build the plugin](docs/BUILDING.md) with a compatible Sunbird source checkout.
+2. In Sunbird, open Plugins and select **+ File**. Choose the generated Wasm component.
+3. Review the [settings and their defaults](docs/USAGE.md#settings) before starting. Automatic enrollment is enabled by default.
+4. Use `/orion preview` to view the panel without starting the engine.
+5. Use `/orion start` to start. Use `/orion stop` or the panel's Stop button to stop.
 
-## Tests
+The command retains the original `/orion` name for compatibility. Auto-start and automatic reward claims are off by default.
 
-```sh
-rustup run nightly-2026-11-20 python3 tests/panel_regression.py
-rustup run nightly-2026-11-20 python3 tests/play_regression.py
-rustup run nightly-2026-11-20 python3 tests/session_regression.py
-```
+## Documentation
 
-These regression tests use host stubs. They do not exercise the full host runtime or send Discord requests. Full quest completion and live Windows and Linux behavior remain unverified. Automation can lead to Discord account restrictions.
+- [Build and test](docs/BUILDING.md): toolchain, host checkout, build output, and regression suites.
+- [Use the plugin](docs/USAGE.md): commands, settings, panel behavior, and troubleshooting.
+- [Architecture](docs/ARCHITECTURE.md): modules, scheduler, REST traffic, host resources, and failure limits.
+- [Contribute](CONTRIBUTING.md): change scope, validation, and bug reports.
+- [Credits](docs/CREDITS.md): source lineage and the scope of each contribution.
 
-## Credits and license
+## Status and limits
 
-The port builds on [OrionQuests](https://github.com/nyxxbit/discord-quest-completer) by nyxxbit and [the Sunbird Rust port](https://github.com/sunbird-tools/sunbird/pull/604) by alunit3. The Rust fork is maintained by 2geeky. The code is available under the [MIT license](LICENSE).
+The three regression suites compile selected production Rust functions with host stubs. They do not send Discord requests. They cover panel accounting, desktop play, account changes, and session cleanup. They do not cover every task type or establish live compatibility.
 
-See [architecture](docs/ARCHITECTURE.md) for the module and host boundaries.
+Full quest completion and live behavior on Windows and Linux remain unverified. Read the [cancellation limits](docs/ARCHITECTURE.md#stop-and-account-changes) before changing accounts during a run. Automation can lead to Discord account restrictions.
+
+## License
+
+[MIT](LICENSE). Original copyright notices remain in place. Phoenix Quest Completer builds on nyxxbit's OrionQuests and alunit3's Sunbird Rust port. 2geeky maintains this fork and its extensions. See [credits and attribution](docs/CREDITS.md).
