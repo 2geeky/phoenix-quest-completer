@@ -507,7 +507,11 @@ fn panel_view(active_list: &[Active]) -> Panel {
          lines.push(format!("Waiting · Video {} · Game {}", video.waiting.len(), game.waiting.len()));
       }
       if !running {
-         lines.push("Preview only · No tasks run".to_owned());
+         lines.push(format!(
+            "{} Video · {} Desktop",
+            task_label(quest::Kind::Video),
+            task_label(quest::Kind::Game)
+         ));
       }
    }
    lines.push(scan_line(stamp));
@@ -1600,6 +1604,7 @@ mod regression_tests {
       assert!(DETAILS.get() && PANEL_SHOWN.get() && !RUNNING.get());
       let preview = panel_view(&[]);
       assert!(preview.title.contains("Stopped"));
+      assert!(preview.subtitle.contains("🍿 Video · 🎮 Desktop"));
       assert_eq!(preview.buttons[1].label, "Close");
       press(Hook::Close);
       assert!(!PANEL_SHOWN.get() && !DETAILS.get());
