@@ -193,7 +193,7 @@ thread_local! {
    static RUNNABLE: Cell<usize> = const { Cell::new(0) };
    static ENROLLED: Cell<usize> = const { Cell::new(0) };
    static CLAIMED: Cell<usize> = const { Cell::new(0) };
-   static COMMAND: RefCell<Option<Command>> = RefCell::new(None);
+   static COMMAND: RefCell<Option<Vec<Command>>> = RefCell::new(None);
    /// The status card above the account row, present for the plugin's lifetime.
    static PANEL: RefCell<Option<UserPanel>> = RefCell::new(None);
    /// Until when the debug preview keeps the card up, in epoch milliseconds.
@@ -1176,28 +1176,34 @@ struct PhoenixQuests;
 )]
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
-      let command = declare(
-         Hook::Command.into(),
-         "orion",
-         "Completes Discord quests",
-         None,
-         &[
-            Parameter {
-               name:        "action".to_owned(),
-               description: "start, stop, status, preview, types, debug, pause, or resume".to_owned(),
-               kind:        ParameterKind::Text,
-               required:    true,
-            },
-            Parameter {
-               name:        "quest".to_owned(),
-               description: "Quest id or part of its name, for pause and resume".to_owned(),
-               kind:        ParameterKind::Text,
-               required:    false,
-            },
-         ],
-      )
-      .map_err(|err| format!("{err:?}"))?;
-      COMMAND.set(Some(command));
+      let parameters = [
+         Parameter {
+            name:        "action".to_owned(),
+            description: "start, stop, status, preview, types, debug, pause, or resume".to_owned(),
+            kind:        ParameterKind::Text,
+            required:    true,
+         },
+         Parameter {
+            name:        "quest".to_owned(),
+            description: "Quest id or part of its name, for pause and resume".to_owned(),
+            kind:        ParameterKind::Text,
+            required:    false,
+         },
+      ];
+      let mut commands = Vec::new();
+      for name in ["orion", "phoenix"] {
+         commands.push(
+            declare(
+               Hook::Command.into(),
+               name,
+               "Completes Discord quests",
+               None,
+               &parameters,
+            )
+            .map_err(|err| format!("{err:?}"))?,
+         );
+      }
+      COMMAND.set(Some(commands));
       match add_user_panel(None) {
          Ok(panel) => {
             PANEL.with_borrow_mut(|slot| *slot = Some(panel));
@@ -1285,7 +1291,7 @@ impl Plugin for PhoenixQuests {
          },
          "pause" => {
             if target.trim().is_empty() {
-               return Outcome::Reply("usage: /orion pause <quest>".to_owned());
+               return Outcome::Reply("usage: /orion or /phoenix pause <quest>".to_owned());
             }
             let needle = target.trim().to_owned();
             PAUSED.with_borrow_mut(|paused| paused.push(needle.clone()));
@@ -1308,7 +1314,7 @@ impl Plugin for PhoenixQuests {
          },
          "resume" => {
             if target.trim().is_empty() {
-               return Outcome::Reply("usage: /orion resume <quest>".to_owned());
+               return Outcome::Reply("usage: /orion or /phoenix resume <quest>".to_owned());
             }
             PAUSED.with_borrow_mut(|paused| {
                paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
@@ -1317,7 +1323,7 @@ impl Plugin for PhoenixQuests {
             Outcome::Reply(format!("Resumed {}", target.trim()))
          },
          _ => Outcome::Reply(
-            "usage: /orion start | stop | status | preview | types | debug | pause <quest> | resume <quest>"
+            "usage: /orion or /phoenix start | stop | status | preview | types | debug | pause <quest> | resume <quest>"
                .to_owned(),
          ),
       }
