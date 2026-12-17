@@ -1,6 +1,6 @@
 # Use the plugin
 
-Phoenix Quests exposes a local `/orion` command, a status panel, and settings in Sunbird. The legacy command name also appears in some messages and log entries.
+Use `/phoenix` or `/orion` for the same local commands in Sunbird. Existing `/orion` shortcuts still work.
 
 ## First run
 
@@ -20,7 +20,7 @@ These are local Sunbird commands. The examples below show the command and its te
 | --- | --- |
 | `/orion start` | Starts the engine. A later tick scans and processes eligible quests. |
 | `/orion stop` | Stops scheduling and releases local presence and activity-suppression resources. |
-| `/orion status` | Shows the last scan counts, queue entries, failure notes, and pause filters. |
+| `/orion status` | Shows remaining Orb rewards, scan counts, queue entries, unsupported task reasons, failure notes and pause filters. |
 | `/orion preview` | Shows the status panel for 15 seconds while stopped. Does not start quest work. |
 | `/orion types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/orion debug` | Fetches a read-only summary and a sample configuration shape. |
@@ -58,18 +58,37 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The panel appears above the account row while the engine runs. It shows supported quests remaining, completed quests, failed quests, and a leading quest's percentage. The progress bar counts completed supported quests. Failed and unsupported quests do not count as completed.
+The card opens next to the account controls at the foot of the sidebar. Select **Less** for a compact view or **Details** for one row per occupied slot. **Stop** stays in the same place. It hides the card. While stopped, `/phoenix preview` shows the current queue for 15 seconds. **Close** dismisses the preview.
 
-Recognized unsupported tasks appear as a separate summary by task key. An enrollment cooldown appears even when the queue is empty. Use `/orion status` for failure details.
+| Label | Meaning |
+| --- | --- |
+| Running | The engine can scan and schedule work. A scan can continue after the queue ends. |
+| Left | Unfinished supported quests, including paused ones. Waiting quests have no slot yet. |
+| 🍿 and 🎮 | Video and desktop play. The same icons appear in the status command. |
+| Orbs left | Potential payout for active and waiting quests. When the boosted amount differs, it appears in parentheses. |
+| Slots | Used slots and the current limit. Video has its own slots. Desktop play, activities and achievements share game slots. A quest can hold a slot between updates. |
+| ~5m | Rough time left for the current queue. Each slot row has its own estimate beside its percentage. |
+| No ETA | A duration is unknown, a request needs a retry, or completion needs confirmation. Pauses hide the queue estimate. |
+| Scan due | Time until the next scan is due. A busy engine can start it later. |
+| New signups blocked | Time in minutes and seconds until this account can try to enroll again. Already enrolled quests can continue. |
+| Done | Completed supported quests out of all supported quests. Failed quests stay in the total. Unsupported tasks stay outside the bar. |
 
-The engine can keep scanning after the current queue ends. Stop it explicitly when finished.
+The Orb total excludes paused, completed, failed, claimed and unsupported quests. It disappears when the remaining queue offers no Orbs. For example, `Orbs left · 350 (370 boosted)` means 350 Orbs at the base rate or 370 if eligible for the boost. Discord determines eligibility. The total is independent of your wallet balance.
+
+A console-only quest can appear in the status list with `Requires PlayStation` or `Requires Xbox` and the original task key. The plugin skips that task. If the same quest also offers a supported desktop task, it can use that task.
+
+Slot rows send up to 256 characters of each quest name to Sunbird. The host controls how much fits in the sidebar. Some hosts clip long names without an ellipsis. Use `/phoenix status` to read the full name.
+
+For example, two videos with two and five minutes left can share the next five minutes. A third three-minute video can use the first free slot after two minutes. The estimate for all three is about five minutes. A concurrent seven-minute game brings the estimate to seven minutes.
+
+Estimates assume one second of credit per second for timed tasks. They update from the last recorded progress. Delayed responses, request pacing, final confirmation and new arrivals can change the result. Use `/phoenix status` for full names, unsupported keys and failure notes. Turn off **Notify** if completion messages cover the panel.
 
 ## Troubleshooting
 
 | Symptom | Meaning and next step |
 | --- | --- |
 | Nothing is queued | Check `/orion debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
-| Enrollment cooldown | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. |
+| New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. |
 | Local game session unavailable | RPC IPC failed or its identity checks failed. Desktop REST reporting can continue without local presence. |
 | Activity could not be hidden | The plugin could not obtain the setting or suppression resource. It leaves local presence off. REST reporting can continue. |
 | No channel for a stream key | Activity tasks need a suitable DM or guild voice channel in the account's accessible channel lists. Desktop play does not. |

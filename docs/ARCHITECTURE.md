@@ -2,7 +2,7 @@
 
 Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI. Native IPC and sound live in the host.
 
-The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` command, and the settings and panel handlers.
+The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` and `/phoenix` commands, and the settings and panel handlers.
 
 ## System boundaries
 
@@ -35,7 +35,7 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion`, attempts to create a status panel, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
+Initialization declares `/orion` and `/phoenix`, attempts to create a status panel, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
 
 Each callback runs its own one-second loop:
 
@@ -52,7 +52,9 @@ The queue is an in-memory vector of `Active` entries. Each entry holds the selec
 - `completed` means the task path accepted completion. The exact evidence depends on the task type.
 - `claimed` means a claim response or scan reports that the reward was claimed.
 
-The panel counts completed supported quests. It does not turn a failed entry into a completed entry. See [panel behavior](USAGE.md#status-panel).
+The [status panel](USAGE.md#status-panel) reads the queue without changing it. It groups supported entries by completion, failure, pause, held slot or waiting state. The scan flag distinguishes an active request from a scheduled scan and a failed scan.
+
+For timed tasks, the estimate uses the larger of remaining target seconds and the delay until the next scheduled update. Each lane reserves held slots first. Waiting tasks go to the earliest free slot in queue order. The slower lane determines the queue estimate. Unknown durations and over-capacity lanes suppress the total. The account enrollment deadline is independent of this estimate.
 
 Queue entries, pause filters, skipped quest IDs, cached stream keys, and RPC handles are transient. Enrollment cooldowns use persistent plugin storage under `enroll-after:<account>`. Settings use the host's settings storage. The plugin does not store a separate authentication token.
 
@@ -61,6 +63,8 @@ Queue entries, pause filters, skipped quest IDs, cached stream keys, and RPC han
 A scan fetches `GET /quests/@me`. The parser accepts a `quests` array in an object or a bare array. It accepts snake_case and camelCase variants for selected fields. Null snake_case values allow a camelCase fallback.
 
 The parser reads the quest name, enrollment and completion timestamps, Orb amounts, task targets, application IDs, progress values, and sealed traffic metadata. A task-specific application ID takes precedence over the quest application ID.
+
+Each reward contributes its base quantity to one total and its boosted quantity to another. When the boosted quantity is absent or zero, that entry contributes its base amount to both. The plugin uses the rewards from the existing scan. It makes no extra account requests to infer boost eligibility.
 
 Incomplete quests with a recognized expired UTC timestamp are excluded. The expiry parser accepts `Z` and `+00:00`. Unknown timestamp formats stay eligible. Tasks without a positive target are excluded.
 
