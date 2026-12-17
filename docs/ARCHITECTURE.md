@@ -1,20 +1,187 @@
 # Architecture
 
-The plugin is a WebAssembly component hosted by Sunbird Desktop. The SDK supplies Discord requests, storage, timers, a settings form, a panel, commands, and desktop session resources. The compatible host must provide the session and sound extensions linked in the README.
+Phoenix Quest Completer is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI. Native IPC and sound live in the host.
+
+The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` command, and the settings and panel handlers.
+
+## System boundaries
+
+```mermaid
+flowchart LR
+    User[Commands and settings] --> Engine[Quest engine in Wasm]
+    Engine --> Host[Sunbird SDK and host]
+    Host --> REST[Discord REST: quest state and progress]
+    Host --> IPC[Local Discord RPC: optional presence]
+    Host --> UI[Panel, toasts, and sound]
+    Host --> Storage[Plugin settings and cooldown storage]
+```
+
+REST progress and RPC presence have different lifetimes. REST responses supply quest credit. RPC supplies local Rich Presence. RPC does not create a native detected-game entry, report quest progress, or confirm a reward.
+
+The [build guide](BUILDING.md#host-requirements) owns the compatible host revision and required interfaces. The [usage guide](USAGE.md#commands) owns the command reference. [Settings](USAGE.md#settings) lists every storage key and default.
 
 ## Modules
 
-- `lib.rs` owns the lifecycle, options, panel, commands, scheduler, and active quest state. Separate deferred loops drive quest work and session cleanup.
-- `quest.rs` reads quests, selects supported tasks, and handles enrollment, progress, and reward requests. Progress comes from server responses. The scheduler requires server confirmation before marking a quest complete.
-- `traffic.rs` paces writes and handles retry delays and rate limits. Account and cancellation checks guard queued operations.
-- `cooldown.rs` stores enrollment deadlines by account.
-- `sessions.rs` owns optional RPC presence, activity suppression, session tails, and completion sounds. A tail sends no quest heartbeats.
-- `achievement.rs` implements the optional activity achievement flow and attempts to clean up grants it creates.
+| File | Responsibility | Main dependencies |
+| --- | --- | --- |
+| [lib.rs](../plugin/src/lib.rs) | Plugin manifest, settings, lifecycle, queue, scheduler, commands, panel, and completion handling. | All local modules and the SDK. |
+| [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
+| [traffic.rs](../plugin/src/traffic.rs) | Shared pacing, retries, rate-limit delay parsing, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
+| [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
+| [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host session resources, cached settings, and sound. |
+| [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
 
-## Boundaries
+The SDK is the plugin crate's only direct dependency. The host defines the imported interfaces and generates the bindings.
 
-Desktop play progress uses REST heartbeats. RPC over IPC creates a separate local presence session. It does not create a native detected-game entry. The gateway grant allows the host to read cached visibility settings. Resource release restores the prior setting during normal cleanup. A whole-process crash can interrupt restoration.
+## Lifecycle and state
 
-Stopping or switching accounts cancels pending work and releases session resources. Responses from an earlier account do not update the current queue. The host must bind session operations to the correct account. The plugin skips unsupported console and stream tasks.
+Initialization declares `/orion`, attempts to create a status panel, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
 
-`build.py` creates a separate plugin workspace and uses the host SDK and lockfile. It invokes the host packager, skips its Binaryen optimization step, and retains component validation. The regression suites compile selected Rust code with host stubs. They do not replace full host integration tests.
+Each callback runs its own one-second loop:
+
+- The engine loop scans when due, attempts configured reward claims, processes ready quests, and redraws the panel.
+- The session loop releases expired or inactive presence handles, maintains activity suppression, and detects the end of a queue for sound cues.
+
+A long request can delay an engine iteration. The separate session loop can still expire a tail while the engine waits. Start and Stop change state. They do not create new loop instances. Reload the plugin if a deferred loop traps.
+
+The queue is an in-memory vector of `Active` entries. Each entry holds the selected task, application ID, target, progress, next due time, failure count, lane state, completion state, claim state, and a status note.
+
+`done`, `completed`, and `claimed` are separate flags:
+
+- `done` means the scheduler will not process the entry again. It can mean failure.
+- `completed` means the task path accepted completion. The exact evidence depends on the task type.
+- `claimed` means a claim response or scan reports that the reward was claimed.
+
+The panel counts completed supported quests. It does not turn a failed entry into a completed entry. See [panel behavior](USAGE.md#status-panel).
+
+Queue entries, pause filters, skipped quest IDs, cached stream keys, and RPC handles are transient. Enrollment cooldowns use persistent plugin storage under `enroll-after:<account>`. Settings use the host's settings storage. The plugin does not store a separate authentication token.
+
+## Discovery and parsing
+
+A scan fetches `GET /quests/@me`. The parser accepts a `quests` array in an object or a bare array. It accepts snake_case and camelCase variants for selected fields. Null snake_case values allow a camelCase fallback.
+
+The parser reads the quest name, enrollment and completion timestamps, Orb amounts, task targets, application IDs, progress values, and sealed traffic metadata. A task-specific application ID takes precedence over the quest application ID.
+
+Incomplete quests with a recognized expired UTC timestamp are excluded. The expiry parser accepts `Z` and `+00:00`. Unknown timestamp formats stay eligible. Tasks without a positive target are excluded.
+
+Scans run approximately every 30 seconds while the engine is active. A scan can enroll eligible quests, retain terminal entries, update credited progress, and add new queue entries. Timing depends on request latency and pacing.
+
+## Task selection
+
+A quest can offer several tasks. `quest::pick` selects one in this order:
+
+1. `ACHIEVEMENT_IN_ACTIVITY`.
+2. `PLAY_ACTIVITY`.
+3. `WATCH_VIDEO`.
+4. `WATCH_VIDEO_ON_MOBILE`.
+5. Another key containing `VIDEO`.
+6. `PLAY_ON_DESKTOP`.
+7. Another key starting with `PLAY`, classified as unsupported.
+8. A key starting with `STREAM`, classified as unsupported streaming.
+9. Another key containing `ACTIVITY`.
+10. A blocked console or in-game achievement task, retained for unsupported-task reporting.
+
+`PLAY_ON_XBOX`, `PLAY_ON_PLAYSTATION`, and `ACHIEVEMENT_IN_GAME` are blocked before generic matching. Unsupported entries remain visible but hold no scheduler lane.
+
+## Scheduler
+
+The engine has separate video and game lanes. Activity and achievement tasks share game lanes with desktop play. A started quest keeps its lane while waiting for its next request. Completion, failure, pause, or Stop frees the slot.
+
+The engine polls ready jobs together through a small future join loop. Shared request pacing still applies across lanes. The settings define concurrency limits, with engine-side clamping.
+
+| Operation | Nominal cadence |
+| --- | --- |
+| Quest scan | 30 seconds. |
+| Desktop play heartbeat | 60 seconds after a successful response. |
+| Video progress | 7 seconds plus up to about 2.5 seconds of clock-derived jitter. |
+| Activity or achievement heartbeat | 19 seconds plus up to about 3 seconds of clock-derived jitter. |
+| Activity terminal heartbeat | About 500 ms after credited progress reaches its target. |
+
+Cadences use the host clock and can be extended by pacing, retries, or a busy iteration. Jitter is derived from the clock. It is not cryptographic randomness.
+
+## REST traffic and completion
+
+| Route | Purpose | Completion evidence |
+| --- | --- | --- |
+| `GET /quests/@me` | Refresh quest state. | Server completion and claim timestamps. |
+| `POST /quests/{id}/enroll` | Accept a quest. | Successful HTTP response permits local enrollment. |
+| `POST /quests/{id}/video-progress` | Submit a video timestamp. | A completion timestamp in the response. A local target alone is insufficient. |
+| `POST /quests/{id}/heartbeat` for desktop play | Report the selected application without a voice-channel key. | A completion timestamp in the response. The final terminal beat is best effort. |
+| `POST /quests/{id}/heartbeat` for activities | Report an application and channel-derived stream key. | Credited progress reaches the target, followed by a successful terminal heartbeat. |
+| `POST /quests/{id}/claim-reward` | Attempt a configured reward claim. | A claim timestamp. CAPTCHA fields are reported separately. |
+
+Video timestamps advance from credited progress and elapsed time. The UI can use a submitted timestamp when a successful response omits a progress value. This does not substitute for the completion timestamp.
+
+Desktop play retains the greatest credited value. Repeated successful responses with no new credit count toward the failure limit. Reaching the numeric target without server completion does not mark the quest complete.
+
+Activities and activity achievements use a stream key built from an accessible DM or guild voice channel. The lookup can inspect up to 20 guilds and caches its first successful result. Desktop play does not use this key.
+
+Activity achievements have an additional rule: once the target was already credited, a failed terminal request can still end the local entry as completed. The optional OAuth fallback accepts a successful progress response. These paths do not have the same timestamp requirement as desktop play and video.
+
+### Pacing and retries
+
+All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-1,800 ms apart. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
+
+`send_json` makes up to four attempts. It retries transport failures and HTTP 408, 429, 500, 502, 503, and 504. It prefers a valid `retry_after` in seconds. Otherwise it uses one-, two-, and four-second backoff, with extra jitter. A global 429 adds another delay. Parsed delays are bounded, and long sleeps are split into host-sized chunks.
+
+Enrollment and desktop play use `send_once`. It waits for pacing, then checks the account and a caller-supplied active predicate before sending. Enrollment returns a 429 to the scan instead of sleeping through the entire cooldown. The scan records a deadline for that account. Already enrolled tasks can continue.
+
+The generic retry path does not provide the same per-attempt cancellation guard. The two paths are intentionally described separately here because their guarantees differ.
+
+## Stop and account changes
+
+Stop disables engine scheduling, frees lane slots, clears local session resources, and hides the panel. It keeps queued entries and pause filters so a later Start can continue.
+
+The account-switch callback also clears the queue, pause filters, skipped IDs, and cached stream key. It asks the user to restart Sunbird before starting again.
+
+Desktop play checks the account and task state before preparing presence, after waiting for a write slot, and after the response. A stale desktop-play response does not update the current queue. Enrollment also checks identity around its guarded write.
+
+These checks are not a universal transaction boundary. Video, activity, claim, and OAuth code use the generic retry path. They do not all repeat the desktop-play account and cancellation checks at every wait and response. Stop cannot recall an in-flight request. Do not assume that switching accounts cancels every pending write. Stop the plugin and let outstanding work settle before switching accounts.
+
+## Session resources
+
+`sessions::prepare` attempts local RPC presence for a desktop play quest. A host handle owns the connection. The host checks both the IPC server process and the account in its `READY` response before setting activity.
+
+If Hide Activity is enabled, the plugin first reads cached `UserSettings` through the host's SQL store. It passes the previous game-visibility value to a suppression resource. If the setting cannot be read or suppression fails, local presence stays off. REST reporting can continue.
+
+The host shares suppression ownership per original client. The first holder supplies the restoration value. The last holder restores it during normal release. Restoration targets that client even if the front account changes. A process crash, unavailable client, or rejected setter can prevent restoration. Manual changes during suppression do not replace the first saved value.
+
+A completed desktop play quest can retain its RPC handle for a session tail. Tails send no quest heartbeats. The session loop releases expired tails. Stop clears all tails immediately. A failed IPC attempt is remembered so each heartbeat does not repeat it. Clearing sessions permits another attempt.
+
+Sound cues are optional host UI requests. One cue marks a completion. Another marks a queue that has ended after at least one completion. Failed entries can be present in that ended queue. A queue cue therefore does not prove that every quest succeeded.
+
+## Achievement authorization
+
+The OAuth fallback is disabled by default. It runs only for activity achievement handling when enabled. It is separate from the ordinary heartbeat path.
+
+The flow validates the application ID, confirms an account, and snapshots existing grants for that application. It then authorizes the application, obtains a proxy ticket, and sends authorization and progress requests to the application's `discordsays.com` endpoint.
+
+After the attempt, cleanup lists grants and attempts to delete matching grants absent from the snapshot. It preserves grants that existed before the attempt. Cleanup checks account identity before its main stages and stops if identity changes.
+
+Cleanup is best effort. Network errors, account changes, process termination, and gaps in per-request account checks can prevent complete cleanup. A failed grant snapshot aborts the flow before authorization. This path is not covered by the current regression suites.
+
+## Permissions and data
+
+The manifest requests three grants:
+
+- `discord_write` permits enrollment, progress and claim writes, and the host's local session and visibility operations.
+- `http` supports requests to the activity proxy in the optional achievement flow.
+- `gateway` permits access to cached user settings needed for activity suppression.
+
+The host owns Discord authentication. The optional achievement flow holds codes, tickets, and activity tokens in memory while it runs. The plugin has no telemetry service. Diagnostics can include quest names, task keys, and grant identifiers. Review and redact diagnostics before sharing them.
+
+## Build boundaries
+
+[build.py](../build.py) creates a separate plugin workspace and points it at the compatible host SDK. It starts from the host's plugin lockfile, then resolves the smaller workspace offline. The standalone tree does not pin a separate Cargo lockfile.
+
+The script uses the host's packager for component creation and validation. It temporarily skips Binaryen optimization and adds a locked build flag. It restores the packager source when the invocation exits normally or raises a Python exception. Forced termination can bypass that restoration.
+
+The build depends on the host's source layout and packager text. It is not a general adapter for arbitrary Sunbird versions. Keep a compatible, dedicated host checkout and inspect its diff after an interrupted build.
+
+## Verification boundaries
+
+[The regression suites](BUILDING.md#run-the-regression-suites) compile selected production functions with native stubs. They check state and request behavior without a Discord connection.
+
+A complete Wasm build checks SDK and interface compatibility. Host tests check host implementation details. Neither proves live quest credit, full quest completion, visible UI placement, audible sound, or operating-system compatibility.
+
+The repository does not claim complete integration coverage. Report new test results separately from historical client observations. Keep that distinction in bug reports and pull requests.
