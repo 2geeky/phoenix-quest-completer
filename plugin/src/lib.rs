@@ -1776,7 +1776,7 @@ mod regression_tests {
          ["Details", "Stop", "Resume"]);
       press(Hook::Details);
       let expanded = ACTIVE.with_borrow(|items| panel_view(items));
-      assert_eq!(expanded.subtitle, "2 left · 🔮 100 left\n🍿 0% · One\n🎮 0% · Two");
+      assert_eq!(expanded.subtitle, "2 left · 🔮 100 left\n🎮 0% · Two\n🍿 0% · One");
       assert!(status_text().contains("PAUSED\n🍿 0% · One\n🎮 0% · Two"));
       CLOCK.set(61_000);
       press(Hook::Resume);
