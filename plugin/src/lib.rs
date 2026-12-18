@@ -65,9 +65,18 @@ enum Hook {
    Command,
    Tick,
    Sessions,
-   Panel,
+   Pause,
+   Resume,
+   Stop,
    Details,
    Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Engine {
+   Stopped,
+   Running,
+   Paused(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -174,7 +183,7 @@ struct Active {
    app_id:      Option<String>,
    kind:        quest::Kind,
    /// Whether this quest holds a lane slot for its whole run, as upstream's
-   /// scheduler lanes do. Clearing it on pause or stop lets a waiting quest in.
+   /// scheduler lanes do. A per-quest pause releases the slot. Queue pause retains it.
    started:     bool,
    progress:    i64,
    next_due:    u64,
@@ -190,7 +199,10 @@ struct Active {
 }
 
 thread_local! {
-   static RUNNING: Cell<bool> = const { Cell::new(false) };
+   static ENGINE: Cell<Engine> = const { Cell::new(Engine::Stopped) };
+   // Only the deferred engine loop can begin a tick. A quick resume must
+   // never reactivate a request left over from the previous tick.
+   static CANCELLED: Cell<bool> = const { Cell::new(false) };
    static ACTIVE: RefCell<Vec<Active>> = const { RefCell::new(Vec::new()) };
    static PAUSED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
    static SKIPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -198,11 +210,6 @@ thread_local! {
    static DETAILS: Cell<bool> = const { Cell::new(false) };
    static SCAN: Cell<Scan> = const { Cell::new(Scan::Idle) };
    static LAST_SCAN: Cell<u64> = const { Cell::new(0) };
-   static SCANNED: Cell<usize> = const { Cell::new(0) };
-   static WITH_TASKS: Cell<usize> = const { Cell::new(0) };
-   static RUNNABLE: Cell<usize> = const { Cell::new(0) };
-   static ENROLLED: Cell<usize> = const { Cell::new(0) };
-   static CLAIMED: Cell<usize> = const { Cell::new(0) };
    static COMMAND: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) };
    /// The status card next to the account controls, present for the plugin's lifetime.
    static PANEL: RefCell<Option<UserPanel>> = const { RefCell::new(None) };
@@ -252,15 +259,16 @@ async fn cached_stream_key() -> Result<String, String> {
       return Ok(key);
    }
    let key = quest::stream_key().await?;
+   if !tick_active() { return Err("Queue inactive".to_owned()); }
    STREAM_KEY.with_borrow_mut(|slot| *slot = Some(key.clone()));
    Ok(key)
 }
 
 fn store(active: Active) {
+   if !tick_active() { return; }
    let completed = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(slot) = active_list.iter_mut().find(|item| item.id == active.id) {
-         // Stopping or pausing while a write is in flight clears the lane slot;
-         // the finished write's stale snapshot must not take it back.
+         // A stale response must not reclaim a slot released by a quest filter.
          let started = slot.started;
          let completed = (active.completed && !slot.completed).then(|| active.id.clone());
          *slot = active;
@@ -273,6 +281,7 @@ fn store(active: Active) {
 }
 
 fn done(id: &str, note: &str, completed: bool) {
+   if !tick_active() { return; }
    let newly_completed = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(active) = active_list.iter_mut().find(|item| item.id == id) {
          let newly_completed = completed && !active.completed;
@@ -287,60 +296,58 @@ fn done(id: &str, note: &str, completed: bool) {
 }
 
 fn status_text() -> String {
-   let running = RUNNING.get();
-   let scanned = SCANNED.get();
-   let stamp = now();
-   let state = if running { "Running" } else { "Stopped" };
-   let mut lines = vec![format!("Phoenix Quests · {state}")];
-   ACTIVE.with_borrow(|active_list| {
-      lines.extend(orb_line(active_list));
-      if scanned > 0 {
-         lines.push(format!("{scanned} scanned · {} with tasks", WITH_TASKS.get()));
-         lines.push(format!("{} runnable · {} enrolled", RUNNABLE.get(), ENROLLED.get()));
+   ACTIVE.with_borrow(|items| {
+      let queue = Queue::new(items);
+      let stamp = now();
+      let mut lines = vec![title(), queue.summary(stamp, false)];
+      let (left, total) = queue.counts();
+      if total > 0 {
+         lines.push(format!("{}/{} done     {} failed", queue.completed.len(), total, queue.failed.len()));
       }
-      if active_list.is_empty() {
-         lines.push("Queue empty".to_owned());
+      let mut section = |name: &str, rows: Vec<String>| {
+         if !rows.is_empty() {
+            lines.push(format!("\n{name}"));
+            lines.extend(rows);
+         }
+      };
+      let name = |item: &&Active| format!("{} {}", task_label(item.kind), item.name);
+      let active = queue.video.held.iter().chain(&queue.game.held);
+      let waiting = queue.video.waiting.iter().chain(&queue.game.waiting);
+      if left > 0 {
+         let mut rows: Vec<_> = active.map(|item| task_line(item, stamp, &item.name)).collect();
+         if running() {
+            section("ACTIVE", std::mem::take(&mut rows));
+         }
+         rows.extend(queue.paused.iter().map(name));
+         section("PAUSED", rows);
+         section("QUEUED", waiting.map(name).collect());
       }
-      for active in active_list {
-         let state = if is_unsupported(active.kind) {
-            format!("{} · {}", unsupported_reason(&active.key), active.key)
-         } else if active.done {
-            active.note.clone()
-         } else if paused(&active.id, &active.name) {
-            "paused".to_owned()
-         } else if running {
-            let slot = if active.started { "in slot" } else { "waiting" };
-            let duration = estimate(remaining(active, stamp));
-            format!("{slot} · {} of {} · {duration}", active.progress, active.target)
-         } else {
-            format!("{} of {}", active.progress, active.target)
-         };
-         lines.push(format!("{} · {}: {state}", task_label(active.kind), active.name));
-      }
-   });
-   let paused = PAUSED.with_borrow(|paused| paused.clone());
-   if !paused.is_empty() {
-      lines.push(format!("Paused: {}", paused.join(", ")));
-   }
-   lines.join("\n")
+      let filters = PAUSED.with_borrow(Clone::clone);
+      section("PAUSE FILTERS", filters);
+      section("FAILED", queue.failed.iter().map(|item| format!("{} · {}", name(item), item.note)).collect());
+      section("COMPLETED", queue.completed.iter().map(name).collect());
+      section("UNSUPPORTED", queue.unsupported.iter().map(|item| {
+         format!("{}\n  {} · {}", item.name, unsupported_reason(&item.key), item.key)
+      }).collect());
+      lines.join("\n")
+   })
 }
 
-fn orb_line(items: &[Active]) -> Option<String> {
-   let mut total = quest::Orbs::default();
-   for item in items {
-      if !item.done && !item.completed && !item.claimed && !is_unsupported(item.kind)
-         && !paused(&item.id, &item.name)
-      {
-         total.add(item.orbs.base, item.orbs.boosted);
-      }
-   }
-   total.any().then(|| {
-      let mut line = format!("Orbs left · {}", total.base);
-      if total.boosted != total.base {
-         line.push_str(&format!(" ({} boosted)", total.boosted));
-      }
-      line
-   })
+fn running() -> bool {
+   ENGINE.get() == Engine::Running
+}
+
+fn tick_active() -> bool {
+   running() && !CANCELLED.get()
+}
+
+fn title() -> String {
+   let state = match ENGINE.get() {
+      Engine::Running => "Running",
+      Engine::Paused(_) => "Paused",
+      Engine::Stopped => "Stopped",
+   };
+   format!("Phoenix Quests · {state}")
 }
 
 fn unsupported_reason(key: &str) -> &'static str {
@@ -398,15 +405,12 @@ fn remaining(active: &Active, stamp: u64) -> Option<u64> {
    }
 }
 
-fn estimate(seconds: Option<u64>) -> String {
+fn estimate(seconds: u64) -> String {
+   let minutes = seconds.div_ceil(60);
    match seconds {
-      None => "No ETA".to_owned(),
-      Some(s) if s < 60 => "<1m".to_owned(),
-      Some(s) if s < 3_600 => format!("~{}m", s.div_ceil(60)),
-      Some(s) => {
-         let minutes = s.div_ceil(60);
-         format!("~{}h {:02}m", minutes / 60, minutes % 60)
-      },
+      0..60 => "<1m".to_owned(),
+      60..3600 => format!("~{minutes}m"),
+      _ => format!("~{}h {:02}m", minutes / 60, minutes % 60),
    }
 }
 
@@ -434,7 +438,7 @@ impl Lane<'_> {
    }
 }
 
-fn slot_line(active: &Active, stamp: u64) -> String {
+fn task_line(active: &Active, stamp: u64, name: &str) -> String {
    let label = task_label(active.kind);
    let progress = if active.target > 0 {
       let value = i128::from(active.progress.clamp(0, active.target));
@@ -442,9 +446,15 @@ fn slot_line(active: &Active, stamp: u64) -> String {
    } else {
       "?".to_owned()
    };
-   let eta = estimate(remaining(active, stamp));
-   let prefix = format!("{label} {progress} {eta} · ");
-   prefix + &short_name(&active.name, 256)
+   let mut line = format!("{label} {progress}");
+   if running() && active.kind != quest::Kind::Video && let Some(seconds) = remaining(active, stamp) {
+      line.push_str(&format!(" · {}", estimate(seconds)));
+   }
+   format!("{line} · {name}")
+}
+
+fn slot_line(active: &Active, stamp: u64) -> String {
+   task_line(active, stamp, &short_name(&active.name, 256))
 }
 
 fn short_name(name: &str, limit: usize) -> String {
@@ -457,15 +467,92 @@ fn short_name(name: &str, limit: usize) -> String {
 }
 
 fn scan_line(stamp: u64) -> String {
-   if !RUNNING.get() {
-      return "Preview · /phoenix start".to_owned();
-   }
-   let delay = LAST_SCAN.get().saturating_add(SCAN_MS).saturating_sub(stamp);
+   let delay = LAST_SCAN.get().saturating_add(SCAN_MS).saturating_sub(stamp).div_ceil(1_000);
    match SCAN.get() {
       Scan::Busy => "Scanning…".to_owned(),
-      Scan::Failed => format!("Scan failed · Retry due in {}s", delay.div_ceil(1_000)),
+      Scan::Failed => format!("Retry in {delay}s"),
       Scan::Idle if LAST_SCAN.get() == 0 || delay == 0 => "Scan due".to_owned(),
-      Scan::Idle => format!("Scan due in {}s", delay.div_ceil(1_000)),
+      Scan::Idle => format!("Scan in {delay}s"),
+   }
+}
+
+#[derive(Default)]
+struct Queue<'a> {
+   video: Lane<'a>,
+   game: Lane<'a>,
+   completed: Vec<&'a Active>,
+   failed: Vec<&'a Active>,
+   unsupported: Vec<&'a Active>,
+   paused: Vec<&'a Active>,
+   orbs: i64,
+   video_limit: usize,
+   game_limit: usize,
+}
+
+impl<'a> Queue<'a> {
+   fn new(items: &'a [Active]) -> Self {
+      let options = Options::load();
+      let mut queue = Self {
+         video_limit: lane_limit(options.video_concurrency, MAX_VIDEO_CONCURRENCY),
+         game_limit: lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY),
+         ..Self::default()
+      };
+      for item in items {
+         if is_unsupported(item.kind) {
+            if !item.completed { queue.unsupported.push(item); }
+         } else if item.completed {
+            queue.completed.push(item);
+         } else if item.done {
+            queue.failed.push(item);
+         } else if paused(&item.id, &item.name) {
+            queue.paused.push(item);
+         } else {
+            if !item.claimed {
+               // A premium quote alone does not establish account eligibility.
+               queue.orbs = queue.orbs.saturating_add(item.orbs.base);
+            }
+            let lane = if item.kind == quest::Kind::Video { &mut queue.video } else { &mut queue.game };
+            if item.started { lane.held.push(item); } else { lane.waiting.push(item); }
+         }
+      }
+      queue
+   }
+
+   fn counts(&self) -> (usize, usize) {
+      let left = self.video.held.len() + self.video.waiting.len()
+         + self.game.held.len() + self.game.waiting.len() + self.paused.len();
+      (left, left + self.completed.len() + self.failed.len())
+   }
+
+   fn append_orbs(&self, line: &mut String) {
+      if self.orbs > 0 {
+         line.push_str(&format!(" · 🔮 {} left", self.orbs));
+      }
+   }
+
+   fn summary(&self, stamp: u64, panel: bool) -> String {
+      let (left, total) = self.counts();
+      let mut line = if total == 0 {
+         "Queue empty".to_owned()
+      } else if left == 0 {
+         if self.failed.is_empty() { "Queue complete" } else { "Queue ended" }.to_owned()
+      } else if left == self.paused.len() {
+         format!("Queue paused · {left} left")
+      } else {
+         format!("{left} left")
+      };
+      if running() && left > 0 && self.paused.is_empty()
+         && let Some(video) = self.video.duration(self.video_limit, stamp)
+         && let Some(game) = self.game.duration(self.game_limit, stamp)
+      {
+         line.push_str(&format!(" · {}", estimate(video.max(game))));
+      }
+      if panel && running() {
+         line.push_str(&format!(" · {}", scan_line(stamp)));
+      } else if !panel || matches!(ENGINE.get(), Engine::Paused(_)) {
+         self.append_orbs(&mut line);
+      }
+      line
    }
 }
 
@@ -474,86 +561,30 @@ fn scan_line(stamp: u64) -> String {
    reason = "the panel bar takes a fraction of a small quest count"
 )]
 fn panel_view(active_list: &[Active]) -> Panel {
-   let running = RUNNING.get();
    let expanded = DETAILS.get();
-   let options = Options::load();
-   let video_limit = lane_limit(options.video_concurrency, MAX_VIDEO_CONCURRENCY);
-   let game_limit = lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY);
    let stamp = now();
-   let mut video = Lane::default();
-   let mut game = Lane::default();
-   let (mut completed, mut failed, mut paused_count) = (0usize, 0usize, 0usize);
-   let mut unsupported = 0;
-   for active in active_list {
-      if is_unsupported(active.kind) {
-         if !active.completed {
-            unsupported += 1;
-         }
-      } else if active.completed {
-         completed += 1;
-      } else if active.done {
-         failed += 1;
-      } else if paused(&active.id, &active.name) {
-         paused_count += 1;
-      } else {
-         let lane = if active.kind == quest::Kind::Video { &mut video } else { &mut game };
-         if running && active.started {
-            lane.held.push(active);
-         } else {
-            lane.waiting.push(active);
-         }
-      }
+   let queue = Queue::new(active_list);
+   let (_, total) = queue.counts();
+   let completed = queue.completed.len();
+   let failed = queue.failed.len();
+   let mut lines = vec![queue.summary(stamp, true)];
+   if !matches!(ENGINE.get(), Engine::Paused(_)) {
+      let mut counters = format!("🍿 {}/{} · 🎮 {}/{}",
+         queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit);
+      queue.append_orbs(&mut counters);
+      lines.push(counters);
    }
-   let waiting = video.waiting.len() + game.waiting.len();
-   let left = video.held.len() + game.held.len() + waiting + paused_count;
-   let total = left + completed + failed;
-   let queue = if total == 0 {
-      "Queue empty".to_owned()
-   } else if left == 0 {
-      if failed == 0 { "Queue complete" } else { "Queue ended" }.to_owned()
-   } else if left == paused_count {
-      format!("Queue paused · {paused_count} left")
-   } else if paused_count > 0 {
-      format!("{left} left · {paused_count} paused")
-   } else if !running {
-      format!("{left} left · Queue stopped")
-   } else {
-      let duration = video.duration(video_limit, stamp)
-         .zip(game.duration(game_limit, stamp))
-         .map(|(v, g)| v.max(g));
-      format!("{left} left · {} · {waiting} waiting", estimate(duration))
-   };
-   let mut lines = vec![queue];
-   lines.extend(orb_line(active_list));
-   lines.push(format!("Slots · Video {}/{video_limit} · Game {}/{game_limit}", video.held.len(), game.held.len()));
    if expanded {
-      for active in video.held.iter().chain(&game.held) {
+      for active in queue.video.held.iter().chain(&queue.game.held) {
          lines.push(slot_line(active, stamp));
       }
-      if waiting > 0 && running {
-         lines.push(format!("Waiting · Video {} · Game {}", video.waiting.len(), game.waiting.len()));
-      }
-      if !running {
-         lines.push(format!(
-            "{} Video · {} Desktop",
-            task_label(quest::Kind::Video),
-            task_label(quest::Kind::Game)
-         ));
+      if ENGINE.get() == Engine::Stopped {
+         lines.push("🍿 Video · 🎮 Desktop".to_owned());
       }
    }
-   lines.push(scan_line(stamp));
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
-   if wait > 0 {
-      lines.push(format!("New signups blocked · {}:{:02}", wait / 60, wait % 60));
-      if expanded {
-         lines.push("Enrolled quests can continue".to_owned());
-      }
-   }
-   if unsupported > 0 {
-      lines.push(format!("{unsupported} unsupported"));
-   }
-   if expanded && failed + unsupported > 0 {
-      lines.push("See /phoenix status".to_owned());
+   if wait > 0 && !matches!(ENGINE.get(), Engine::Paused(_)) {
+      lines.push(format!("🔒 Signups in {}:{:02}", wait / 60, wait % 60));
    }
    let button = |tag: Hook, label: &str| PanelButton {
       tag: tag.into(),
@@ -561,26 +592,30 @@ fn panel_view(active_list: &[Active]) -> Panel {
       icon: None,
       active: false,
    };
+   let mut buttons = vec![button(Hook::Details, if expanded { "Less" } else { "Details" })];
+   match ENGINE.get() {
+      Engine::Running => buttons.push(button(Hook::Pause, "Pause")),
+      Engine::Paused(_) => {
+         buttons.push(button(Hook::Stop, "Stop"));
+         buttons.push(button(Hook::Resume, "Resume"));
+      },
+      Engine::Stopped => buttons.push(button(Hook::Close, "Close")),
+   }
    Panel {
       image: None,
-      title: if running { "Phoenix Quests · Running" } else { "Phoenix Quests · Stopped" }.to_owned(),
+      title: title(),
       subtitle: lines.join("\n"),
       progress: (total > 0).then(|| PanelProgress {
          value: completed as f32 / total as f32,
          start: format!("{completed}/{total} done"),
          end: format!("{failed} failed"),
       }),
-      buttons: vec![
-         button(Hook::Details, if expanded { "Less" } else { "Details" }),
-         if running { button(Hook::Panel, "Stop") } else { button(Hook::Close, "Close") },
-      ],
+      buttons,
    }
 }
 
 fn draw_panel() {
-   let running = RUNNING.get();
-   let preview = !running && now() < PREVIEW_UNTIL.get();
-   let visible = running || preview;
+   let visible = ENGINE.get() != Engine::Stopped || now() < PREVIEW_UNTIL.get();
    if !visible && !PANEL_SHOWN.get() {
       return;
    }
@@ -601,21 +636,45 @@ fn draw_panel() {
 }
 
 fn start() {
-   DETAILS.set(true);
-   RUNNING.set(true);
+   match ENGINE.replace(Engine::Running) {
+      Engine::Paused(since) => {
+         let elapsed = now().saturating_sub(since);
+         ACTIVE.with_borrow_mut(|items| {
+            for item in items {
+               // Paused time earns no video progress.
+               item.last_post = item.last_post.saturating_add(elapsed);
+               item.next_due = item.next_due.saturating_add(elapsed);
+            }
+         });
+      },
+      Engine::Stopped => DETAILS.set(true),
+      Engine::Running => return,
+   }
    PREVIEW_UNTIL.set(0);
    draw_panel();
 }
 
+fn pause_queue() {
+   if running() {
+      ENGINE.set(Engine::Paused(now()));
+      CANCELLED.set(true);
+      sessions::clear();
+      SCAN.set(Scan::Idle);
+      draw_panel();
+   }
+}
+
 fn stop() {
-   RUNNING.set(false);
+   ENGINE.set(Engine::Stopped);
+   CANCELLED.set(true);
    sessions::clear();
    PREVIEW_UNTIL.set(0);
-   ACTIVE.with_borrow_mut(|active_list| {
-      for active in active_list {
-         active.started = false;
-      }
-   });
+   ACTIVE.set(Vec::new());
+   PAUSED.set(Vec::new());
+   SKIPPED.set(Vec::new());
+   STREAM_KEY.set(None);
+   LAST_SCAN.set(0);
+   SCAN.set(Scan::Idle);
    draw_panel();
 }
 
@@ -644,13 +703,12 @@ async fn quest_types() -> Result<String, String> {
 async fn refresh() -> Result<(), String> {
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
    let quests = quest::fetch().await?;
+   if !tick_active() { return Ok(()); }
    if current_user() != Some(account) {
       return Err("account changed during quest scan".to_owned());
    }
    let options = Options::load();
    let stamp = now();
-   SCANNED.set(quests.len());
-   LAST_SCAN.set(stamp);
    let mut active_list = ACTIVE.with_borrow(|active| active.clone());
    active_list.retain(|item| item.done || quests.iter().any(|quest| quest.id == item.id));
 
@@ -730,6 +788,7 @@ async fn refresh() -> Result<(), String> {
             let wait = traffic::cooldown(response).unwrap_or(60_000);
             cooldown::record(account, now().saturating_add(wait))?;
          }
+         if !tick_active() { return Ok(()); }
          if current_user() != Some(account) {
             return Err("account changed during enrollment".to_owned());
          }
@@ -806,12 +865,9 @@ async fn refresh() -> Result<(), String> {
          });
       }
    }
+   LAST_SCAN.set(stamp);
    ACTIVE.set(active_list);
    for id in newly_completed { sessions::completed(&id); }
-   WITH_TASKS.set(with_tasks);
-   RUNNABLE.set(runnable);
-   ENROLLED.set(enrolled_count);
-   CLAIMED.set(claimed_count);
    let queued = ACTIVE.with_borrow(Vec::len);
    log(
       Level::Info,
@@ -850,7 +906,9 @@ async fn claim_done() {
          progress: Vec::new(),
          sealed: active.sealed.clone(),
       };
-      match quest::claim(&quest).await {
+      let result = quest::claim(&quest).await;
+      if !tick_active() { return; }
+      match result {
          Ok(claim) if claim.claimed => {
             ACTIVE.with_borrow_mut(|active_list| {
                if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
@@ -901,7 +959,9 @@ async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
       done(&active.id, "achievement quest has no application", false);
       return;
    };
-   match achievement::bypass(&active.id, &app_id, active.target).await {
+   let result = achievement::bypass(&active.id, &app_id, active.target).await;
+   if !tick_active() { return; }
+   match result {
       Ok(()) => {
          done(&active.id, &format!("achievement bypassed ({})", active.name), true);
          if Options::load().notify {
@@ -913,7 +973,7 @@ async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
 }
 
 fn game_active(id: &str, account: u64) -> bool {
-   RUNNING.get()
+   tick_active()
       && current_user() == Some(account)
       && ACTIVE.with_borrow(|items| {
          items.iter().any(|item| {
@@ -995,7 +1055,9 @@ async fn process(index: usize, stamp: u64) {
          if options.verbose {
             log(Level::Info, &format!("video {} at {timestamp:.1}s", active.name));
          }
-         match quest::video(&active.id, &active.key, timestamp).await {
+         let result = quest::video(&active.id, &active.key, timestamp).await;
+         if !tick_active() { return; }
+         match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
                next.progress = progress.value.unwrap_or(timestamp as i64);
@@ -1024,7 +1086,9 @@ async fn process(index: usize, stamp: u64) {
          }
       },
       quest::Kind::Activity => {
-         let stream_key = match cached_stream_key().await {
+         let result = cached_stream_key().await;
+         if !tick_active() { return; }
+         let stream_key = match result {
             Ok(key) => key,
             Err(err) => {
                fail(active, stamp, &err);
@@ -1035,15 +1099,16 @@ async fn process(index: usize, stamp: u64) {
          if options.verbose {
             log(Level::Info, &format!("heartbeat {} ({terminal})", active.name));
          }
-         match quest::heartbeat(
+         let result = quest::heartbeat(
             &active.id,
             &active.key,
             &stream_key,
             active.app_id.as_deref(),
             terminal,
          )
-         .await
-         {
+         .await;
+         if !tick_active() { return; }
+         match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
                next.last_post = stamp;
@@ -1078,7 +1143,9 @@ async fn process(index: usize, stamp: u64) {
          }
       },
       quest::Kind::Achievement => {
-         let stream_key = match cached_stream_key().await {
+         let result = cached_stream_key().await;
+         if !tick_active() { return; }
+         let stream_key = match result {
             Ok(key) => key,
             Err(err) => {
                achievement_fallback(&active, options.achievement_bypass, &err).await;
@@ -1086,15 +1153,16 @@ async fn process(index: usize, stamp: u64) {
             },
          };
          let terminal = active.progress >= active.target;
-         match quest::heartbeat(
+         let result = quest::heartbeat(
             &active.id,
             &active.key,
             &stream_key,
             active.app_id.as_deref(),
             terminal,
          )
-         .await
-         {
+         .await;
+         if !tick_active() { return; }
+         match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
                next.last_post = stamp;
@@ -1235,7 +1303,9 @@ async fn tick() {
    if stamp.saturating_sub(LAST_SCAN.get()) >= SCAN_MS {
       SCAN.set(Scan::Busy);
       draw_panel();
-      if let Err(err) = refresh().await {
+      let result = refresh().await;
+      if !tick_active() { return; }
+      if let Err(err) = result {
          SCAN.set(Scan::Failed);
          log(Level::Warn, &format!("scan: {err}"));
          LAST_SCAN.set(stamp);
@@ -1244,6 +1314,7 @@ async fn tick() {
       }
    }
    claim_done().await;
+   if !tick_active() { return; }
    let options = Options::load();
    let video_limit = lane_limit(options.video_concurrency, MAX_VIDEO_CONCURRENCY);
    let game_limit = lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY);
@@ -1329,7 +1400,7 @@ impl Plugin for PhoenixQuests {
          },
          Parameter {
             name:        "quest".to_owned(),
-            description: "Quest id or part of its name, for pause and resume".to_owned(),
+            description: "Quest ID or name for pause and resume. Leave blank for the whole queue.".to_owned(),
             kind:        ParameterKind::Text,
             required:    false,
          },
@@ -1362,8 +1433,7 @@ impl Plugin for PhoenixQuests {
       if options.auto_start {
          start();
       }
-      // The loop is deferred once per session, so start and stop only flip
-      // RUNNING and a reload is the way to replace a loop that trapped.
+      // All queue states share one pair of deferred loops.
       defer(Hook::Tick.into(), 0);
       defer(Hook::Sessions.into(), 0);
       Ok(())
@@ -1381,7 +1451,8 @@ impl Plugin for PhoenixQuests {
       }
       loop {
          sleep(1_000).await;
-         if RUNNING.get() {
+         if running() {
+            CANCELLED.set(false);
             tick().await;
          }
          draw_panel();
@@ -1435,7 +1506,8 @@ impl Plugin for PhoenixQuests {
          },
          "pause" => {
             if target.trim().is_empty() {
-               return Outcome::Reply("usage: /orion or /phoenix pause <quest>".to_owned());
+               pause_queue();
+               return Outcome::Reply(title());
             }
             let needle = target.trim().to_owned();
             PAUSED.with_borrow_mut(|paused| paused.push(needle.clone()));
@@ -1458,7 +1530,8 @@ impl Plugin for PhoenixQuests {
          },
          "resume" => {
             if target.trim().is_empty() {
-               return Outcome::Reply("usage: /orion or /phoenix resume <quest>".to_owned());
+               if matches!(ENGINE.get(), Engine::Paused(_)) { start(); }
+               return Outcome::Reply(title());
             }
             PAUSED.with_borrow_mut(|paused| {
                paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
@@ -1467,7 +1540,7 @@ impl Plugin for PhoenixQuests {
             Outcome::Reply(format!("Resumed {}", target.trim()))
          },
          _ => Outcome::Reply(
-            "usage: /orion or /phoenix start | stop | status | preview | types | debug | pause <quest> | resume <quest>"
+            "usage: /orion or /phoenix start | stop | status | preview | types | debug | pause [quest] | resume [quest]"
                .to_owned(),
          ),
       }
@@ -1475,12 +1548,6 @@ impl Plugin for PhoenixQuests {
 
    async fn account_switched(_user: u64) {
       stop();
-      ACTIVE.set(Vec::new());
-      PAUSED.set(Vec::new());
-      SKIPPED.set(Vec::new());
-      STREAM_KEY.set(None);
-      LAST_SCAN.set(0);
-      SCAN.set(Scan::Idle);
       toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
    }
 
@@ -1497,11 +1564,13 @@ impl Plugin for PhoenixQuests {
             DETAILS.set(!DETAILS.get());
             draw_panel();
          },
-         Hook::Close if !RUNNING.get() => {
+         Hook::Close if ENGINE.get() == Engine::Stopped => {
             PREVIEW_UNTIL.set(0);
             draw_panel();
          },
-         Hook::Panel if RUNNING.get() => {
+         Hook::Pause => pause_queue(),
+         Hook::Resume if matches!(ENGINE.get(), Engine::Paused(_)) => start(),
+         Hook::Stop if matches!(ENGINE.get(), Engine::Paused(_)) => {
             stop();
             toast("Phoenix Quests stopped");
          },
@@ -1547,7 +1616,7 @@ mod regression_tests {
    }
 
    #[test]
-   fn orbs_count_remaining_rewards_once_and_show_alternative_payouts() {
+   fn orbs_show_only_the_remaining_base_reward() {
       use quest::Kind::{Game, Video, Unsupported};
       assert_eq!(status_text(), "Phoenix Quests · Stopped\nQueue empty");
       let mut first = pending("Trailer", Video, 120, true);
@@ -1556,7 +1625,7 @@ mod regression_tests {
       first.orbs.add(-10, -5);
       let mut next = pending("Game", Game, 900, false);
       next.orbs.add(200, 200);
-      assert_eq!(orb_line(std::slice::from_ref(&next)).unwrap(), "Orbs left · 200");
+      assert_eq!(Queue::new(std::slice::from_ref(&next)).orbs, 200);
       let mut console = pending("Console", Unsupported, 900, false);
       console.key = "PLAY_ON_PLAYSTATION".to_owned();
       console.orbs = next.orbs;
@@ -1569,17 +1638,20 @@ mod regression_tests {
          Active { orbs: next.orbs, claimed: true, ..pending("Claimed", Game, 60, false) },
          next,
       ];
-      let line = "Orbs left · 350 (370 boosted)";
-      assert_eq!(panel_view(&tasks).subtitle.lines().nth(1), Some(line));
-      RUNNING.set(true);
-      DETAILS.set(true);
-      assert_eq!(panel_view(&tasks).subtitle.lines().nth(1), Some(line));
+      ENGINE.set(Engine::Running);
+      for expanded in [false, true] {
+         DETAILS.set(expanded);
+         let panel = panel_view(&tasks);
+         assert_eq!(panel.subtitle.lines().nth(1), Some("🍿 1/2 · 🎮 0/1 · 🔮 350 left"));
+         assert!(!panel.subtitle.contains("boosted"));
+      }
       ACTIVE.set(tasks);
       let status = status_text();
-      assert_eq!(status.lines().nth(1), Some(line));
+      assert!(status.lines().nth(1).unwrap().ends_with("🔮 350 left"));
+      assert!(!status.contains("370"));
       assert!(status.contains("Requires PlayStation · PLAY_ON_PLAYSTATION"));
       ACTIVE.with_borrow_mut(|tasks| tasks.iter_mut().for_each(|item| item.done = true));
-      assert!(!status_text().contains("Orbs left"));
+      assert!(!status_text().contains("🔮"));
    }
 
    #[test]
@@ -1592,44 +1664,42 @@ mod regression_tests {
          pending("Third", Game, 180, true),
          pending("Fourth", Activity, 120, false),
       ];
-      RUNNING.set(true);
+      ENGINE.set(Engine::Running);
       DETAILS.set(true);
       LAST_SCAN.set(now());
       ACTIVE.set(tasks.to_vec());
       let status = status_text();
-      assert!(status.contains("🍿 · First: in slot"));
-      assert!(status.contains("🎮 · Third: in slot"));
-      assert!(status.contains("🍿 · Waiting: waiting"));
+      assert!(status.contains("ACTIVE\n🍿 0% · First\n🍿 50% · Second\n🎮 0% · ~3m · Third"));
+      assert!(status.contains("QUEUED\n🍿 Waiting\nActivity Fourth"));
+      assert!(!status.contains("FAILED"));
       let panel = panel_view(&tasks);
       assert_eq!(panel.title, "Phoenix Quests · Running");
       assert_eq!(panel.subtitle, concat!(
-         "5 left · ~5m · 2 waiting\n",
-         "Slots · Video 2/2 · Game 1/1\n",
-         "🍿 0% ~2m · First\n",
-         "🍿 50% ~1m · Second\n",
-         "🎮 0% ~3m · Third\n",
-         "Waiting · Video 1 · Game 1\n",
-         "Scan due in 30s"
+         "5 left · ~5m · Scan in 30s\n",
+         "🍿 2/2 · 🎮 1/1\n",
+         "🍿 0% · First\n",
+         "🍿 50% · Second\n",
+         "🎮 0% · ~3m · Third"
       ));
-      assert_eq!(panel.buttons[1].label, "Stop");
+      assert_eq!(panel.buttons[1].label, "Pause");
       let videos = panel_view(&tasks[..3]);
-      assert!(videos.subtitle.starts_with("3 left · ~4m · 1 waiting"));
+      assert!(videos.subtitle.starts_with("3 left · ~4m · Scan in 30s"));
       DETAILS.set(false);
       let compact = panel_view(&tasks);
-      assert_eq!(compact.subtitle.lines().count(), 3);
+      assert_eq!(compact.subtitle, "5 left · ~5m · Scan in 30s\n🍿 2/2 · 🎮 1/1");
       assert_eq!(compact.buttons[0].label, "Details");
-      assert_eq!(compact.buttons[1].label, "Stop");
+      assert_eq!(compact.buttons[1].label, "Pause");
    }
 
    #[test]
    fn uncertain_targets_and_retries_have_no_estimate() {
       let mut task = pending("Task", quest::Kind::Achievement, 1, true);
-      RUNNING.set(true);
+      ENGINE.set(Engine::Running);
       DETAILS.set(true);
       let panel = panel_view(std::slice::from_ref(&task));
-      assert!(panel.subtitle.contains("Game 1/1"));
-      assert!(panel.subtitle.contains("Achievement 0% No ETA"));
-      assert!(panel.subtitle.lines().next().unwrap().contains("No ETA"));
+      assert!(panel.subtitle.contains("🎮 1/1"));
+      assert!(panel.subtitle.contains("Achievement 0% · Task"));
+      assert!(!panel.subtitle.contains("No ETA"));
       task = pending("Task", quest::Kind::Video, 100, true);
       task.failures = 1;
       assert_eq!(remaining(&task, now()), None);
@@ -1651,10 +1721,10 @@ mod regression_tests {
          Active { started: true, ..item("Failed", quest::Kind::Game, false) },
       ];
       PAUSED.set(vec!["paused".to_owned()]);
-      RUNNING.set(true);
+      ENGINE.set(Engine::Running);
       let panel = panel_view(&tasks);
       assert!(panel.subtitle.contains("Queue paused · 1 left"));
-      assert!(panel.subtitle.contains("Video 0/2 · Game 0/1"));
+      assert!(panel.subtitle.contains("🍿 0/2 · 🎮 0/1"));
       let bar = panel.progress.unwrap();
       assert_eq!(bar.start, "1/3 done");
       assert_eq!(bar.end, "1 failed");
@@ -1670,41 +1740,102 @@ mod regression_tests {
       }
       PREVIEW_UNTIL.set(now() + 15_000);
       press(Hook::Details);
-      assert!(DETAILS.get() && PANEL_SHOWN.get() && !RUNNING.get());
+      assert!(DETAILS.get() && PANEL_SHOWN.get() && !running());
       let preview = panel_view(&[]);
       assert!(preview.title.contains("Stopped"));
       assert!(preview.subtitle.contains("🍿 Video · 🎮 Desktop"));
       assert_eq!(preview.buttons[1].label, "Close");
-      let queued = pending("Sample", quest::Kind::Game, 120, false);
-      assert!(panel_view(&[queued]).subtitle.starts_with("1 left · Queue stopped\n"));
+      press(Hook::Resume);
+      assert!(!running());
       press(Hook::Close);
       assert!(!PANEL_SHOWN.get() && !DETAILS.get());
-      ACTIVE.set(vec![pending("One", quest::Kind::Video, 30, true)]);
+      let mut first = pending("One", quest::Kind::Video, 30, true);
+      first.orbs.add(100, 120);
+      first.last_post = now();
+      first.next_due = now() + 3000;
+      ACTIVE.set(vec![first, pending("Two", quest::Kind::Game, 90, true)]);
       start();
+      press(Hook::Stop);
+      assert!(running(), "a stale Stop must not bypass Pause");
       press(Hook::Details);
-      assert!(!DETAILS.get() && RUNNING.get());
-      press(Hook::Panel);
-      assert!(!RUNNING.get() && !PANEL_SHOWN.get());
-      assert!(!ACTIVE.with_borrow(|items| items[0].started));
+      press(Hook::Pause);
+      assert!(!running() && PANEL_SHOWN.get() && !tick_active());
+      let compact = ACTIVE.with_borrow(|items| panel_view(items));
+      assert_eq!(compact.title, "Phoenix Quests · Paused");
+      assert_eq!(compact.subtitle, "2 left · 🔮 100 left");
+      assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
+         ["Details", "Stop", "Resume"]);
+      press(Hook::Details);
+      let expanded = ACTIVE.with_borrow(|items| panel_view(items));
+      assert_eq!(expanded.subtitle, "2 left · 🔮 100 left\n🍿 0% · One\n🎮 0% · Two");
+      assert!(status_text().contains("PAUSED\n🍿 0% · One\n🎮 0% · Two"));
+      CLOCK.set(61_000);
+      press(Hook::Resume);
+      assert!(running() && DETAILS.get() && !tick_active());
+      ACTIVE.with_borrow(|items| {
+         assert_eq!(items[0].last_post, now());
+         assert_eq!(items[0].next_due, now() + 3000);
+      });
+      press(Hook::Pause);
+      press(Hook::Stop);
+      assert!(!running() && !PANEL_SHOWN.get() && ACTIVE.with_borrow(Vec::is_empty));
+      assert_eq!(status_text(), "Phoenix Quests · Stopped\nQueue empty");
+   }
+
+   #[test]
+   fn late_responses_cannot_update_a_paused_or_restarted_queue() {
+      let task = pending("Video", quest::Kind::Video, 120, true);
+      let update = Active { progress: 10, ..task.clone() };
+      ACTIVE.set(vec![task.clone()]);
+      start();
+      pause_queue();
+      for restart in [false, true] {
+         if restart { start(); }
+         store(update.clone());
+         done(&task.id, "late", true);
+         ACTIVE.with_borrow(|items| assert!(items[0].progress == 0 && !items[0].done));
+      }
+      CANCELLED.set(false);
+      store(update.clone());
+      ACTIVE.with_borrow(|items| assert_eq!(items[0].progress, 10));
+      stop();
+      store(update);
+      done(&task.id, "late", true);
+      assert!(ACTIVE.with_borrow(Vec::is_empty));
+   }
+
+   #[test]
+   fn footer_keeps_separate_labels_and_only_status_lists_unsupported_tasks() {
+      use quest::Kind::{Video, Game, Unsupported};
+      ENGINE.set(Engine::Running);
+      let mut items = vec![item("Done", Video, true); 4];
+      items.extend(vec![pending("Waiting", Game, 60, false); 6]);
+      items.push(item("Console", Unsupported, false));
+      let panel = panel_view(&items);
+      let bar = panel.progress.unwrap();
+      assert_eq!((bar.start.as_str(), bar.end.as_str()), ("4/10 done", "0 failed"));
+      assert!(!panel.subtitle.contains("unsupported"));
+      ACTIVE.set(items);
+      assert!(status_text().contains("UNSUPPORTED\nConsole"));
    }
 
    #[test]
    fn scan_and_signup_deadlines_are_independent() {
-      RUNNING.set(true);
+      ENGINE.set(Engine::Running);
       DETAILS.set(true);
       TEST_USER.set(Some(7));
       cooldown::record(7, now() + 871_000).unwrap();
-      assert!(panel_view(&[]).subtitle.contains("New signups blocked · 14:31"));
+      assert!(panel_view(&[]).subtitle.contains("🔒 Signups in 14:31"));
       SCAN.set(Scan::Busy);
       let panel = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
       assert!(panel.subtitle.contains("Scanning…"));
-      assert!(panel.subtitle.contains("🍿 0% ~2m"));
-      assert!(panel.subtitle.contains("Enrolled quests can continue"));
+      assert!(panel.subtitle.contains("🍿 0% · Clip"));
+      assert!(!panel.subtitle.contains("Enrolled quests"));
       SCAN.set(Scan::Failed);
       LAST_SCAN.set(now());
-      assert!(panel_view(&[]).subtitle.contains("Scan failed · Retry due in 30s"));
+      assert!(panel_view(&[]).subtitle.contains("Retry in 30s"));
       cooldown::record(7, now()).unwrap();
-      assert!(!panel_view(&[]).subtitle.contains("blocked"));
+      assert!(!panel_view(&[]).subtitle.contains("Signups"));
    }
 
    #[test]
@@ -1715,7 +1846,7 @@ mod regression_tests {
       let mut task = pending("One\nTwo\t三四五六七八九十", quest::Kind::Video, i64::MAX, true);
       task.progress = i64::MAX - 1;
       let line = slot_line(&task, now());
-      assert!(line.starts_with("🍿 99% <1m"));
+      assert!(line.starts_with("🍿 99% · "));
       assert!(line.contains("One Two 三四五六七八九十") && !line.contains(char::is_control));
       let lane = Lane { held: vec![&task, &task], waiting: vec![] };
       assert_eq!(lane.duration(1, now()), None);
@@ -1723,13 +1854,14 @@ mod regression_tests {
 
    #[test]
    fn slot_names_leave_display_width_to_the_host() {
+      ENGINE.set(Engine::Running);
       let mut task = pending("Sample", quest::Kind::Game, 120, true);
       for name in ["i".repeat(60), "W".repeat(60), "界".repeat(256)] {
          task.name = name;
-         assert_eq!(slot_line(&task, now()), format!("🎮 0% ~2m · {}", task.name));
+         assert_eq!(slot_line(&task, now()), format!("🎮 0% · ~2m · {}", task.name));
       }
       task.name.push('尾');
-      assert_eq!(slot_line(&task, now()), format!("🎮 0% ~2m · {}…", "界".repeat(256)));
+      assert_eq!(slot_line(&task, now()), format!("🎮 0% · ~2m · {}…", "界".repeat(256)));
       ACTIVE.set(vec![task]);
       assert!(status_text().contains("界尾"));
    }
@@ -1753,7 +1885,7 @@ mod regression_tests {
 
    #[test]
    fn account_switch_stops_and_clears_the_previous_queue() {
-      RUNNING.set(true);
+      ENGINE.set(Engine::Running);
       ACTIVE.set(vec![item("previous account", quest::Kind::Video, false)]);
       PAUSED.set(vec!["old pause".to_owned()]);
       SKIPPED.set(vec!["old skip".to_owned()]);
@@ -1762,7 +1894,7 @@ mod regression_tests {
       let mut callback = std::pin::pin!(PhoenixQuests::account_switched(123));
       let mut context = std::task::Context::from_waker(std::task::Waker::noop());
       assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
-      assert!(!RUNNING.get());
+      assert!(!running());
       assert!(ACTIVE.with_borrow(Vec::is_empty));
       assert!(PAUSED.with_borrow(Vec::is_empty));
       assert!(SKIPPED.with_borrow(Vec::is_empty));
@@ -1776,7 +1908,7 @@ mod regression_tests {
       PAUSED.set(Vec::new());
       TEST_USER.set(Some(44));
       cooldown::record(44, 61_000).unwrap();
-      assert!(panel_view(&[]).subtitle.contains("New signups blocked · 1:00"));
+      assert!(panel_view(&[]).subtitle.contains("🔒 Signups in 1:00"));
       TEST_USER.set(None);
    }
 
@@ -1818,7 +1950,7 @@ mod regression_tests {
       PAUSED.set(Vec::new());
       let panel = ACTIVE.with_borrow(|items| panel_view(items));
       assert!(panel.subtitle.starts_with("Queue complete"));
-      assert!(panel.subtitle.contains("3 unsupported"));
+      assert!(!panel.subtitle.contains("unsupported"));
       let status = status_text();
       for key in ["PLAY_ON_CONSOLE", "STREAM_ON_DESKTOP", "UNKNOWN_TASK"] {
          assert!(status.contains(key));

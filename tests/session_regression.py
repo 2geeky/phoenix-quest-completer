@@ -25,6 +25,7 @@ thread_local! {
  static PAUSED: Cell<bool> = const { Cell::new(false) };
 }
 fn current_user() -> Option<u64> { USER.get() }
+fn running() -> bool { RUNNING.get() }
 fn now() -> u64 { CLOCK.get() }
 fn jitter(_: u64) -> u64 { 0 }
 fn paused(_: &str, _: &str) -> bool { PAUSED.get() }
