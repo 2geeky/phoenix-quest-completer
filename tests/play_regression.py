@@ -27,6 +27,7 @@ thread_local! {
 }
 const MAX_FAILURES: u32 = 5;
 fn current_user() -> Option<u64> { TEST_USER.get() }
+fn tick_active() -> bool { RUNNING.get() }
 fn jitter(_: u64) -> u64 { 0 }
 fn toast(_: &str) {}
 mod sessions {

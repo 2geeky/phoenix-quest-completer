@@ -7,7 +7,7 @@ root = Path(__file__).resolve().parents[1]
 source = (root / "plugin/src/lib.rs").read_text()
 active = source[source.index("#[derive(Clone)]\nstruct Active"):source.index("thread_local! {")]
 paused = source[source.index("fn paused("):source.index("fn skipped(")]
-panel = source[source.index("fn status_text("):source.index("async fn quest_types(")]
+panel = source[source.index("fn store("):source.index("async fn quest_types(")]
 limits = source[source.index("const SCAN_MS:"):source.index("#[derive(sunbird_sdk::Settings)]")]
 limits = limits.replace(", sunbird_sdk::Tag", "")
 limits += source[source.index("/// Upstream floors"):source.index("async fn tick(")]
@@ -19,7 +19,7 @@ fixture = r'''
 #![allow(dead_code, unused_imports)]
 use std::cell::{RefCell, Cell};
 use std::collections::BTreeMap;
-mod sessions { pub fn clear() {} }
+mod sessions { pub fn clear() {} pub fn completed(_: &str) {} }
 type Place = ();
 mod ui_handler { pub enum Event { Press, Other } }
 struct Options { video_concurrency: f64, game_concurrency: f64 }
@@ -36,7 +36,7 @@ mod sunbird { pub mod plugin { pub mod storage {
    pub fn get(key: &str) -> Option<String> { DATA.with_borrow(|d| d.get(key).cloned()) }
    pub fn set(key: &str, value: &str) -> Result<(), ()> { DATA.with_borrow_mut(|d| d.insert(key.into(), value.into())); Ok(()) }
 }}}
-fn now() -> u64 { 1_000 }
+fn now() -> u64 { CLOCK.get() }
 mod quest {
    #[derive(Clone, Copy, PartialEq, Eq)]
    pub enum Kind { Video, Activity, Achievement, Game, Stream, Unsupported }
@@ -46,6 +46,7 @@ struct PanelProgress { value: f32, start: String, end: String }
 struct PanelButton { tag: u64, label: String, icon: Option<String>, active: bool }
 impl From<Hook> for u64 { fn from(tag: Hook) -> Self { tag as u64 } }
 thread_local! {
+   static CLOCK: Cell<u64> = const { Cell::new(1_000) };
    static TEST_USER: Cell<Option<u64>> = const { Cell::new(None) };
    static PANEL: RefCell<Option<UserPanel>> = RefCell::new(Some(UserPanel));
 }

@@ -42,7 +42,7 @@ Each callback runs its own one-second loop:
 - The engine loop scans when due, attempts configured reward claims, processes ready quests, and redraws the panel.
 - The session loop releases expired or inactive presence handles, maintains activity suppression, and detects the end of a queue for sound cues.
 
-A long request can delay an engine iteration. The separate session loop can still expire a tail while the engine waits. Start and Stop change state. They do not create new loop instances. Reload the plugin if a deferred loop traps.
+A long request can delay an engine iteration. The separate session loop can still expire a tail while the engine waits. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if a deferred loop traps.
 
 The queue is an in-memory vector of `Active` entries. Each entry holds the selected task, application ID, target, progress, next due time, failure count, lane state, completion state, claim state, and a status note.
 
@@ -52,7 +52,7 @@ The queue is an in-memory vector of `Active` entries. Each entry holds the selec
 - `completed` means the task path accepted completion. The exact evidence depends on the task type.
 - `claimed` means a claim response or scan reports that the reward was claimed.
 
-The [status panel](USAGE.md#status-panel) reads the queue without changing it. It groups supported entries by completion, failure, pause, held slot or waiting state. The scan flag distinguishes an active request from a scheduled scan and a failed scan.
+The [status panel](USAGE.md#status-panel) and status command share a read-only view of the queue. It groups supported entries by completion, failure, pause, held slot or waiting state. The scan flag distinguishes an active request from a scheduled scan and a failed scan.
 
 For timed tasks, the estimate uses the larger of remaining target seconds and the delay until the next scheduled update. Each lane reserves held slots first. Waiting tasks go to the earliest free slot in queue order. The slower lane determines the queue estimate. Unknown durations and over-capacity lanes suppress the total. The account enrollment deadline is independent of this estimate.
 
@@ -64,7 +64,7 @@ A scan fetches `GET /quests/@me`. The parser accepts a `quests` array in an obje
 
 The parser reads the quest name, enrollment and completion timestamps, Orb amounts, task targets, application IDs, progress values, and sealed traffic metadata. A task-specific application ID takes precedence over the quest application ID.
 
-Each reward contributes its base quantity to one total and its boosted quantity to another. When the boosted quantity is absent or zero, that entry contributes its base amount to both. The plugin uses the rewards from the existing scan. It makes no extra account requests to infer boost eligibility.
+Each reward contributes its base quantity to one total and its boosted quantity to another. When the boosted quantity is absent or zero, that entry contributes its base amount to both. The panel and status command show only the base total from the existing scan. It makes no extra account requests to infer boost eligibility.
 
 Incomplete quests with a recognized expired UTC timestamp are excluded. The expiry parser accepts `Z` and `+00:00`. Unknown timestamp formats stay eligible. Tasks without a positive target are excluded.
 
@@ -89,7 +89,7 @@ A quest can offer several tasks. `quest::pick` selects one in this order:
 
 ## Scheduler
 
-The engine has separate video and game lanes. Activity and achievement tasks share game lanes with desktop play. A started quest keeps its lane while waiting for its next request. Completion, failure, pause, or Stop frees the slot.
+The engine has separate video and game lanes. Activity and achievement tasks share game lanes with desktop play. A started quest keeps its lane while waiting for its next request. Completion, failure, a per-quest pause or Stop frees the slot. A global pause preserves the slot assignment.
 
 The engine polls ready jobs together through a small future join loop. Shared request pacing still applies across lanes. The settings define concurrency limits, with engine-side clamping.
 
@@ -130,17 +130,17 @@ All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-
 
 Enrollment and desktop play use `send_once`. It waits for pacing, then checks the account and a caller-supplied active predicate before sending. Enrollment returns a 429 to the scan instead of sleeping through the entire cooldown. The scan records a deadline for that account. Already enrolled tasks can continue.
 
-The generic retry path does not provide the same per-attempt cancellation guard. The two paths are intentionally described separately here because their guarantees differ.
+The generic retry path checks queue cancellation after pacing each attempt. Grant removal can still run during cleanup.
 
 ## Stop and account changes
 
-Stop disables engine scheduling, frees lane slots, clears local session resources, and hides the panel. It keeps queued entries and pause filters so a later Start can continue.
+Pause suspends scheduling and releases local sessions. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
 
-The account-switch callback also clears the queue, pause filters, skipped IDs, and cached stream key. It asks the user to restart Sunbird before starting again.
+Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It hides the panel. The next Start scans again. The account-switch callback also stops the queue and asks the user to restart Sunbird before starting again.
 
 Desktop play checks the account and task state before preparing presence, after waiting for a write slot, and after the response. A stale desktop-play response does not update the current queue. Enrollment also checks identity around its guarded write.
 
-These checks are not a universal transaction boundary. Video, activity, claim, and OAuth code use the generic retry path. They do not all repeat the desktop-play account and cancellation checks at every wait and response. Stop cannot recall an in-flight request. Do not assume that switching accounts cancels every pending write. Stop the plugin and let outstanding work settle before switching accounts.
+These checks are not a universal transaction boundary. Video, activity, claim, and OAuth code use the generic retry path. They do not all repeat the desktop-play account and cancellation checks at every wait and response. Pause and Stop cannot recall an in-flight request. Do not assume that switching accounts cancels every pending write. Stop the plugin and let outstanding work settle before switching accounts.
 
 ## Session resources
 
