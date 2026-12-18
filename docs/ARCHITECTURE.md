@@ -136,7 +136,7 @@ The generic retry path checks queue cancellation after pacing each attempt. Gran
 
 Pause suspends scheduling and releases local sessions. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
 
-Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It hides the panel. The next Start scans again. The account-switch callback also stops the queue and asks the user to restart Sunbird before starting again.
+Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It hides the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account stops the queue and asks the user to restart Sunbird before starting again. This identity stays in memory and starts fresh on each plugin load.
 
 Desktop play checks the account and task state before preparing presence, after waiting for a write slot, and after the response. A stale desktop-play response does not update the current queue. Enrollment also checks identity around its guarded write.
 
