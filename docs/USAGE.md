@@ -8,7 +8,7 @@ Use `/phoenix` or `/orion` for the same local commands in Sunbird. Existing `/or
 2. Open the plugin settings. Review automatic enrollment before starting.
 3. Keep automatic reward claims and the achievement fallback off unless you intend to use them.
 4. Run `/orion preview` to check the panel. This does not start the engine or send quest progress.
-5. Run `/orion start` when ready. Stop with `/orion stop` or the panel's Stop button.
+5. Run `/orion start` when ready. Select **Pause** to reveal **Resume** and **Stop**.
 
 Auto-start is disabled. Starting the engine can enroll available quests with the default settings. The plugin uses the host's signed-in account. It has no separate token setting.
 
@@ -19,17 +19,19 @@ These are local Sunbird commands. The examples below show the command and its te
 | Command | Effect |
 | --- | --- |
 | `/orion start` | Starts the engine. A later tick scans and processes eligible quests. |
-| `/orion stop` | Stops scheduling and releases local presence and activity-suppression resources. |
-| `/orion status` | Shows remaining Orb rewards, scan counts, queue entries, unsupported task reasons, failure notes and pause filters. |
+| `/orion pause` | Suspends the whole queue and releases local session resources. |
+| `/orion resume` | Continues a paused queue. |
+| `/orion stop` | Ends the run immediately and clears the local queue and filters. |
+| `/orion status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
 | `/orion preview` | Shows the status panel for 15 seconds while stopped. Does not start quest work. |
 | `/orion types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/orion debug` | Fetches a read-only summary and a sample configuration shape. |
 | `/orion pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
 | `/orion resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. |
 
-A broad pause filter can match several quests. Pause filters are held in memory. An account switch clears them. Stop retains the queue and pause filters.
+A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. Stop and account changes clear them.
 
-Stop cannot recall an HTTP request already sent. Some request paths also lack the desktop-play cancellation checks. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
+Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
 
 ## Settings
 
@@ -58,22 +60,23 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The card opens next to the account controls at the foot of the sidebar. Select **Less** for a compact view or **Details** for one row per occupied slot. **Stop** stays in the same place. It hides the card. While stopped, `/phoenix preview` shows the current queue for 15 seconds. **Close** dismisses the preview.
+Select **Details** for one row per occupied slot. Select **Less** to collapse the card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord.
+
+While stopped, `/phoenix preview` shows the card for 15 seconds. **Close** dismisses it. The preview does not start the engine.
 
 | Label | Meaning |
 | --- | --- |
-| Running | The engine can scan and schedule work. A scan can continue after the queue ends. |
-| Left | Unfinished supported quests, including paused ones. Waiting quests have no slot yet. |
-| 🍿 and 🎮 | Video and desktop play. The same icons appear in the status command. |
-| Orbs left | Potential payout for active and waiting quests. When the boosted amount differs, it appears in parentheses. |
-| Slots | Used slots and the current limit. Video has its own slots. Desktop play, activities and achievements share game slots. A quest can hold a slot between updates. |
-| ~5m | Rough time left for the current queue. Each slot row has its own estimate beside its percentage. |
-| No ETA | A duration is unknown, a request needs a retry, or completion needs confirmation. Pauses hide the queue estimate. |
-| Scan due | Time until the next scan is due. A busy engine can start it later. |
-| New signups blocked | Time in minutes and seconds until this account can try to enroll again. Already enrolled quests can continue. |
-| Done | Completed supported quests out of all supported quests. Failed quests stay in the total. Unsupported tasks stay outside the bar. |
+| Left | Unfinished supported quests, including paused ones. |
+| ~5m | Estimated time for the queue. Video time counts toward the total. Only timed game rows show individual estimates. Unknown estimates stay hidden. |
+| Scan in | Time until the next scan is due. A busy engine can start it later. |
+| 🍿 and 🎮 | Used slots and limits for videos and games. Desktop play, activities and achievements share game slots. |
+| 🔮 | Remaining base Orbs for active and waiting quests. Discord determines any bonus. |
+| 🔒 Signups in | Time until the next enrollment attempt after a rate limit. Enrolled quests can continue. |
+| Done and failed | Completed quests appear on the left. Failures appear on the right and count toward the total. Unsupported tasks stay outside the bar. |
 
-The Orb total excludes paused, completed, failed, claimed and unsupported quests. It disappears when the remaining queue offers no Orbs. For example, `Orbs left · 350 (370 boosted)` means 350 Orbs at the base rate or 370 if eligible for the boost. Discord determines eligibility. The total is independent of your wallet balance.
+The Orb total excludes individually paused, completed, failed, claimed and unsupported quests. It disappears at zero. Pausing the whole queue keeps this total and hides the timers and slot counts.
+
+Use `/phoenix status` for full names grouped by state. Empty sections stay hidden.
 
 A console-only quest can appear in the status list with `Requires PlayStation` or `Requires Xbox` and the original task key. The plugin skips that task. If the same quest also offers a supported desktop task, it can use that task.
 

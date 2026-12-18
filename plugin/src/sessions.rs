@@ -1,7 +1,7 @@
 //! Optional presence and completion cues. Quest credit still comes from REST.
 
 use std::{cell::{Cell, RefCell}, collections::BTreeMap};
-use crate::{Options, ACTIVE, RUNNING, current_user, game_active, jitter, log, now, paused, quest};
+use crate::{Options, ACTIVE, running, current_user, game_active, jitter, log, now, paused, quest};
 use crate::sunbird::plugin::{
    discord_write::{ActivitySuppression, GameSession, start_game_session, suppress_game_activity},
    log::Level,
@@ -45,7 +45,7 @@ async fn sync_hidden(account: u64) -> bool {
    let Ok(rows) = sql(USER_SETTINGS.to_owned(), Vec::new()).await else {
       return false;
    };
-   if current_user() != Some(account) || !RUNNING.get() { return false; }
+   if current_user() != Some(account) || !running() { return false; }
    let Some(StoreCell::Blob(proto)) = rows.rows.first().and_then(|row| row.first()) else {
       return false;
    };
@@ -103,11 +103,11 @@ pub fn completed(id: &str) {
 
 pub async fn sync() {
    PLAYING.with_borrow_mut(|items| items.retain(|id, item| {
-      RUNNING.get() && match item.tail_until { Some(until) => until > now(), None => game_running(id) }
+      running() && match item.tail_until { Some(until) => until > now(), None => game_running(id) }
    }));
    let has_game = PLAYING.with_borrow(|items| !items.is_empty()) || ACTIVE.with_borrow(|items|
       items.iter().any(|item| item.kind == quest::Kind::Game && item.started && !item.done && !paused(&item.id, &item.name)));
-   if has_game && RUNNING.get() {
+   if has_game && running() {
       if let Some(account) = current_user() && !sync_hidden(account).await {
          PLAYING.with_borrow_mut(BTreeMap::clear);
       }
@@ -116,7 +116,7 @@ pub async fn sync() {
       item.done || matches!(item.kind, quest::Kind::Stream | quest::Kind::Unsupported)));
    if finished && COMPLETED.get() && !QUEUE_NOTIFIED.replace(true) {
       crate::sunbird::plugin::host::sleep(200).await;
-      if RUNNING.get() { cue(Sound::QueueComplete); }
+      if running() { cue(Sound::QueueComplete); }
    }
 }
 

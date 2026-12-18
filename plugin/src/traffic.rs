@@ -126,6 +126,10 @@ pub async fn send_json(
    let mut attempt = 0;
    loop {
       pace().await;
+      // An interrupted authorization still has to remove its new grants.
+      if !crate::tick_active() && !matches!(method, WriteMethod::Delete) {
+         return Err("Queue inactive".to_owned());
+      }
       let request = Write {
          method,
          path:   path.to_owned(),

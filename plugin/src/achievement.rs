@@ -56,10 +56,12 @@ pub async fn bypass(quest_id: &str, app_id: &str, target: i64) -> Result<(), Str
 async fn chain(quest_id: &str, app_id: &str, target: i64) -> Result<(), String> {
    let code = authorize(app_id).await?;
    let ticket = proxy_ticket(app_id).await?;
+   if !crate::tick_active() { return Err("Queue inactive".to_owned()); }
    let referrer = format!(
       "https://{app_id}.discordsays.com/?instance_id=example-cl-instance&platform=desktop&discord_proxy_ticket={ticket}"
    );
    let token = discordsays_authorize(quest_id, app_id, &code, &referrer).await?;
+   if !crate::tick_active() { return Err("Queue inactive".to_owned()); }
    report_progress(quest_id, app_id, &token, target).await
 }
 
