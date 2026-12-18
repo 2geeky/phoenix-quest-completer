@@ -337,6 +337,25 @@ fn delayed_hiding_callback_invalidates_pending_rpc_even_if_option_returns_to_sam
     "pending RPC survived an observed hiding change");
  sessions::clear();
 }
+#[test]
+fn hiding_callback_closes_live_tail_before_restore_and_keeps_deadline() {
+ setup(); run(sessions::prepare("q",123,11)); ACTIVE.with_borrow_mut(|a|a[0].done=true); sessions::completed("q"); CLOCK.set(20_000);
+ run(Callback::setting_changed(OptionsKey::HideActivity, Options::load()));
+ assert_eq!(events(),["hide","start","tone","close","restore","hide","start","queue"]);
+ CLOCK.set(49_000); run(sessions::sync());
+ assert!(events().ends_with(&["close","restore"])); sessions::clear();
+}
+#[test]
+fn hiding_callback_invalidates_pending_acquisition_and_allows_retry() {
+ setup(); WAIT_HIDE.set(true); let mut old=Box::pin(sessions::prepare("q",123,11));
+ assert!(!poll(old.as_mut()));
+ let mut callback=Box::pin(Callback::setting_changed(OptionsKey::HideActivity, Options::load()));
+ assert!(!poll(callback.as_mut())); WAIT_HIDE.set(false);
+ assert!(poll(old.as_mut())); assert!(RPC_CALLS.with_borrow(Vec::is_empty));
+ assert!(poll(callback.as_mut())); run(sessions::prepare("q",123,11));
+ assert_eq!(RPC_CALLS.with_borrow(Vec::len),1); sessions::clear();
+}
+
 '''
 build = root / "cache/session-regression"
 build.mkdir(parents=True, exist_ok=True)

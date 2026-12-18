@@ -67,6 +67,15 @@ pub fn clear() {
    QUEUE_NOTIFIED.set(false);
 }
 
+pub fn hiding_changed() {
+   CONTEXT.set(None);
+   PENDING.with_borrow_mut(BTreeMap::clear);
+   // Keep tail metadata, but close presence before releasing protection.
+   PLAYING.with_borrow_mut(|items| for item in items.values_mut() { item.held.take(); });
+   HIDDEN.set(None);
+   FAILED.with_borrow_mut(Vec::clear);
+}
+
 fn game_running(id: &str) -> bool {
    ACTIVE.with_borrow(|items| items.iter().any(|item| item.id == id && item.kind == quest::Kind::Game
       && item.started && !item.done && !paused(&item.id, &item.name)))
@@ -75,24 +84,14 @@ fn game_running(id: &str) -> bool {
 fn context() -> Option<Rc<Context>> {
    let Some(account) = current_user().filter(|_| running()) else { clear(); return None; };
    let hide = Options::load().hide_activity;
-   Some(CONTEXT.with_borrow_mut(|slot| {
-      if slot.as_ref().is_some_and(|ctx| ctx.account != account) {
-         // Close presence before releasing the account's protection.
-         PLAYING.with_borrow_mut(BTreeMap::clear);
-         HIDDEN.set(None);
-         PENDING.with_borrow_mut(BTreeMap::clear);
-         FAILED.with_borrow_mut(Vec::clear);
-         *slot = None;
-      }
-      if slot.as_ref().is_some_and(|ctx| ctx.hide != hide) {
-         PLAYING.with_borrow_mut(|items| for item in items.values_mut() { item.held.take(); });
-         HIDDEN.set(None);
-         PENDING.with_borrow_mut(BTreeMap::clear);
-         FAILED.with_borrow_mut(Vec::clear);
-         *slot = None;
-      }
-      Rc::clone(slot.get_or_insert_with(|| Rc::new(Context { account, hide })))
-   }))
+   if CONTEXT.with_borrow(|slot| slot.as_ref().is_some_and(|ctx| ctx.account != account)) {
+      PLAYING.with_borrow_mut(BTreeMap::clear);
+      hiding_changed();
+   } else if CONTEXT.with_borrow(|slot| slot.as_ref().is_some_and(|ctx| ctx.hide != hide)) {
+      hiding_changed();
+   }
+   Some(CONTEXT.with_borrow_mut(|slot|
+      Rc::clone(slot.get_or_insert_with(|| Rc::new(Context { account, hide })))))
 }
 
 fn current(ctx: &Rc<Context>) -> bool {
