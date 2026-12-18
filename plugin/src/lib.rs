@@ -1561,7 +1561,10 @@ impl Plugin for PhoenixQuests {
    }
 
    async fn setting_changed(key: OptionsKey, _options: Options) {
-      if key == OptionsKey::HideActivity { sessions::sync().await; }
+      if key == OptionsKey::HideActivity {
+         sessions::hiding_changed();
+         sessions::sync().await;
+      }
    }
 
    async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
