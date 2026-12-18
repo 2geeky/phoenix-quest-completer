@@ -28,7 +28,7 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
 | [traffic.rs](../plugin/src/traffic.rs) | Shared pacing, retries, rate-limit delay parsing, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
-| [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host session resources, cached settings, and sound. |
+| [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host account-bound session resources and sound. |
 | [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
 
 The SDK is the plugin crate's only direct dependency. The host defines the imported interfaces and generates the bindings.
@@ -146,9 +146,9 @@ These checks are not a universal transaction boundary. Video, activity, claim, a
 
 `sessions::prepare` attempts local RPC presence for a desktop play quest. A host handle owns the connection. The host checks both the IPC server process and the account in its `READY` response before setting activity.
 
-If Hide Activity is enabled, the plugin first reads cached `UserSettings` through the host's SQL store. It passes the previous game-visibility value to a suppression resource. If the setting cannot be read or suppression fails, local presence stays off. REST reporting can continue.
+If Hide Activity is enabled, the plugin uses account-bound host suppression and protected RPC creation. It does not read cached user settings. If suppression fails, local presence stays off. REST reporting can continue. See [account-bound presence](BUILDING.md#account-bound-presence-repair) for ownership, cancellation and supported native layouts.
 
-The host shares suppression ownership per original client. The first holder supplies the restoration value. The last holder restores it during normal release. Restoration targets that client even if the front account changes. A process crash, unavailable client, or rejected setter can prevent restoration. Manual changes during suppression do not replace the first saved value.
+The host shares suppression ownership per original client. The host captures the current native value for the first holder. The last holder restores it during normal release. Restoration targets that client even if the front account changes. A process crash, unavailable client, or rejected setter can prevent restoration. A successful explicit disable during suppression prevents the last release from restoring a stale shown value.
 
 A completed desktop play quest can retain its RPC handle for a session tail. Tails send no quest heartbeats. The session loop releases expired tails. Stop clears all tails immediately. A failed IPC attempt is remembered so each heartbeat does not repeat it. Clearing sessions permits another attempt.
 
@@ -170,7 +170,7 @@ The manifest requests three grants:
 
 - `discord_write` permits enrollment, progress and claim writes, and the host's local session and visibility operations.
 - `http` supports requests to the activity proxy in the optional achievement flow.
-- `gateway` permits access to cached user settings needed for activity suppression.
+- `gateway` remains granted for compatibility with existing plugin permissions. The session path no longer reads user settings through it.
 
 The host owns Discord authentication. The optional achievement flow holds codes, tickets, and activity tokens in memory while it runs. The plugin has no telemetry service. Diagnostics can include quest names, task keys, and grant identifiers. Review and redact diagnostics before sharing them.
 
