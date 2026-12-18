@@ -96,6 +96,25 @@ Every Hide Activity notification invalidates the session context, even when queu
 
 The settings, persistent keys, plugin identity, panel controls, quest credit and reward logic retain their existing behavior. Session acquisition or audio failure does not stop REST reporting. A failed presence attempt stays suppressed for that quest until the session context changes. Stop and restart or changing Hide Activity permits a new attempt.
 
-Offline native tests cover delayed acquisition, concurrent starts, both completion orders, cancellation, stale failures, missing identity, account switching, same-account restart, option changes, tails and audio errors. Native fixtures are separate from Wasm and real-client checks. Live native settings, real RPC, full quest completion and platform audio remain unverified by this repair.
+Offline native tests cover delayed acquisition, concurrent starts, both completion orders, cancellation, stale failures, missing identity, account switching, same-account restart, option changes, tails and audio errors. These fixtures use synthetic identities. They do not establish live logout/login behavior. The account-bound presence safeguards do not make all REST operations transactional. Some generic retry paths lack equivalent checks at every wait and response, and Stop cannot recall an in-flight request. See [the account boundary](ARCHITECTURE.md#stop-and-account-changes) for the surrounding request behavior.
+
+### Recorded verification, 2026-12-18
+
+Phoenix 0.1.7 source revision: `550ad8a377e1f63c16027eb313cb8acc216f099e`. The matching host revision is `1075d629e7407683896007310f3c3ac5d99f04fd`. The upstream host was checked at `35ee28abfe9cbb7399bf32eb6f5f6635e234a05b`.
+
+| Layer | Result and scope |
+| --- | --- |
+| Consumer regressions | 33 session, 23 panel and 8 desktop play tests pass. Build-signature checks pass. |
+| Full component | Release Wasm validation and strict Wasm Clippy pass. Full components link and instantiate on both reviewed hosts. These linker checks do not call full-plugin init. |
+| Trap cleanup | Final-component teardown checks pass on the matching fork. They test host cleanup, without assuming guest destructors execute after a trap. |
+| Account/session isolation | Controlled fixtures cover account changes during acquisition and RPC, missing identity, cancellation, duplicate starts, stale results after Stop/restart and previous-account tails after a hiding callback. No live account switching was performed. |
+| Native privacy | Real-client checks verify idle-disable release staying off and explicit-enable release restoring on. The host owns these observations; they are separate from consumer fixture results. |
+| Full plugin live run | A real local start command ran and server responses accepted desktop and video progress. The final account-marker repair also received a successful heartbeat during a separate short native auto-start run. |
+
+The real-client environment was Sunbird desktop on macOS 27.2.1 (26B131), arm64. Client Settings reported stable 687742 (`66c2368`), desktop `0.0.421 arm64`. Native bundle metadata separately reported `2.0.100825`. The relevant native and host import files matched the reviewed upstream revision byte for byte.
+
+Automatic reward claims stayed off during the bounded runs. Unload and reload succeeded. The final reload used auto-start off, preserved settings were restored, and a later 355-second observation window contained no plugin quest POSTs. This is a bounded REST observation, not proof of local RPC publication or an acknowledged RPC clear.
+
+The live privacy test is documented in the [host review evidence](https://github.com/sunbird-tools/sunbird/pull/787#discussion_r4972927549). The host guide owns the [API security boundary](https://github.com/2geeky/sunbird/blob/main/docs/desktop-plugin-sessions.md). Local RPC publication, an acknowledged RPC clear, full quest completion from start to finish and audible playback remain unverified. Other platforms, native layouts and client builds were not tested live. Earlier mutation and synthetic production-session Wasm checks were not repeated after the final callback repairs.
 
 Verified build SDK: [1075d629](https://github.com/2geeky/sunbird/commit/1075d629e7407683896007310f3c3ac5d99f04fd). The timestamp minimum remains `2026.12.17.1900`; the new imports provide the actual capability gate. Run `python3 tests/build_regression.py` to check rejection of incompatible SDK signatures.
