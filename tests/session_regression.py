@@ -325,10 +325,25 @@ fn switch_between_acquisition_and_rpc_is_rejected_before_publication_attempt() {
  assert!(RPC_CALLS.with_borrow(Vec::is_empty)); assert!(PUBLICATIONS.with_borrow(Vec::is_empty));
  sessions::clear(); assert_eq!(events(),["hide","restore"]);
 }
+#[test]
+fn delayed_hiding_callback_invalidates_pending_rpc_even_if_option_returns_to_same_value() {
+ setup(); WAIT_RPC.set(true); let mut old=Box::pin(sessions::prepare("q",123,11));
+ assert!(!poll(old.as_mut()));
+ OPTIONS.with_borrow_mut(|o|o.hide_activity=false);
+ OPTIONS.with_borrow_mut(|o|o.hide_activity=true);
+ run(Callback::setting_changed(OptionsKey::HideActivity, Options::load()));
+ WAIT_RPC.set(false); assert!(poll(old.as_mut()));
+ assert_eq!(events().iter().filter(|e| **e=="close").count(),1,
+    "pending RPC survived an observed hiding change");
+ sessions::clear();
+}
 '''
 build = root / "cache/session-regression"
 build.mkdir(parents=True, exist_ok=True)
 (build / "sessions.rs").write_text(source)
-(build / "test.rs").write_text(fixture + '\nmod sessions;\n')
+lib = (root / "plugin/src/lib.rs").read_text()
+callback = lib[lib.index("   async fn setting_changed("):lib.index("   async fn ui_event(")]
+(build / "test.rs").write_text(fixture + '\nmod sessions;\n' +
+    '#[derive(PartialEq)] enum OptionsKey { HideActivity }\nstruct Callback; impl Callback {\n' + callback + '}\n')
 subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024", "--test", str(build / "test.rs"), "-o", str(build / "tests")], check=True, timeout=60)
 subprocess.run([str(build / "tests")], check=True, timeout=60)
