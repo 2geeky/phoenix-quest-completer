@@ -55,6 +55,7 @@ mod sunbird { pub mod plugin {
    Ok(ActivitySuppression { account, held })
   }
   async fn start(account: u64, protection: Option<Rc<Guard>>) -> Result<GameSession, String> {
+   crate::RPC_CALLS.with_borrow_mut(|calls| calls.push(account));
    crate::event("start");
    crate::gate(&crate::WAIT_RPC).await;
    if crate::USER.get() != Some(account) || crate::REJECT.get() { return Err("unavailable".into()); }
@@ -65,6 +66,7 @@ mod sunbird { pub mod plugin {
    start(crate::USER.get().ok_or("missing identity")?, None).await
   }
   pub async fn start_game_session_protected(_: u64, held: &ActivitySuppression) -> Result<GameSession, String> {
+   if crate::SWITCH_BEFORE_RPC.get() { crate::USER.set(Some(22)); }
    if crate::USER.get() != Some(held.account) { return Err("wrong account".into()); }
    start(held.account, Some(Rc::clone(&held.held))).await
   }
@@ -86,6 +88,8 @@ thread_local! {
  static HIDE_ERROR: Cell<bool> = const { Cell::new(false) };
  static AUDIO_ERROR: Cell<bool> = const { Cell::new(false) };
  static HIDE_CALLS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+ static SWITCH_BEFORE_RPC: Cell<bool> = const { Cell::new(false) };
+ static RPC_CALLS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
  static PUBLICATIONS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 fn event(value: &'static str) { let _ = EVENTS.try_with(|e| e.borrow_mut().push(value)); }
@@ -190,7 +194,8 @@ fn switch_during_rpc_has_zero_wrong_account_publications() {
  setup(); WAIT_RPC.set(true); let mut old=Box::pin(sessions::prepare("q",123,11));
  assert!(!poll(old.as_mut())); USER.set(Some(22)); run(sessions::sync());
  WAIT_RPC.set(false); assert!(poll(old.as_mut()));
- assert!(PUBLICATIONS.with_borrow(Vec::is_empty)); sessions::clear();
+ assert!(PUBLICATIONS.with_borrow(Vec::is_empty));
+ assert_eq!(RPC_CALLS.with_borrow(Clone::clone),[11]); sessions::clear();
 }
 #[test]
 fn concurrent_same_quest_reserves_only_one_start() {
@@ -313,6 +318,12 @@ fn concurrent_acquisitions_share_guard_in_both_return_orders() {
   sessions::clear(); assert_eq!(events(),["hide","start","start","close","close","restore"]);
   EVENTS.set(Vec::new());
  }
+}
+#[test]
+fn switch_between_acquisition_and_rpc_is_rejected_before_publication_attempt() {
+ setup(); SWITCH_BEFORE_RPC.set(true); run(sessions::prepare("q",123,11));
+ assert!(RPC_CALLS.with_borrow(Vec::is_empty)); assert!(PUBLICATIONS.with_borrow(Vec::is_empty));
+ sessions::clear(); assert_eq!(events(),["hide","restore"]);
 }
 '''
 build = root / "cache/session-regression"
