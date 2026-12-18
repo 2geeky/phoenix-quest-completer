@@ -576,7 +576,7 @@ fn panel_view(active_list: &[Active]) -> Panel {
       lines.push(counters);
    }
    if expanded {
-      for active in queue.video.held.iter().chain(&queue.game.held) {
+      for active in queue.game.held.iter().chain(&queue.video.held) {
          lines.push(slot_line(active, stamp));
       }
       if ENGINE.get() == Engine::Stopped {
@@ -1686,9 +1686,9 @@ mod regression_tests {
       assert_eq!(panel.subtitle, concat!(
          "5 left · ~5m · Scan in 30s\n",
          "🍿 2/2 · 🎮 1/1\n",
+         "🎮 0% · ~3m · Third\n",
          "🍿 0% · First\n",
-         "🍿 50% · Second\n",
-         "🎮 0% · ~3m · Third"
+         "🍿 50% · Second"
       ));
       assert_eq!(panel.buttons[1].label, "Pause");
       let videos = panel_view(&tasks[..3]);
