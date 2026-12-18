@@ -68,7 +68,12 @@ pub fn clear() {
 }
 
 pub fn hiding_changed() {
-   CONTEXT.set(None);
+   // Retain the owner until sync can discard tails from a different account.
+   CONTEXT.with_borrow_mut(|slot| {
+      if let Some(ctx) = slot {
+         *ctx = Rc::new(Context { account: ctx.account, hide: ctx.hide });
+      }
+   });
    PENDING.with_borrow_mut(BTreeMap::clear);
    // Keep tail metadata, but close presence before releasing protection.
    PLAYING.with_borrow_mut(|items| for item in items.values_mut() { item.held.take(); });
@@ -87,8 +92,10 @@ fn context() -> Option<Rc<Context>> {
    if CONTEXT.with_borrow(|slot| slot.as_ref().is_some_and(|ctx| ctx.account != account)) {
       PLAYING.with_borrow_mut(BTreeMap::clear);
       hiding_changed();
+      CONTEXT.set(None);
    } else if CONTEXT.with_borrow(|slot| slot.as_ref().is_some_and(|ctx| ctx.hide != hide)) {
       hiding_changed();
+      CONTEXT.set(None);
    }
    Some(CONTEXT.with_borrow_mut(|slot|
       Rc::clone(slot.get_or_insert_with(|| Rc::new(Context { account, hide })))))
