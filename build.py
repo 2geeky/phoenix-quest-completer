@@ -14,8 +14,17 @@ workspace = root / "cache/build"
 plugin = workspace / "phoenix-quests"
 if not (sdk / "crates/plugin-pack/src/main.rs").is_file():
     parser.error("The SDK must contain plugin-pack.")
-if "start-game-session" not in (sdk / "wit/discord.wit").read_text():
-    parser.error("The SDK lacks the desktop session extensions required by 0.1.6.")
+# Check complete signatures. A name match cannot prove the account-bound contract.
+wit = "".join((sdk / "wit/discord.wit").read_text().split())
+required = (
+    "resource activity-suppression;",
+    "resource game-session;",
+    "suppress-game-activity-for: async func(expected-account: snowflake) -> result<activity-suppression, string>;",
+    "start-game-session-protected: async func(application: snowflake, protection: borrow<activity-suppression>) -> result<game-session, string>;",
+    "start-game-session: async func(application: snowflake) -> result<game-session, string>;",
+)
+if any("".join(signature.split()) not in wit for signature in required):
+    parser.error("The SDK lacks the required account-bound suppression and protected session signatures.")
 workspace.mkdir(parents=True, exist_ok=True)
 sdk_path = (sdk / "crates/sdk").as_posix().replace('"', '\\"')
 (workspace / "Cargo.toml").write_text(
@@ -30,7 +39,7 @@ shutil.copytree(root / "plugin", plugin, dirs_exist_ok=True)
 lock = workspace / "Cargo.lock"
 shutil.copy2(sdk / "plugins/Cargo.lock", lock)
 with lock.open("a") as output:
-    output.write('\n[[package]]\nname = "phoenix-quests"\nversion = "0.1.6"\ndependencies = ["sunbird-sdk"]\n')
+    output.write('\n[[package]]\nname = "phoenix-quests"\nversion = "0.1.7"\ndependencies = ["sunbird-sdk"]\n')
 # Resolve this smaller workspace without upgrading the SDK's locked packages.
 subprocess.run([os.environ.get("CARGO", "cargo"), "+nightly-2026-11-20", "metadata", "--offline", "--format-version", "1"], cwd=workspace, stdout=subprocess.DEVNULL, check=True)
 pack = sdk / "crates/plugin-pack/src/main.rs"
