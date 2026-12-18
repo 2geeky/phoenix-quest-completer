@@ -199,6 +199,7 @@ struct Active {
 }
 
 thread_local! {
+   static ACCOUNT: Cell<Option<u64>> = const { Cell::new(None) };
    static ENGINE: Cell<Engine> = const { Cell::new(Engine::Stopped) };
    // Only the deferred engine loop can begin a tick. A quick resume must
    // never reactivate a request left over from the previous tick.
@@ -636,6 +637,7 @@ fn draw_panel() {
 }
 
 fn start() {
+   if ACCOUNT.get().is_none() { ACCOUNT.set(current_user()); }
    match ENGINE.replace(Engine::Running) {
       Engine::Paused(since) => {
          let elapsed = now().saturating_sub(since);
@@ -1383,7 +1385,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.1.5",
+   version: "0.1.6",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1391,6 +1393,7 @@ struct PhoenixQuests;
 )]
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
+      ACCOUNT.set(current_user());
       let parameters = [
          Parameter {
             name:        "action".to_owned(),
@@ -1546,7 +1549,10 @@ impl Plugin for PhoenixQuests {
       }
    }
 
-   async fn account_switched(_user: u64) {
+   async fn account_switched(user: u64) {
+      // A delayed startup notification can name the account we already use.
+      let previous = ACCOUNT.replace(Some(user));
+      if previous.is_none() || previous == Some(user) { return; }
       stop();
       toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
    }
@@ -1883,8 +1889,55 @@ mod regression_tests {
       assert_eq!(cooldown::until(Some(33)), 0);
    }
 
+   fn notify_account(user: u64) {
+      let mut callback = std::pin::pin!(PhoenixQuests::account_switched(user));
+      let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+      assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
+   }
+
+   #[test]
+   fn startup_account_notification_does_not_report_a_switch() {
+      ENGINE.set(Engine::Stopped);
+      notify_account(123);
+      assert!(TOASTS.with_borrow(Vec::is_empty));
+   }
+
+   #[test]
+   fn repeated_same_account_notifications_keep_the_queue() {
+      notify_account(123);
+      TOASTS.with_borrow_mut(Vec::clear);
+      ENGINE.set(Engine::Running);
+      ACTIVE.set(vec![item("same account", quest::Kind::Video, false)]);
+      for _ in 0..5 { notify_account(123); }
+      assert!(running());
+      assert_eq!(ACTIVE.with_borrow(Vec::len), 1);
+      assert!(TOASTS.with_borrow(Vec::is_empty));
+   }
+
+   #[test]
+   fn start_records_the_account_before_any_switch_notification() {
+      TEST_USER.set(Some(122));
+      start();
+      notify_account(123);
+      assert!(!running());
+      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+   }
+
+   #[test]
+   fn unknown_startup_identity_does_not_invent_an_account_switch() {
+      start();
+      notify_account(123);
+      assert!(running());
+      assert!(TOASTS.with_borrow(Vec::is_empty));
+      notify_account(124);
+      assert!(!running());
+      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+   }
+
    #[test]
    fn account_switch_stops_and_clears_the_previous_queue() {
+      notify_account(122);
+      TOASTS.with_borrow_mut(Vec::clear);
       ENGINE.set(Engine::Running);
       ACTIVE.set(vec![item("previous account", quest::Kind::Video, false)]);
       PAUSED.set(vec!["old pause".to_owned()]);
@@ -1900,6 +1953,7 @@ mod regression_tests {
       assert!(SKIPPED.with_borrow(Vec::is_empty));
       assert!(STREAM_KEY.with_borrow(Option::is_none));
       assert_eq!(LAST_SCAN.get(), 0);
+      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
    }
 
    #[test]

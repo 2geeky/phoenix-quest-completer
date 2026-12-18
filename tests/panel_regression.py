@@ -28,7 +28,7 @@ impl Options {
 }
 struct UserPanel;
 impl UserPanel { fn update(&self, _: Option<&Panel>) {} }
-fn toast(_: &str) {}
+fn toast(message: &str) { TOASTS.with_borrow_mut(|items| items.push(message.to_owned())); }
 fn current_user() -> Option<u64> { TEST_USER.get() }
 mod sunbird { pub mod plugin { pub mod storage {
    use std::{cell::RefCell, collections::BTreeMap};
@@ -46,6 +46,7 @@ struct PanelProgress { value: f32, start: String, end: String }
 struct PanelButton { tag: u64, label: String, icon: Option<String>, active: bool }
 impl From<Hook> for u64 { fn from(tag: Hook) -> Self { tag as u64 } }
 thread_local! {
+   static TOASTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
    static CLOCK: Cell<u64> = const { Cell::new(1_000) };
    static TEST_USER: Cell<Option<u64>> = const { Cell::new(None) };
    static PANEL: RefCell<Option<UserPanel>> = RefCell::new(Some(UserPanel));
