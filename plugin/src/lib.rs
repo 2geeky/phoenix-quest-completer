@@ -605,7 +605,11 @@ fn panel_view(active_list: &[Active]) -> Panel {
       }
    }
    if wait > 0 && matches!(ENGINE.get(), Engine::Running) {
-      lines.push(format!("🔒 Signups in {}:{:02}", wait / 60, wait % 60));
+      if expanded {
+         lines.push(format!("🔒 Signups in {}:{:02}", wait / 60, wait % 60));
+      } else {
+         title.push_str(&format!(" · 🔒 Signups in {}:{:02}", wait / 60, wait % 60));
+      }
    }
    let button = |tag: Hook, label: &str| PanelButton {
       tag: tag.into(),
@@ -1873,7 +1877,9 @@ mod regression_tests {
       assert_eq!(panel.title, "Running · 🍿 1/2 · 🎮 0/1");
       assert_eq!(panel.subtitle, "🍿 0% · Clip\n🔒 Signups in 14:31");
       DETAILS.set(false);
-      assert_eq!(panel_view(&[]).subtitle, "🔒 Signups in 14:31");
+      let compact = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
+      assert_eq!(compact.title, "Running · 🔒 Signups in 14:31");
+      assert!(compact.subtitle.is_empty());
       assert!(!panel.subtitle.contains("Enrolled quests"));
       SCAN.set(Scan::Failed);
       LAST_SCAN.set(now());
@@ -2020,7 +2026,7 @@ mod regression_tests {
       TEST_USER.set(Some(44));
       cooldown::record(44, 61_000).unwrap();
       ENGINE.set(Engine::Running);
-      assert!(panel_view(&[]).subtitle.contains("🔒 Signups in 1:00"));
+      assert!(panel_view(&[]).title.contains("🔒 Signups in 1:00"));
       TEST_USER.set(None);
    }
 
