@@ -449,11 +449,11 @@ fn task_line(active: &Active, stamp: u64, name: &str) -> String {
    } else {
       "?".to_owned()
    };
-   let mut line = format!("{label} {progress}");
+   let mut line = format!("{label} {progress} · {name}");
    if running() && active.kind != quest::Kind::Video && let Some(seconds) = remaining(active, stamp) {
       line.push_str(&format!(" · {}", estimate(seconds)));
    }
-   format!("{line} · {name}")
+   line
 }
 
 fn slot_line(active: &Active, stamp: u64) -> String {
@@ -578,12 +578,11 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let failed = queue.failed.len();
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
-   let title = match ENGINE.get() {
+   let mut title = match ENGINE.get() {
       Engine::Finished if failed == 0 => "Queue complete".to_owned(),
       Engine::Finished => "Queue ended".to_owned(),
       Engine::Paused(_) => "Paused".to_owned(),
       Engine::Stopped => "Stopped".to_owned(),
-      Engine::Running if wait > 0 => format!("🔒 Signups in {}:{:02} · Running", wait / 60, wait % 60),
       Engine::Running if matches!(SCAN.get(), Scan::Failed) => "Scan failed · Retry pending".to_owned(),
       Engine::Running if total == 0 && matches!(SCAN.get(), Scan::Busy) => "Scanning…".to_owned(),
       Engine::Running if total > 0 && left == 0 => "Queue ended · Scanning…".to_owned(),
@@ -597,14 +596,16 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let mut lines = Vec::new();
    if expanded {
       if matches!(ENGINE.get(), Engine::Running) {
-         let mut counters = format!("🍿 {}/{} · 🎮 {}/{}",
-            queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit);
-         queue.append_orbs(&mut counters);
-         lines.push(counters);
+         title.push_str(&format!(" · 🍿 {}/{} · 🎮 {}/{}",
+            queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit));
+         queue.append_orbs(&mut title);
       }
       for active in queue.game.held.iter().chain(&queue.video.held) {
          lines.push(slot_line(active, stamp));
       }
+   }
+   if wait > 0 && matches!(ENGINE.get(), Engine::Running) {
+      lines.push(format!("🔒 Signups in {}:{:02}", wait / 60, wait % 60));
    }
    let button = |tag: Hook, label: &str| PanelButton {
       tag: tag.into(),
@@ -1685,7 +1686,7 @@ mod regression_tests {
       for expanded in [false, true] {
          DETAILS.set(expanded);
          let panel = panel_view(&tasks);
-         assert_eq!(panel.subtitle.lines().next(), if expanded { Some("🍿 1/2 · 🎮 0/1 · 🔮 350 left") } else { None });
+         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 left" } else { "Running" });
          assert!(!panel.subtitle.contains("boosted"));
       }
       ACTIVE.set(tasks);
@@ -1712,14 +1713,13 @@ mod regression_tests {
       LAST_SCAN.set(now());
       ACTIVE.set(tasks.to_vec());
       let status = status_text();
-      assert!(status.contains("ACTIVE\n🍿 0% · First\n🍿 50% · Second\n🎮 0% · ~3m · Third"));
+      assert!(status.contains("ACTIVE\n🍿 0% · First\n🍿 50% · Second\n🎮 0% · Third · ~3m"));
       assert!(status.contains("QUEUED\n🍿 Waiting\nActivity Fourth"));
       assert!(!status.contains("FAILED"));
       let panel = panel_view(&tasks);
-      assert_eq!(panel.title, "Running");
+      assert_eq!(panel.title, "Running · 🍿 2/2 · 🎮 1/1");
       assert_eq!(panel.subtitle, concat!(
-         "🍿 2/2 · 🎮 1/1\n",
-         "🎮 0% · ~3m · Third\n",
+         "🎮 0% · Third · ~3m\n",
          "🍿 0% · First\n",
          "🍿 50% · Second"
       ));
@@ -1740,7 +1740,7 @@ mod regression_tests {
       ENGINE.set(Engine::Running);
       DETAILS.set(true);
       let panel = panel_view(std::slice::from_ref(&task));
-      assert!(panel.subtitle.contains("🎮 1/1"));
+      assert!(panel.title.contains("🎮 1/1"));
       assert!(panel.subtitle.contains("Achievement 0% · Task"));
       assert!(!panel.subtitle.contains("No ETA"));
       task = pending("Task", quest::Kind::Video, 100, true);
@@ -1867,11 +1867,13 @@ mod regression_tests {
       DETAILS.set(true);
       TEST_USER.set(Some(7));
       cooldown::record(7, now() + 871_000).unwrap();
-      assert!(panel_view(&[]).title.contains("🔒 Signups in 14:31"));
+      assert!(panel_view(&[]).subtitle.contains("🔒 Signups in 14:31"));
       SCAN.set(Scan::Busy);
       let panel = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
-      assert!(panel.title.contains("Signups"));
-      assert!(panel.subtitle.contains("🍿 0% · Clip"));
+      assert_eq!(panel.title, "Running · 🍿 1/2 · 🎮 0/1");
+      assert_eq!(panel.subtitle, "🍿 0% · Clip\n🔒 Signups in 14:31");
+      DETAILS.set(false);
+      assert_eq!(panel_view(&[]).subtitle, "🔒 Signups in 14:31");
       assert!(!panel.subtitle.contains("Enrolled quests"));
       SCAN.set(Scan::Failed);
       LAST_SCAN.set(now());
@@ -1899,10 +1901,10 @@ mod regression_tests {
       let mut task = pending("Sample", quest::Kind::Game, 120, true);
       for name in ["i".repeat(60), "W".repeat(60), "界".repeat(256)] {
          task.name = name;
-         assert_eq!(slot_line(&task, now()), format!("🎮 0% · ~2m · {}", task.name));
+         assert_eq!(slot_line(&task, now()), format!("🎮 0% · {} · ~2m", task.name));
       }
       task.name.push('尾');
-      assert_eq!(slot_line(&task, now()), format!("🎮 0% · ~2m · {}…", "界".repeat(256)));
+      assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}… · ~2m", "界".repeat(256)));
       ACTIVE.set(vec![task]);
       assert!(status_text().contains("界尾"));
    }
@@ -2018,7 +2020,7 @@ mod regression_tests {
       TEST_USER.set(Some(44));
       cooldown::record(44, 61_000).unwrap();
       ENGINE.set(Engine::Running);
-      assert!(panel_view(&[]).title.contains("🔒 Signups in 1:00"));
+      assert!(panel_view(&[]).subtitle.contains("🔒 Signups in 1:00"));
       TEST_USER.set(None);
    }
 
