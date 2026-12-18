@@ -468,7 +468,7 @@ pub async fn enroll(quest: &Quest, verbose: bool, account: u64) -> Result<Respon
       WriteMethod::Post,
       &format!("/quests/{}/enroll", quest.id),
       Some(body),
-      || crate::RUNNING.get() && !crate::paused(&quest.id, &quest.name),
+      || crate::tick_active() && !crate::paused(&quest.id, &quest.name),
    )
    .await?;
    if verbose {

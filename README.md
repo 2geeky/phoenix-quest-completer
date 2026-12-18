@@ -26,7 +26,7 @@ Local RPC presence and quest progress are separate. The plugin does not inject n
 2. In Sunbird, open Plugins and select **+ File**. Choose the generated `phoenix-quests.wasm` component.
 3. Review the [settings and their defaults](docs/USAGE.md#settings) before starting. Automatic enrollment is enabled by default.
 4. Use `/phoenix preview` to view the panel without starting the engine.
-5. Use `/orion start` to start. Use `/orion stop` or the panel's Stop button to stop.
+5. Use `/orion start` to start. Select **Pause** on the panel, then **Resume** to continue or **Stop** to clear the queue.
 
 Both `/orion` and `/phoenix` run the same commands. `/orion` remains available for compatibility. Auto-start and automatic reward claims are off by default.
 
