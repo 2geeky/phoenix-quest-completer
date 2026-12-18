@@ -184,6 +184,8 @@ The build depends on the host's source layout and packager text. It is not a gen
 
 ## Verification boundaries
 
+[Recorded presence validation](BUILDING.md#recorded-verification-2026-12-18) separates synthetic account-switch and Stop/restart regressions from real-client native privacy and bounded REST observations. Live account switching was not performed. These results do not extend the per-request guarantees described in the Stop and account changes section.
+
 [The regression suites](BUILDING.md#run-the-regression-suites) compile selected production functions with native stubs. They check state and request behavior without a Discord connection.
 
 A complete Wasm build checks SDK and interface compatibility. Host tests check host implementation details. Neither proves live quest credit, full quest completion, visible UI placement, audible sound, or operating-system compatibility.
