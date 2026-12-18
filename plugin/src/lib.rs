@@ -1553,8 +1553,11 @@ impl Plugin for PhoenixQuests {
       // A delayed startup notification can name the account we already use.
       let previous = ACCOUNT.replace(Some(user));
       if previous.is_none() || previous == Some(user) { return; }
+      let had_queue = !matches!(ENGINE.get(), Engine::Stopped);
       stop();
-      toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
+      if had_queue {
+         toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
+      }
    }
 
    async fn setting_changed(key: OptionsKey, _options: Options) {
@@ -1903,6 +1906,15 @@ mod regression_tests {
    }
 
    #[test]
+   fn idle_startup_identity_change_does_not_claim_to_stop_quests() {
+      ACCOUNT.set(Some(122));
+      ENGINE.set(Engine::Stopped);
+      notify_account(123);
+      assert!(TOASTS.with_borrow(Vec::is_empty));
+      assert_eq!(ACCOUNT.get(), Some(123));
+   }
+
+   #[test]
    fn repeated_same_account_notifications_keep_the_queue() {
       notify_account(123);
       TOASTS.with_borrow_mut(Vec::clear);
@@ -1931,6 +1943,17 @@ mod regression_tests {
       assert!(TOASTS.with_borrow(Vec::is_empty));
       notify_account(124);
       assert!(!running());
+      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+   }
+
+   #[test]
+   fn account_switch_still_warns_and_clears_a_paused_queue() {
+      ACCOUNT.set(Some(122));
+      ENGINE.set(Engine::Paused(now()));
+      ACTIVE.set(vec![item("paused account", quest::Kind::Video, false)]);
+      notify_account(123);
+      assert!(matches!(ENGINE.get(), Engine::Stopped));
+      assert!(ACTIVE.with_borrow(Vec::is_empty));
       assert_eq!(TOASTS.with_borrow(Vec::len), 1);
    }
 
