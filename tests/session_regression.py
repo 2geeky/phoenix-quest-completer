@@ -356,6 +356,17 @@ fn hiding_callback_invalidates_pending_acquisition_and_allows_retry() {
  assert_eq!(RPC_CALLS.with_borrow(Vec::len),1); sessions::clear();
 }
 
+#[test]
+fn hiding_callback_after_account_change_does_not_reopen_previous_tail() {
+ setup(); run(sessions::prepare("q",123,11));
+ ACTIVE.with_borrow_mut(|a|a[0].done=true); sessions::completed("q");
+ USER.set(Some(22));
+ run(Callback::setting_changed(OptionsKey::HideActivity, Options::load()));
+ assert_eq!(PUBLICATIONS.with_borrow(Clone::clone),[11]);
+ assert_eq!(RPC_CALLS.with_borrow(Clone::clone),[11]);
+ sessions::clear();
+}
+
 '''
 build = root / "cache/session-regression"
 build.mkdir(parents=True, exist_ok=True)
