@@ -100,7 +100,7 @@ struct Options {
       key = "autoEnroll",
       title = "Enroll quests",
       description = "Accept quests before running them",
-      default = true
+      default = false
    )]
    auto_enroll:         bool,
    #[setting(
@@ -1422,7 +1422,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.1.7",
+   version: "0.1.8",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",

@@ -205,6 +205,7 @@ output = root / "cache/play-tests"
 output.mkdir(parents=True, exist_ok=True)
 rs = output / "play.rs"
 rs.write_text(fixture + active + state + paused + play + fail + send_once
+              + "fn remember_cooldown(_: &Response) {}\n"
               + "mod quest {" + quest_stub + types + blocked + selection + quoted + request + "}" + tests)
 subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024", "--test", str(rs), "-o", str(output / "play-tests")], check=True)
 raise SystemExit(subprocess.run([str(output / "play-tests"), "--nocapture"]).returncode)
