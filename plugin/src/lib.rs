@@ -18,12 +18,17 @@ use exports::sunbird::plugin::ui_handler;
 use sunbird::plugin::{
    commands::{
       Argument,
+      Choice as OptionChoice,
       Command,
+      CommandOption,
+      CommandShape,
       Outcome,
-      Parameter,
-      ParameterKind,
+      Invocation,
+      OptionKind,
+      OptionValue,
       Value as CommandValue,
-      declare,
+      ChoiceValue,
+      declare_command,
    },
    host::{
       current_user,
@@ -1438,29 +1443,39 @@ struct PhoenixQuests;
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
       ACCOUNT.set(current_user());
-      let parameters = [
-         Parameter {
+      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "pause", "resume"]
+         .into_iter()
+         .map(|name| OptionChoice {
+            name:  name.to_owned(),
+            value: ChoiceValue::Text(name.to_owned()),
+         })
+         .collect();
+      let shape = CommandShape::Options(vec![
+         CommandOption {
             name:        "action".to_owned(),
-            description: "start, stop, status, preview, types, debug, pause, or resume".to_owned(),
-            kind:        ParameterKind::Text,
+            description: "Choose a queue action".to_owned(),
+            kind:        OptionKind::Text,
             required:    true,
+            choices:     action_choices,
+            ..Default::default()
          },
-         Parameter {
+         CommandOption {
             name:        "quest".to_owned(),
-            description: "Quest ID or name for pause and resume. Leave blank for the whole queue.".to_owned(),
-            kind:        ParameterKind::Text,
+            description: "Quest ID or name for pause and resume".to_owned(),
+            kind:        OptionKind::Text,
             required:    false,
+            ..Default::default()
          },
-      ];
+      ]);
       let mut commands = Vec::new();
       for name in ["orion", "phoenix"] {
          commands.push(
-            declare(
+            declare_command(
                Hook::Command.into(),
                name,
                "Completes Discord quests",
                None,
-               &parameters,
+               &shape,
             )
             .map_err(|err| format!("{err:?}"))?,
          );
@@ -1591,6 +1606,17 @@ impl Plugin for PhoenixQuests {
                .to_owned(),
          ),
       }
+   }
+
+   async fn invoked(tag: Hook, invocation: Invocation, place: Place) -> Outcome {
+      let arguments = invocation.arguments.into_iter().filter_map(|argument| {
+         let value = match argument.value {
+            OptionValue::Text(text) => CommandValue::Text(text),
+            _ => return None,
+         };
+         Some(Argument { name: argument.name, value })
+      }).collect();
+      Self::command_with(tag, arguments, place).await
    }
 
    async fn account_switched(user: u64) {
