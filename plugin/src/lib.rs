@@ -673,7 +673,14 @@ fn start() {
             }
          });
       },
-      Engine::Stopped | Engine::Finished => { DETAILS.set(true); LAST_SCAN.set(0); },
+      Engine::Finished => {
+         // A new run starts from the server's current uncompleted quests.
+         // Terminal entries from the previous run must not inflate its count.
+         ACTIVE.set(Vec::new());
+         DETAILS.set(true);
+         LAST_SCAN.set(0);
+      },
+      Engine::Stopped => { DETAILS.set(true); LAST_SCAN.set(0); },
       Engine::Running => return,
    }
    PREVIEW_UNTIL.set(0);
@@ -1422,7 +1429,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.1.8",
+   version: "0.1.9",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1973,6 +1980,19 @@ mod regression_tests {
       notify_account(123);
       assert!(!running());
       assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+   }
+
+   #[test]
+   fn starting_a_new_run_discards_terminal_entries_from_the_previous_run() {
+      TEST_USER.set(Some(122));
+      ENGINE.set(Engine::Finished);
+      ACTIVE.set(vec![
+         item("old completed", quest::Kind::Game, true),
+         pending("new quest", quest::Kind::Game, 120, false),
+      ]);
+      start();
+      assert!(running());
+      assert_eq!(ACTIVE.with_borrow(Vec::len), 0);
    }
 
    #[test]
