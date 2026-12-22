@@ -190,12 +190,17 @@ async fn report_progress(
    })
    .await?;
    if !(200..300).contains(&response.status) {
-      return Err(format!(
-         "discordsays progress returned HTTP {}",
-         response.status
-      ));
+      return Err(progress_error(response.status));
    }
    Ok(())
+}
+
+fn progress_error(status: u16) -> String {
+   let mut message = format!("discordsays progress returned HTTP {status}");
+   if (500..600).contains(&status) {
+      message.push_str(". Turn off Achievement bypass and retry; normal heartbeats may also fail.");
+   }
+   message
 }
 
 /// Deletes the grants that appeared since `before`, ignoring every failure but
