@@ -12,8 +12,7 @@ fn server_errors_suggest_disabling_the_bypass() {
     for status in [500, 503, 599] {
         let message = progress_error(status);
         assert!(message.contains(&format!("HTTP {status}")));
-        assert!(message.contains("Turn off Achievement bypass and retry"));
-        assert!(message.contains("normal heartbeats may also fail"));
+        assert_eq!(message, format!("discordsays progress returned HTTP {status}. Turn off Achievement bypass in settings."));
     }
 }
 
