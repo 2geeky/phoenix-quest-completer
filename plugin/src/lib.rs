@@ -278,18 +278,20 @@ async fn cached_stream_key() -> Result<String, String> {
 
 fn store(active: Active) {
    if !tick_active() { return; }
-   let completed = ACTIVE.with_borrow_mut(|active_list| {
+   let (completed, failed) = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(slot) = active_list.iter_mut().find(|item| item.id == active.id) {
          // A stale response must not reclaim a slot released by a quest filter.
          let started = slot.started;
          let completed = (active.completed && !slot.completed).then(|| active.id.clone());
+         let failed = (active.done && !active.completed && !slot.done).then(|| active.id.clone());
          *slot = active;
          slot.started = started;
-         return completed;
+         return (completed, failed);
       }
-      None
+      (None, None)
    });
    if let Some(id) = completed { sessions::completed(&id); }
+   if failed.is_some() { sessions::failed(); }
 }
 
 fn done(id: &str, note: &str, completed: bool) {
@@ -1348,7 +1350,6 @@ fn fail(active: Active, stamp: u64, reason: &str) {
    if next.failures >= MAX_FAILURES {
       next.done = true;
       next.note = format!("giving up: {reason}");
-      sessions::failed();
    }
    store(next);
 }

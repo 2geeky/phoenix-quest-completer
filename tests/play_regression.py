@@ -25,6 +25,7 @@ thread_local! {
     static DURING_PACE: Cell<u8> = const { Cell::new(0) };
     static SWITCH_ON_REPLY: Cell<bool> = const { Cell::new(false) };
     static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
+    static FAILURE_CUES: Cell<u32> = const { Cell::new(0) };
 }
 const MAX_FAILURES: u32 = 5;
 const BYPASS_HINT_MS: u64 = 120_000;
@@ -36,7 +37,7 @@ fn toast(_: &str) {}
 mod sessions {
     pub async fn prepare(_: &str, _: u64, _: u64) {}
     pub fn completed(_: &str) {}
-    pub fn failed() {}
+    pub fn failed() { crate::FAILURE_CUES.set(crate::FAILURE_CUES.get() + 1); }
 }
 struct Options { notify: bool }
 impl Options { fn load() -> Self { Self { notify: false } } }
@@ -124,6 +125,7 @@ fn target_without_server_completion_does_not_complete_or_run_forever() {
     }
     assert!(queued().done);
     assert!(queued().note.contains("did not confirm"));
+    assert_eq!(FAILURE_CUES.get(), 1);
 }
 #[test]
 fn server_completion_sends_a_terminal_beat_and_finishes() {
