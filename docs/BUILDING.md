@@ -100,7 +100,7 @@ Offline native tests cover delayed acquisition, concurrent starts, both completi
 
 ### Recorded verification, 2026-12-18
 
-Phoenix 0.1.7 source revision: `550ad8a377e1f63c16027eb313cb8acc216f099e`. The matching host revision is `1075d629e7407683896007310f3c3ac5d99f04fd`. The upstream host was checked at `35ee28abfe9cbb7399bf32eb6f5f6635e234a05b`.
+Phoenix 0.1.8 working checkout is based on source revision `4f2eadf7b5881308930e334f82d158bd19197a47`. The matching host revision is `1075d629e7407683896007310f3c3ac5d99f04fd`. The upstream host was checked at `35ee28abfe9cbb7399bf32eb6f5f6635e234a05b`.
 
 | Layer | Result and scope |
 | --- | --- |

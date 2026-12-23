@@ -18,12 +18,17 @@ use exports::sunbird::plugin::ui_handler;
 use sunbird::plugin::{
    commands::{
       Argument,
+      Choice as OptionChoice,
       Command,
+      CommandOption,
+      CommandShape,
       Outcome,
-      Parameter,
-      ParameterKind,
+      Invocation,
+      OptionKind,
+      OptionValue,
       Value as CommandValue,
-      declare,
+      ChoiceValue,
+      declare_command,
    },
    host::{
       current_user,
@@ -56,6 +61,12 @@ mod sessions;
 const SCAN_MS: u64 = 30_000;
 /// Upstream's per-task failure cap.
 const MAX_FAILURES: u32 = 5;
+/// Keep the bypass guidance visible long enough to read, then let the panel
+/// return to the compact failure count on its next refresh.
+const BYPASS_HINT_MS: u64 = 120_000;
+/// The host adds an overflow marker to subtitle rows, but title text is cut
+/// directly. Keep the title within the card and mark omitted details here.
+const PANEL_TITLE_LIMIT: usize = 32;
 /// Upstream's slider ranges: game 1 to 3, video 1 to 4.
 const MAX_GAME_CONCURRENCY: usize = 3;
 const MAX_VIDEO_CONCURRENCY: usize = 4;
@@ -100,7 +111,7 @@ struct Options {
       key = "autoEnroll",
       title = "Enroll quests",
       description = "Accept quests before running them",
-      default = true
+      default = false
    )]
    auto_enroll:         bool,
    #[setting(
@@ -162,7 +173,7 @@ struct Options {
    #[setting(
       key = "playSound",
       title = "Play Sound",
-      description = "Play a soft tone after a quest completes and three ascending tones when the queue finishes",
+      description = "Play a soft tone after a quest completes or fails and three ascending tones when the queue finishes",
       default = false
    )]
    play_sound: bool,
@@ -212,6 +223,8 @@ thread_local! {
    static DETAILS: Cell<bool> = const { Cell::new(false) };
    static SCAN: Cell<Scan> = const { Cell::new(Scan::Idle) };
    static LAST_SCAN: Cell<u64> = const { Cell::new(0) };
+   /// Expiry for the short achievement-bypass hint in the progress bar.
+   static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
    static COMMAND: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) };
    /// The status card next to the account controls, present for the plugin's lifetime.
    static PANEL: RefCell<Option<UserPanel>> = const { RefCell::new(None) };
@@ -268,25 +281,29 @@ async fn cached_stream_key() -> Result<String, String> {
 
 fn store(active: Active) {
    if !tick_active() { return; }
-   let completed = ACTIVE.with_borrow_mut(|active_list| {
+   let (completed, failed) = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(slot) = active_list.iter_mut().find(|item| item.id == active.id) {
          // A stale response must not reclaim a slot released by a quest filter.
          let started = slot.started;
          let completed = (active.completed && !slot.completed).then(|| active.id.clone());
+         let failed = (active.done && !active.completed && !slot.done).then(|| active.id.clone());
          *slot = active;
          slot.started = started;
-         return completed;
+         return (completed, failed);
       }
-      None
+      (None, None)
    });
    if let Some(id) = completed { sessions::completed(&id); }
+   if failed.is_some() { sessions::failed(); }
 }
 
 fn done(id: &str, note: &str, completed: bool) {
    if !tick_active() { return; }
+   let mut newly_failed = false;
    let newly_completed = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(active) = active_list.iter_mut().find(|item| item.id == id) {
          let newly_completed = completed && !active.completed;
+         newly_failed = !completed && !active.done;
          active.done = true;
          active.completed |= completed;
          active.note = note.to_owned();
@@ -295,6 +312,12 @@ fn done(id: &str, note: &str, completed: bool) {
       false
    });
    if newly_completed { sessions::completed(id); }
+   if newly_failed {
+      if note.contains("turn off achievement bypass") {
+         BYPASS_HINT_UNTIL.set(now().saturating_add(BYPASS_HINT_MS));
+      }
+      sessions::failed();
+   }
 }
 
 fn status_text() -> String {
@@ -576,6 +599,9 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let (_, total) = queue.counts();
    let completed = queue.completed.len();
    let failed = queue.failed.len();
+   let bypass_hint = BYPASS_HINT_UNTIL.get() > stamp
+      && queue.failed.iter().any(|item| item.note.contains("turn off achievement bypass"));
+   let value = panel_progress_value(active_list);
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    let mut title = match ENGINE.get() {
@@ -628,15 +654,36 @@ fn panel_view(active_list: &[Active]) -> Panel {
    }
    Panel {
       image: None,
-      title,
+      title: short_name(&title, PANEL_TITLE_LIMIT),
       subtitle: lines.join("\n"),
       progress: (total > 0).then(|| PanelProgress {
-         value: completed as f32 / total as f32,
-         start: if failed > 0 { format!("{completed}/{total} · {failed} failed") } else { format!("{completed}/{total}") },
+         value,
+         start: if failed > 0 {
+            let summary = format!("{completed}/{total} · {failed} failed");
+            if bypass_hint { format!("{summary} · turn off achievement bypass") } else { summary }
+         } else { format!("{completed}/{total}") },
          end: eta.unwrap_or_default(),
       }),
       buttons,
    }
+}
+
+fn panel_progress_value(active_list: &[Active]) -> f32 {
+   let mut total = 0.0_f64;
+   let mut current = 0.0_f64;
+   for item in active_list.iter().filter(|item| !is_unsupported(item.kind)) {
+      let target = item.target.max(1) as f64;
+      total += target;
+      let progress = if item.completed {
+         target
+      } else if item.done {
+         0.0
+      } else {
+         item.progress.clamp(0, item.target.max(0)) as f64
+      };
+      current += progress.min(target);
+   }
+   if total == 0.0 { 0.0 } else { (current / total) as f32 }
 }
 
 fn draw_panel() {
@@ -673,7 +720,19 @@ fn start() {
             }
          });
       },
-      Engine::Stopped | Engine::Finished => { DETAILS.set(true); LAST_SCAN.set(0); },
+      Engine::Finished => {
+         // A new run starts from the server's current uncompleted quests.
+         // Terminal entries from the previous run must not inflate its count.
+         ACTIVE.set(Vec::new());
+         DETAILS.set(true);
+         LAST_SCAN.set(0);
+         BYPASS_HINT_UNTIL.set(0);
+      },
+      Engine::Stopped => {
+         DETAILS.set(true);
+         LAST_SCAN.set(0);
+         BYPASS_HINT_UNTIL.set(0);
+      },
       Engine::Running => return,
    }
    PREVIEW_UNTIL.set(0);
@@ -701,6 +760,7 @@ fn stop() {
    STREAM_KEY.set(None);
    LAST_SCAN.set(0);
    SCAN.set(Scan::Idle);
+   BYPASS_HINT_UNTIL.set(0);
    draw_panel();
 }
 
@@ -967,16 +1027,14 @@ async fn claim_done() {
 }
 
 /// A rejected achievement heartbeat, or no channel to build a stream key
-/// from, means Discord will not credit beats: upstream falls through to the
-/// OAuth bypass instead of counting a failure.
+/// from, cannot credit the task. Use the OAuth fallback when enabled, or mark
+/// a terminal failure when it is disabled.
 async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
    if !bypass {
-      // Leave the quest queued instead of dropping it: enabling the setting
-      // mid-run must let a later tick try the bypass.
-      let mut next = active.clone();
-      next.next_due = now() + 60_000;
-      next.note = format!("{reason}; enable the achievement bypass");
-      store(next);
+      // The heartbeat path has already exhausted its retries. Keep this
+      // terminal when bypass is disabled so the queue cannot spin forever at
+      // zero progress. The panel adds the same short hint to the failure row.
+      done(&active.id, &format!("{reason} · turn off achievement bypass"), false);
       return;
    }
    if active.bypass_tried {
@@ -1000,6 +1058,22 @@ async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
          }
       },
       Err(err) => done(&active.id, &err, false),
+   }
+}
+
+/// Keep retry accounting tied to credited progress, not to a numeric response.
+/// Discord can return `value: 0` repeatedly while refusing to credit a beat.
+fn apply_heartbeat_progress(next: &mut Active, active: &Active, value: Option<i64>) {
+   match value {
+      Some(value) => {
+         next.progress = next.progress.max(value);
+         next.failures = if next.progress > active.progress {
+            0
+         } else {
+            active.failures.saturating_add(1)
+         };
+      },
+      None => next.failures = active.failures.saturating_add(1),
    }
 }
 
@@ -1144,13 +1218,7 @@ async fn process(index: usize, stamp: u64) {
                let mut next = active.clone();
                next.last_post = stamp;
                next.next_due = stamp + 19_000 + jitter(3_000);
-               match progress.value {
-                  Some(value) => {
-                     next.progress = next.progress.max(value);
-                     next.failures = 0;
-                  },
-                  None => next.failures += 1,
-               }
+               apply_heartbeat_progress(&mut next, &active, progress.value);
                if terminal {
                   next.done = true;
                   next.completed = true;
@@ -1198,13 +1266,7 @@ async fn process(index: usize, stamp: u64) {
                let mut next = active.clone();
                next.last_post = stamp;
                next.next_due = stamp + 19_000 + jitter(3_000);
-               match progress.value {
-                  Some(value) => {
-                     next.progress = next.progress.max(value);
-                     next.failures = 0;
-                  },
-                  None => next.failures += 1,
-               }
+               apply_heartbeat_progress(&mut next, &active, progress.value);
                if terminal {
                   next.done = true;
                   next.completed = true;
@@ -1422,7 +1484,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.1.7",
+   version: "0.2.0",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1431,29 +1493,39 @@ struct PhoenixQuests;
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
       ACCOUNT.set(current_user());
-      let parameters = [
-         Parameter {
+      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "pause", "resume"]
+         .into_iter()
+         .map(|name| OptionChoice {
+            name:  name.to_owned(),
+            value: ChoiceValue::Text(name.to_owned()),
+         })
+         .collect();
+      let shape = CommandShape::Options(vec![
+         CommandOption {
             name:        "action".to_owned(),
-            description: "start, stop, status, preview, types, debug, pause, or resume".to_owned(),
-            kind:        ParameterKind::Text,
+            description: "Choose a queue action".to_owned(),
+            kind:        OptionKind::Text,
             required:    true,
+            choices:     action_choices,
+            ..Default::default()
          },
-         Parameter {
+         CommandOption {
             name:        "quest".to_owned(),
-            description: "Quest ID or name for pause and resume. Leave blank for the whole queue.".to_owned(),
-            kind:        ParameterKind::Text,
+            description: "Quest ID or name for pause and resume".to_owned(),
+            kind:        OptionKind::Text,
             required:    false,
+            ..Default::default()
          },
-      ];
+      ]);
       let mut commands = Vec::new();
       for name in ["orion", "phoenix"] {
          commands.push(
-            declare(
+            declare_command(
                Hook::Command.into(),
                name,
                "Completes Discord quests",
                None,
-               &parameters,
+               &shape,
             )
             .map_err(|err| format!("{err:?}"))?,
          );
@@ -1586,6 +1658,17 @@ impl Plugin for PhoenixQuests {
       }
    }
 
+   async fn invoked(tag: Hook, invocation: Invocation, place: Place) -> Outcome {
+      let arguments = invocation.arguments.into_iter().filter_map(|argument| {
+         let value = match argument.value {
+            OptionValue::Text(text) => CommandValue::Text(text),
+            _ => return None,
+         };
+         Some(Argument { name: argument.name, value })
+      }).collect();
+      Self::command_with(tag, arguments, place).await
+   }
+
    async fn account_switched(user: u64) {
       // A delayed startup notification can name the account we already use.
       let previous = ACCOUNT.replace(Some(user));
@@ -1690,7 +1773,7 @@ mod regression_tests {
       for expanded in [false, true] {
          DETAILS.set(expanded);
          let panel = panel_view(&tasks);
-         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 left" } else { "Running" });
+         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 …" } else { "Running" });
          assert!(!panel.subtitle.contains("boosted"));
       }
       ACTIVE.set(tasks);
@@ -1916,6 +1999,17 @@ mod regression_tests {
    }
 
    #[test]
+   fn long_panel_title_ends_with_an_ellipsis() {
+      ENGINE.set(Engine::Running);
+      DETAILS.set(true);
+      let mut task = pending("Quest", quest::Kind::Game, 120, true);
+      task.orbs.add(123_456, 123_456);
+      let panel = panel_view(&[task]);
+      assert!(panel.title.ends_with('…'));
+      assert!(panel.title.chars().count() <= PANEL_TITLE_LIMIT + 1);
+   }
+
+   #[test]
    fn cooldown_belongs_to_the_account_that_received_the_response() {
       cooldown::record(11, 61_000).unwrap();
       assert_eq!(cooldown::until(Some(11)), 61_000);
@@ -1973,6 +2067,19 @@ mod regression_tests {
       notify_account(123);
       assert!(!running());
       assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+   }
+
+   #[test]
+   fn starting_a_new_run_discards_terminal_entries_from_the_previous_run() {
+      TEST_USER.set(Some(122));
+      ENGINE.set(Engine::Finished);
+      ACTIVE.set(vec![
+         item("old completed", quest::Kind::Game, true),
+         pending("new quest", quest::Kind::Game, 120, false),
+      ]);
+      start();
+      assert!(running());
+      assert_eq!(ACTIVE.with_borrow(Vec::len), 0);
    }
 
    #[test]
@@ -2062,6 +2169,26 @@ mod regression_tests {
       assert_eq!(progress.start, "0/1 · 1 failed");
       assert_eq!(progress.value, 0.0, "a failed quest must not fill the completion bar");
       assert_eq!(panel.title, "Stopped");
+   }
+
+   #[test]
+   fn achievement_bypass_hint_is_appended_to_failed_progress() {
+      let mut failed = item("failed achievement", quest::Kind::Achievement, false);
+      failed.note = "discordsays progress returned HTTP 500 · turn off achievement bypass".to_owned();
+      BYPASS_HINT_UNTIL.set(now() + BYPASS_HINT_MS);
+      let panel = panel_view(std::slice::from_ref(&failed));
+      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed · turn off achievement bypass");
+      BYPASS_HINT_UNTIL.set(now().saturating_sub(1));
+      let panel = panel_view(std::slice::from_ref(&failed));
+      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed");
+   }
+
+   #[test]
+   fn panel_progress_tracks_partial_work() {
+      let mut task = pending("partial video", quest::Kind::Video, 120, true);
+      task.progress = 60;
+      let panel = panel_view(&[task]);
+      assert_eq!(panel.progress.unwrap().value, 0.5);
    }
 
    #[test]

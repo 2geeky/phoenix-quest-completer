@@ -197,6 +197,12 @@ pub fn completed(id: &str) {
    cue(Sound::Complete);
 }
 
+/// Reuse the host's soft cue for a terminal quest failure. The setting keeps
+/// this optional, just like completion sounds.
+pub fn failed() {
+   cue(Sound::Complete);
+}
+
 fn has_game() -> bool {
    PLAYING.with_borrow(|items| !items.is_empty()) || ACTIVE.with_borrow(|items|
       items.iter().any(|item| item.kind == quest::Kind::Game && item.started && !item.done && !paused(&item.id, &item.name)))

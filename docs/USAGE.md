@@ -49,7 +49,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
 | Achievement bypass | `achievementBypass` | `false` | Enables the OAuth fallback for activity achievements. It can create an application grant and attempts to remove newly created grants afterward. |
 | Verbose Logging | `verbose` | `false` | Adds per-task write diagnostics. |
-| Play Sound | `playSound` | `false` | Requests completion and queue sound cues from the host. |
+| Play Sound | `playSound` | `false` | Requests soft sound cues after completion or failure, plus the queue-finished cue, from the host. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims. |
 
 The settings UI does not define numeric slider bounds in this plugin. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing.

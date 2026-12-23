@@ -137,6 +137,13 @@ fn pause_releases_running_presence_and_disabled_sound_stays_silent() {
  sessions::completed("q"); assert_eq!(events().len(), 4);
 }
 #[test]
+fn failed_quest_uses_the_optional_soft_sound() {
+ setup(); EVENTS.with_borrow_mut(Vec::clear);
+ sessions::failed(); assert_eq!(events(), ["tone"]);
+ OPTIONS.with_borrow_mut(|o| o.play_sound = false);
+ sessions::failed(); assert_eq!(events(), ["tone"]);
+}
+#[test]
 fn account_switch_after_settings_read_never_starts_presence() {
  setup(); USER.set(Some(22)); run(sessions::prepare("q", 123, 11));
  assert!(events().is_empty());

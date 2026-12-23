@@ -24,15 +24,20 @@ thread_local! {
     static REPLIES: RefCell<VecDeque<Response>> = RefCell::new(VecDeque::new());
     static DURING_PACE: Cell<u8> = const { Cell::new(0) };
     static SWITCH_ON_REPLY: Cell<bool> = const { Cell::new(false) };
+    static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
+    static FAILURE_CUES: Cell<u32> = const { Cell::new(0) };
 }
 const MAX_FAILURES: u32 = 5;
+const BYPASS_HINT_MS: u64 = 120_000;
 fn current_user() -> Option<u64> { TEST_USER.get() }
+fn now() -> u64 { 1_000 }
 fn tick_active() -> bool { RUNNING.get() }
 fn jitter(_: u64) -> u64 { 0 }
 fn toast(_: &str) {}
 mod sessions {
     pub async fn prepare(_: &str, _: u64, _: u64) {}
     pub fn completed(_: &str) {}
+    pub fn failed() { crate::FAILURE_CUES.set(crate::FAILURE_CUES.get() + 1); }
 }
 struct Options { notify: bool }
 impl Options { fn load() -> Self { Self { notify: false } } }
@@ -120,6 +125,7 @@ fn target_without_server_completion_does_not_complete_or_run_forever() {
     }
     assert!(queued().done);
     assert!(queued().note.contains("did not confirm"));
+    assert_eq!(FAILURE_CUES.get(), 1);
 }
 #[test]
 fn server_completion_sends_a_terminal_beat_and_finishes() {
@@ -205,6 +211,7 @@ output = root / "cache/play-tests"
 output.mkdir(parents=True, exist_ok=True)
 rs = output / "play.rs"
 rs.write_text(fixture + active + state + paused + play + fail + send_once
+              + "fn remember_cooldown(_: &Response) {}\n"
               + "mod quest {" + quest_stub + types + blocked + selection + quoted + request + "}" + tests)
 subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024", "--test", str(rs), "-o", str(output / "play-tests")], check=True)
 raise SystemExit(subprocess.run([str(output / "play-tests"), "--nocapture"]).returncode)

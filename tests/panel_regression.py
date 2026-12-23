@@ -19,7 +19,7 @@ fixture = r'''
 #![allow(dead_code, unused_imports)]
 use std::cell::{RefCell, Cell};
 use std::collections::BTreeMap;
-mod sessions { pub fn clear() {} pub fn completed(_: &str) {} }
+mod sessions { pub fn clear() {} pub fn completed(_: &str) {} pub fn failed() {} }
 type Place = ();
 mod ui_handler { pub enum Event { Press, Other } }
 struct Options { video_concurrency: f64, game_concurrency: f64 }
