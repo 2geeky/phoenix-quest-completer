@@ -581,6 +581,7 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let (_, total) = queue.counts();
    let completed = queue.completed.len();
    let failed = queue.failed.len();
+   let bypass_hint = queue.failed.iter().any(|item| item.note.contains("turn off achievement bypass in settings"));
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    let mut title = match ENGINE.get() {
@@ -637,7 +638,10 @@ fn panel_view(active_list: &[Active]) -> Panel {
       subtitle: lines.join("\n"),
       progress: (total > 0).then(|| PanelProgress {
          value: completed as f32 / total as f32,
-         start: if failed > 0 { format!("{completed}/{total} · {failed} failed") } else { format!("{completed}/{total}") },
+         start: if failed > 0 {
+            let summary = format!("{completed}/{total} · {failed} failed");
+            if bypass_hint { format!("{summary} · turn off achievement bypass in settings") } else { summary }
+         } else { format!("{completed}/{total}") },
          end: eta.unwrap_or_default(),
       }),
       buttons,
@@ -2108,6 +2112,14 @@ mod regression_tests {
       assert_eq!(progress.start, "0/1 · 1 failed");
       assert_eq!(progress.value, 0.0, "a failed quest must not fill the completion bar");
       assert_eq!(panel.title, "Stopped");
+   }
+
+   #[test]
+   fn achievement_bypass_hint_is_appended_to_failed_progress() {
+      let mut failed = item("failed achievement", quest::Kind::Achievement, false);
+      failed.note = "discordsays progress returned HTTP 500 · turn off achievement bypass in settings".to_owned();
+      let panel = panel_view(&[failed]);
+      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed · turn off achievement bypass in settings");
    }
 
    #[test]
