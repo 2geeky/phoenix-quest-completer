@@ -1434,7 +1434,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.1.9",
+   version: "0.2.0",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
