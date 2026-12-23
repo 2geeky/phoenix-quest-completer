@@ -64,6 +64,9 @@ const MAX_FAILURES: u32 = 5;
 /// Keep the bypass guidance visible long enough to read, then let the panel
 /// return to the compact failure count on its next refresh.
 const BYPASS_HINT_MS: u64 = 120_000;
+/// The host adds an overflow marker to subtitle rows, but title text is cut
+/// directly. Keep the title within the card and mark omitted details here.
+const PANEL_TITLE_LIMIT: usize = 32;
 /// Upstream's slider ranges: game 1 to 3, video 1 to 4.
 const MAX_GAME_CONCURRENCY: usize = 3;
 const MAX_VIDEO_CONCURRENCY: usize = 4;
@@ -651,7 +654,7 @@ fn panel_view(active_list: &[Active]) -> Panel {
    }
    Panel {
       image: None,
-      title,
+      title: short_name(&title, PANEL_TITLE_LIMIT),
       subtitle: lines.join("\n"),
       progress: (total > 0).then(|| PanelProgress {
          value,
@@ -1768,7 +1771,7 @@ mod regression_tests {
       for expanded in [false, true] {
          DETAILS.set(expanded);
          let panel = panel_view(&tasks);
-         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 left" } else { "Running" });
+         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 …" } else { "Running" });
          assert!(!panel.subtitle.contains("boosted"));
       }
       ACTIVE.set(tasks);
@@ -1991,6 +1994,17 @@ mod regression_tests {
       assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}… · ~2m", "界".repeat(256)));
       ACTIVE.set(vec![task]);
       assert!(status_text().contains("界尾"));
+   }
+
+   #[test]
+   fn long_panel_title_ends_with_an_ellipsis() {
+      ENGINE.set(Engine::Running);
+      DETAILS.set(true);
+      let mut task = pending("Quest", quest::Kind::Game, 120, true);
+      task.orbs.add(123_456, 123_456);
+      let panel = panel_view(&[task]);
+      assert!(panel.title.ends_with('…'));
+      assert!(panel.title.chars().count() <= PANEL_TITLE_LIMIT + 1);
    }
 
    #[test]
