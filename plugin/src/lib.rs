@@ -582,6 +582,7 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let completed = queue.completed.len();
    let failed = queue.failed.len();
    let bypass_hint = queue.failed.iter().any(|item| item.note.contains("turn off achievement bypass in settings"));
+   let value = panel_progress_value(active_list);
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    let mut title = match ENGINE.get() {
@@ -637,7 +638,7 @@ fn panel_view(active_list: &[Active]) -> Panel {
       title,
       subtitle: lines.join("\n"),
       progress: (total > 0).then(|| PanelProgress {
-         value: completed as f32 / total as f32,
+         value,
          start: if failed > 0 {
             let summary = format!("{completed}/{total} · {failed} failed");
             if bypass_hint { format!("{summary} · turn off achievement bypass in settings") } else { summary }
@@ -646,6 +647,24 @@ fn panel_view(active_list: &[Active]) -> Panel {
       }),
       buttons,
    }
+}
+
+fn panel_progress_value(active_list: &[Active]) -> f32 {
+   let mut total = 0.0_f64;
+   let mut current = 0.0_f64;
+   for item in active_list.iter().filter(|item| !is_unsupported(item.kind)) {
+      let target = item.target.max(1) as f64;
+      total += target;
+      let progress = if item.completed {
+         target
+      } else if item.done {
+         0.0
+      } else {
+         item.progress.clamp(0, item.target.max(0)) as f64
+      };
+      current += progress.min(target);
+   }
+   if total == 0.0 { 0.0 } else { (current / total) as f32 }
 }
 
 fn draw_panel() {
@@ -2120,6 +2139,14 @@ mod regression_tests {
       failed.note = "discordsays progress returned HTTP 500 · turn off achievement bypass in settings".to_owned();
       let panel = panel_view(&[failed]);
       assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed · turn off achievement bypass in settings");
+   }
+
+   #[test]
+   fn panel_progress_tracks_partial_work() {
+      let mut task = pending("partial video", quest::Kind::Video, 120, true);
+      task.progress = 60;
+      let panel = panel_view(&[task]);
+      assert_eq!(panel.progress.unwrap().value, 0.5);
    }
 
    #[test]
