@@ -24,15 +24,19 @@ thread_local! {
     static REPLIES: RefCell<VecDeque<Response>> = RefCell::new(VecDeque::new());
     static DURING_PACE: Cell<u8> = const { Cell::new(0) };
     static SWITCH_ON_REPLY: Cell<bool> = const { Cell::new(false) };
+    static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
 }
 const MAX_FAILURES: u32 = 5;
+const BYPASS_HINT_MS: u64 = 120_000;
 fn current_user() -> Option<u64> { TEST_USER.get() }
+fn now() -> u64 { 1_000 }
 fn tick_active() -> bool { RUNNING.get() }
 fn jitter(_: u64) -> u64 { 0 }
 fn toast(_: &str) {}
 mod sessions {
     pub async fn prepare(_: &str, _: u64, _: u64) {}
     pub fn completed(_: &str) {}
+    pub fn failed() {}
 }
 struct Options { notify: bool }
 impl Options { fn load() -> Self { Self { notify: false } } }

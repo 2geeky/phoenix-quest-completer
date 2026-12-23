@@ -12,7 +12,7 @@ fn server_errors_suggest_disabling_the_bypass() {
     for status in [500, 503, 599] {
         let message = progress_error(status);
         assert!(message.contains(&format!("HTTP {status}")));
-        assert_eq!(message, format!("discordsays progress returned HTTP {status} · turn off achievement bypass in settings"));
+        assert_eq!(message, format!("discordsays progress returned HTTP {status} · turn off achievement bypass"));
     }
 }
 

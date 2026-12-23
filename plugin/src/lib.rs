@@ -61,6 +61,9 @@ mod sessions;
 const SCAN_MS: u64 = 30_000;
 /// Upstream's per-task failure cap.
 const MAX_FAILURES: u32 = 5;
+/// Keep the bypass guidance visible long enough to read, then let the panel
+/// return to the compact failure count on its next refresh.
+const BYPASS_HINT_MS: u64 = 120_000;
 /// Upstream's slider ranges: game 1 to 3, video 1 to 4.
 const MAX_GAME_CONCURRENCY: usize = 3;
 const MAX_VIDEO_CONCURRENCY: usize = 4;
@@ -167,7 +170,7 @@ struct Options {
    #[setting(
       key = "playSound",
       title = "Play Sound",
-      description = "Play a soft tone after a quest completes and three ascending tones when the queue finishes",
+      description = "Play a soft tone after a quest completes or fails and three ascending tones when the queue finishes",
       default = false
    )]
    play_sound: bool,
@@ -217,6 +220,8 @@ thread_local! {
    static DETAILS: Cell<bool> = const { Cell::new(false) };
    static SCAN: Cell<Scan> = const { Cell::new(Scan::Idle) };
    static LAST_SCAN: Cell<u64> = const { Cell::new(0) };
+   /// Expiry for the short achievement-bypass hint in the progress bar.
+   static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
    static COMMAND: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) };
    /// The status card next to the account controls, present for the plugin's lifetime.
    static PANEL: RefCell<Option<UserPanel>> = const { RefCell::new(None) };
@@ -289,9 +294,11 @@ fn store(active: Active) {
 
 fn done(id: &str, note: &str, completed: bool) {
    if !tick_active() { return; }
+   let mut newly_failed = false;
    let newly_completed = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(active) = active_list.iter_mut().find(|item| item.id == id) {
          let newly_completed = completed && !active.completed;
+         newly_failed = !completed && !active.done;
          active.done = true;
          active.completed |= completed;
          active.note = note.to_owned();
@@ -300,6 +307,12 @@ fn done(id: &str, note: &str, completed: bool) {
       false
    });
    if newly_completed { sessions::completed(id); }
+   if newly_failed {
+      if note.contains("turn off achievement bypass") {
+         BYPASS_HINT_UNTIL.set(now().saturating_add(BYPASS_HINT_MS));
+      }
+      sessions::failed();
+   }
 }
 
 fn status_text() -> String {
@@ -581,7 +594,8 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let (_, total) = queue.counts();
    let completed = queue.completed.len();
    let failed = queue.failed.len();
-   let bypass_hint = queue.failed.iter().any(|item| item.note.contains("turn off achievement bypass in settings"));
+   let bypass_hint = BYPASS_HINT_UNTIL.get() > stamp
+      && queue.failed.iter().any(|item| item.note.contains("turn off achievement bypass"));
    let value = panel_progress_value(active_list);
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
@@ -641,7 +655,7 @@ fn panel_view(active_list: &[Active]) -> Panel {
          value,
          start: if failed > 0 {
             let summary = format!("{completed}/{total} · {failed} failed");
-            if bypass_hint { format!("{summary} · turn off achievement bypass in settings") } else { summary }
+            if bypass_hint { format!("{summary} · turn off achievement bypass") } else { summary }
          } else { format!("{completed}/{total}") },
          end: eta.unwrap_or_default(),
       }),
@@ -707,8 +721,13 @@ fn start() {
          ACTIVE.set(Vec::new());
          DETAILS.set(true);
          LAST_SCAN.set(0);
+         BYPASS_HINT_UNTIL.set(0);
       },
-      Engine::Stopped => { DETAILS.set(true); LAST_SCAN.set(0); },
+      Engine::Stopped => {
+         DETAILS.set(true);
+         LAST_SCAN.set(0);
+         BYPASS_HINT_UNTIL.set(0);
+      },
       Engine::Running => return,
    }
    PREVIEW_UNTIL.set(0);
@@ -736,6 +755,7 @@ fn stop() {
    STREAM_KEY.set(None);
    LAST_SCAN.set(0);
    SCAN.set(Scan::Idle);
+   BYPASS_HINT_UNTIL.set(0);
    draw_panel();
 }
 
@@ -1328,6 +1348,7 @@ fn fail(active: Active, stamp: u64, reason: &str) {
    if next.failures >= MAX_FAILURES {
       next.done = true;
       next.note = format!("giving up: {reason}");
+      sessions::failed();
    }
    store(next);
 }
@@ -2136,9 +2157,13 @@ mod regression_tests {
    #[test]
    fn achievement_bypass_hint_is_appended_to_failed_progress() {
       let mut failed = item("failed achievement", quest::Kind::Achievement, false);
-      failed.note = "discordsays progress returned HTTP 500 · turn off achievement bypass in settings".to_owned();
-      let panel = panel_view(&[failed]);
-      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed · turn off achievement bypass in settings");
+      failed.note = "discordsays progress returned HTTP 500 · turn off achievement bypass".to_owned();
+      BYPASS_HINT_UNTIL.set(now() + BYPASS_HINT_MS);
+      let panel = panel_view(std::slice::from_ref(&failed));
+      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed · turn off achievement bypass");
+      BYPASS_HINT_UNTIL.set(now().saturating_sub(1));
+      let panel = panel_view(std::slice::from_ref(&failed));
+      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed");
    }
 
    #[test]

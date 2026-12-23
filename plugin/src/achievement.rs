@@ -198,7 +198,7 @@ async fn report_progress(
 fn progress_error(status: u16) -> String {
    let mut message = format!("discordsays progress returned HTTP {status}");
    if (500..600).contains(&status) {
-      message.push_str(" · turn off achievement bypass in settings");
+      message.push_str(" · turn off achievement bypass");
    }
    message
 }
