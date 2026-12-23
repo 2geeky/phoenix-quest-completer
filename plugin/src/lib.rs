@@ -1027,16 +1027,14 @@ async fn claim_done() {
 }
 
 /// A rejected achievement heartbeat, or no channel to build a stream key
-/// from, means Discord will not credit beats: upstream falls through to the
-/// OAuth bypass instead of counting a failure.
+/// from, cannot credit the task. Use the OAuth fallback when enabled, or mark
+/// a terminal failure when it is disabled.
 async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
    if !bypass {
-      // Leave the quest queued instead of dropping it: enabling the setting
-      // mid-run must let a later tick try the bypass.
-      let mut next = active.clone();
-      next.next_due = now() + 60_000;
-      next.note = format!("{reason}; enable the achievement bypass");
-      store(next);
+      // The heartbeat path has already exhausted its retries. Keep this
+      // terminal when bypass is disabled so the queue cannot spin forever at
+      // zero progress. The panel adds the same short hint to the failure row.
+      done(&active.id, &format!("{reason} · turn off achievement bypass"), false);
       return;
    }
    if active.bypass_tried {
@@ -1060,6 +1058,22 @@ async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
          }
       },
       Err(err) => done(&active.id, &err, false),
+   }
+}
+
+/// Keep retry accounting tied to credited progress, not to a numeric response.
+/// Discord can return `value: 0` repeatedly while refusing to credit a beat.
+fn apply_heartbeat_progress(next: &mut Active, active: &Active, value: Option<i64>) {
+   match value {
+      Some(value) => {
+         next.progress = next.progress.max(value);
+         next.failures = if next.progress > active.progress {
+            0
+         } else {
+            active.failures.saturating_add(1)
+         };
+      },
+      None => next.failures = active.failures.saturating_add(1),
    }
 }
 
@@ -1204,13 +1218,7 @@ async fn process(index: usize, stamp: u64) {
                let mut next = active.clone();
                next.last_post = stamp;
                next.next_due = stamp + 19_000 + jitter(3_000);
-               match progress.value {
-                  Some(value) => {
-                     next.progress = next.progress.max(value);
-                     next.failures = 0;
-                  },
-                  None => next.failures += 1,
-               }
+               apply_heartbeat_progress(&mut next, &active, progress.value);
                if terminal {
                   next.done = true;
                   next.completed = true;
@@ -1258,13 +1266,7 @@ async fn process(index: usize, stamp: u64) {
                let mut next = active.clone();
                next.last_post = stamp;
                next.next_due = stamp + 19_000 + jitter(3_000);
-               match progress.value {
-                  Some(value) => {
-                     next.progress = next.progress.max(value);
-                     next.failures = 0;
-                  },
-                  None => next.failures += 1,
-               }
+               apply_heartbeat_progress(&mut next, &active, progress.value);
                if terminal {
                   next.done = true;
                   next.completed = true;
