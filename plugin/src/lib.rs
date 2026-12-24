@@ -56,6 +56,7 @@ mod cooldown;
 mod quest;
 mod traffic;
 mod sessions;
+mod variety;
 
 /// How often the quest list is refetched.
 const SCAN_MS: u64 = 30_000;
@@ -70,6 +71,8 @@ const PANEL_TITLE_LIMIT: usize = 32;
 /// Upstream's slider ranges: game 1 to 3, video 1 to 4.
 const MAX_GAME_CONCURRENCY: usize = 3;
 const MAX_VIDEO_CONCURRENCY: usize = 4;
+const VARIETY_SESSION_MS: u64 = 60_000;
+const VARIETY_GAP_MS: u32 = 1_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
@@ -81,6 +84,7 @@ enum Hook {
    Stop,
    Details,
    Close,
+   Variety,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,10 +208,22 @@ struct Active {
    done:        bool,
    completed:   bool,
    claimed:     bool,
+   /// Whether the one automatic claim attempt already settled.
+   claim_attempted: bool,
    orbs:        quest::Orbs,
    sealed:      Option<String>,
    bypass_tried: bool,
    note:        String,
+}
+
+#[derive(Clone)]
+struct VarietyRun {
+   account:  u64,
+   games:    Vec<variety::Game>,
+   position: usize,
+   current:  Option<String>,
+   finished: bool,
+   failed:   usize,
 }
 
 thread_local! {
@@ -232,6 +248,7 @@ thread_local! {
    static PREVIEW_UNTIL: Cell<u64> = const { Cell::new(0) };
    /// Whether the card is currently on screen, so idle ticks skip the host.
    static PANEL_SHOWN: Cell<bool> = const { Cell::new(false) };
+   static VARIETY: RefCell<Option<VarietyRun>> = const { RefCell::new(None) };
 }
 
 fn log(level: Level, text: &str) {
@@ -364,6 +381,10 @@ fn running() -> bool {
 
 fn tick_active() -> bool {
    running() && !CANCELLED.get()
+}
+
+pub(crate) fn variety_active() -> bool {
+   VARIETY.with_borrow(Option::is_some)
 }
 
 fn title() -> String {
@@ -582,10 +603,10 @@ impl<'a> Queue<'a> {
    }
 }
 
-fn queue_finished(items: &[Active], claim: bool) -> bool {
+fn queue_finished(items: &[Active]) -> bool {
    let queue = Queue::new(items);
    let (left, total) = queue.counts();
-   total > 0 && left == 0 && (!claim || queue.completed.iter().all(|item| item.claimed))
+   total > 0 && left == 0
 }
 
 #[expect(
@@ -593,6 +614,37 @@ fn queue_finished(items: &[Active], claim: bool) -> bool {
    reason = "the panel bar takes a fraction of a small quest count"
 )]
 fn panel_view(active_list: &[Active]) -> Panel {
+   if let Some(run) = VARIETY.with_borrow(Clone::clone) {
+      let total = run.games.len();
+      let index = run.position.min(total);
+      let subtitle = if run.finished {
+         if run.failed == 0 {
+            format!("Completed\n{total}/{total} games")
+         } else {
+            format!("Completed\n{total}/{total} games, {} failed", run.failed)
+         }
+      } else if let Some(name) = &run.current {
+         format!("Running: {}\n{index}/{total} games", short_name(name, PANEL_TITLE_LIMIT))
+      } else {
+         format!("Loading game catalog\n0/{total} games")
+      };
+      return Panel {
+         image: None,
+         title: if run.finished { "Completed".to_owned() } else { "Variety".to_owned() },
+         subtitle,
+         progress: (total > 0).then(|| PanelProgress {
+            value: (index as f32 / total as f32).clamp(0.0, 1.0),
+            start: format!("{index}/{total}"),
+            end: "games".to_owned(),
+         }),
+         buttons: vec![PanelButton {
+            tag: if run.finished { Hook::Close.into() } else { Hook::Stop.into() },
+            label: if run.finished { "Close" } else { "Stop" }.to_owned(),
+            icon: None,
+            active: false,
+         }],
+      };
+   }
    let expanded = DETAILS.get();
    let stamp = now();
    let queue = Queue::new(active_list);
@@ -605,13 +657,13 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    let mut title = match ENGINE.get() {
-      Engine::Finished if failed == 0 => "Queue complete".to_owned(),
+      Engine::Finished if failed == 0 => "Completed".to_owned(),
       Engine::Finished => "Queue ended".to_owned(),
       Engine::Paused(_) => "Paused".to_owned(),
       Engine::Stopped => "Stopped".to_owned(),
       Engine::Running if matches!(SCAN.get(), Scan::Failed) => "Scan failed · Retry pending".to_owned(),
       Engine::Running if total == 0 && matches!(SCAN.get(), Scan::Busy) => "Scanning…".to_owned(),
-      Engine::Running if total > 0 && left == 0 => "Queue ended · Scanning…".to_owned(),
+      Engine::Running if total > 0 && left == 0 => "Completed".to_owned(),
       Engine::Running => "Running".to_owned(),
    };
    let eta = if running() && left > 0 && queue.paused.is_empty() {
@@ -687,7 +739,9 @@ fn panel_progress_value(active_list: &[Active]) -> f32 {
 }
 
 fn draw_panel() {
-   let visible = ENGINE.get() != Engine::Stopped || now() < PREVIEW_UNTIL.get();
+   let visible = ENGINE.get() != Engine::Stopped
+      || VARIETY.with_borrow(Option::is_some)
+      || now() < PREVIEW_UNTIL.get();
    if !visible && !PANEL_SHOWN.get() {
       return;
    }
@@ -753,6 +807,7 @@ fn stop() {
    ENGINE.set(Engine::Stopped);
    CANCELLED.set(true);
    sessions::clear();
+   VARIETY.set(None);
    PREVIEW_UNTIL.set(0);
    ACTIVE.set(Vec::new());
    PAUSED.set(Vec::new());
@@ -854,6 +909,7 @@ async fn refresh() -> Result<bool, String> {
                done: false,
                completed: quest.completed,
                claimed: false,
+               claim_attempted: false,
                orbs: quest.orbs,
                sealed: quest.sealed.clone(),
                bypass_tried: false,
@@ -945,6 +1001,7 @@ async fn refresh() -> Result<bool, String> {
             done: quest.completed,
             completed: quest.completed,
             claimed: quest.claimed,
+            claim_attempted: false,
             orbs: quest.orbs,
             sealed: quest.sealed.clone(),
             bypass_tried: false,
@@ -982,10 +1039,16 @@ async fn claim_done() {
       active_list
          .iter()
          .filter(|item| item.done && item.completed && !item.claimed)
+         .filter(|item| !item.claim_attempted)
          .cloned()
          .collect::<Vec<_>>()
    });
    for active in pending {
+      ACTIVE.with_borrow_mut(|active_list| {
+         if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
+            item.claim_attempted = true;
+         }
+      });
       let quest = quest::Quest {
          id: active.id.clone(),
          name: active.name.clone(),
@@ -1012,16 +1075,16 @@ async fn claim_done() {
             }
          },
          Ok(claim) if claim.captcha => {
-            done(&active.id, "claim needs a captcha", true);
+            done(&active.id, "claim needs a captcha", false);
          },
          Ok(claim) => {
             done(
                &active.id,
                claim.message.as_deref().unwrap_or("claim failed"),
-               true,
+              false,
             );
          },
-         Err(err) => done(&active.id, &err, true),
+         Err(err) => done(&active.id, &err, false),
       }
    }
 }
@@ -1411,7 +1474,7 @@ async fn tick() {
    claim_done().await;
    if !tick_active() { return; }
    let options = Options::load();
-   if settled_scan && ACTIVE.with_borrow(|items| queue_finished(items, options.try_to_claim_reward)) {
+   if settled_scan && ACTIVE.with_borrow(|items| queue_finished(items)) {
       ENGINE.set(Engine::Finished);
       sessions::clear();
       draw_panel();
@@ -1477,6 +1540,47 @@ async fn tick() {
    join_all(jobs).await;
 }
 
+async fn run_variety() {
+   let Some((account, games)) = VARIETY.with_borrow(|run|
+      run.as_ref().map(|run| (run.account, run.games.clone()))) else { return; };
+   for (position, game) in games.iter().enumerate() {
+      let active = VARIETY.with_borrow(|run| run.is_some());
+      if !active { return; }
+      if current_user() != Some(account) {
+         stop();
+         return;
+      }
+      VARIETY.with_borrow_mut(|run| {
+         if let Some(run) = run {
+            run.position = position;
+            run.current = Some(game.name.clone());
+         }
+      });
+      draw_panel();
+      if let Err(error) = sessions::variety_game(game.id, account, VARIETY_SESSION_MS).await {
+         log(Level::Warn, &format!("variety {}: {error}", game.name));
+         VARIETY.with_borrow_mut(|run| { if let Some(run) = run { run.failed += 1; } });
+      }
+      if !variety_active() { return; }
+      VARIETY.with_borrow_mut(|run| {
+         if let Some(run) = run {
+            run.position = position.saturating_add(1);
+            run.current = None;
+         }
+      });
+      draw_panel();
+      if position + 1 < games.len() { sleep(VARIETY_GAP_MS).await; }
+   }
+   VARIETY.with_borrow_mut(|run| {
+      if let Some(run) = run {
+         run.position = games.len();
+         run.current = None;
+         run.finished = true;
+      }
+   });
+   draw_panel();
+}
+
 struct PhoenixQuests;
 
 #[sunbird_sdk::plugin(
@@ -1493,7 +1597,7 @@ struct PhoenixQuests;
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
       ACCOUNT.set(current_user());
-      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "pause", "resume"]
+      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "variety", "pause", "resume"]
          .into_iter()
          .map(|name| OptionChoice {
             name:  name.to_owned(),
@@ -1558,6 +1662,10 @@ impl Plugin for PhoenixQuests {
             sessions::sync().await;
          }
       }
+      if tag == Hook::Variety {
+         run_variety().await;
+         return;
+      }
       if tag != Hook::Tick {
          return;
       }
@@ -1592,6 +1700,27 @@ impl Plugin for PhoenixQuests {
          "stop" => {
             stop();
             Outcome::Reply("Phoenix Quests stopped".to_owned())
+         },
+         "variety" => {
+            if running() || VARIETY.with_borrow(Option::is_some) {
+               return Outcome::Reply("Stop the quest queue before starting variety".to_owned());
+            }
+            let Some(account) = current_user() else {
+               return Outcome::Reply("Variety needs a confirmed Discord account".to_owned());
+            };
+            let mut games = match variety::load().await {
+               Ok(games) => games,
+               Err(error) => return Outcome::Reply(format!("variety: {error}")),
+            };
+            if games.len() < variety::TARGET_GAMES {
+               return Outcome::Reply(format!("variety: catalog has {} usable games, but {} are required", games.len(), variety::TARGET_GAMES));
+            }
+            variety::shuffle(&mut games, now() ^ account);
+            games.truncate(variety::TARGET_GAMES);
+            VARIETY.set(Some(VarietyRun { account, games, position: 0, current: None, finished: false, failed: 0 }));
+            draw_panel();
+            defer(Hook::Variety.into(), 0);
+            Outcome::Reply(format!("Variety started with {} random games", variety::TARGET_GAMES))
          },
          "status" => Outcome::Reply(status_text()),
          "types" => Outcome::Reply(match quest_types().await {
@@ -1652,7 +1781,7 @@ impl Plugin for PhoenixQuests {
             Outcome::Reply(format!("Resumed {}", target.trim()))
          },
          _ => Outcome::Reply(
-            "usage: /orion or /phoenix start | stop | status | preview | types | debug | pause [quest] | resume [quest]"
+            "usage: /orion or /phoenix start | stop | status | preview | types | debug | variety | pause [quest] | resume [quest]"
                .to_owned(),
          ),
       }
@@ -1696,6 +1825,14 @@ impl Plugin for PhoenixQuests {
             DETAILS.set(!DETAILS.get());
             draw_panel();
          },
+         Hook::Close if VARIETY.with_borrow(|run| run.as_ref().is_some_and(|run| run.finished)) => {
+            VARIETY.set(None);
+            draw_panel();
+         },
+         Hook::Stop if VARIETY.with_borrow(Option::is_some) => {
+            stop();
+            toast("Phoenix variety stopped");
+         },
          Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
             stop();
          },
@@ -1730,6 +1867,7 @@ mod regression_tests {
          target: 120, app_id: None, kind, started: false, progress: 0,
          next_due: 0, last_post: 0, failures: 0, done: true, completed,
          claimed: false, orbs: quest::Orbs::default(), sealed: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
+         claim_attempted: false,
       }
    }
 
@@ -1857,7 +1995,7 @@ mod regression_tests {
       let bar = panel.progress.unwrap();
       assert_eq!(bar.start, "1/3 · 1 failed");
       assert_eq!(bar.end, "");
-      assert!(panel_view(&tasks[1..]).title.starts_with("Queue ended"));
+      assert_eq!(panel_view(&tasks[1..]).title, "Completed");
    }
 
    #[test]
@@ -2138,17 +2276,16 @@ mod regression_tests {
    }
 
    #[test]
-   fn completion_requires_terminal_work_and_claims_when_enabled() {
+   fn completion_requires_terminal_work_not_reward_claims() {
       let mut tasks = vec![item("Done", quest::Kind::Video, true)];
-      assert!(!queue_finished(&[], false));
-      assert!(queue_finished(&tasks, false));
-      assert!(!queue_finished(&tasks, true));
+      assert!(!queue_finished(&[]));
+      assert!(queue_finished(&tasks));
       tasks[0].claimed = true;
-      assert!(queue_finished(&tasks, true));
+      assert!(queue_finished(&tasks));
       tasks.push(pending("Waiting", quest::Kind::Game, 60, false));
-      assert!(!queue_finished(&tasks, true));
+      assert!(!queue_finished(&tasks));
       PAUSED.set(vec!["waiting".to_owned()]);
-      assert!(!queue_finished(&tasks, true));
+      assert!(!queue_finished(&tasks));
    }
 
    #[test]
@@ -2184,6 +2321,28 @@ mod regression_tests {
    }
 
    #[test]
+   fn variety_panel_switches_from_stop_to_close_after_completion() {
+      VARIETY.set(Some(VarietyRun {
+         account: 7,
+         games: vec![variety::Game { id: 1, name: "Werewolf".to_owned() }],
+         position: 0,
+         current: Some("Werewolf".to_owned()),
+         finished: false,
+         failed: 0,
+      }));
+      let running_panel = panel_view(&[]);
+      assert_eq!(running_panel.title, "Variety");
+      assert_eq!(running_panel.buttons[0].label, "Stop");
+      assert!(running_panel.subtitle.contains("Werewolf"));
+      VARIETY.with_borrow_mut(|run| run.as_mut().unwrap().finished = true);
+      let completed_panel = panel_view(&[]);
+      assert_eq!(completed_panel.title, "Completed");
+      assert_eq!(completed_panel.buttons[0].label, "Close");
+      assert_eq!(completed_panel.subtitle, "Completed\n1/1 games");
+      VARIETY.set(None);
+   }
+
+   #[test]
    fn panel_progress_tracks_partial_work() {
       let mut task = pending("partial video", quest::Kind::Video, 120, true);
       task.progress = 60;
@@ -2209,7 +2368,7 @@ mod regression_tests {
       PAUSED.set(Vec::new());
       let panel = ACTIVE.with_borrow(|items| panel_view(items));
       ENGINE.set(Engine::Finished);
-      assert_eq!(ACTIVE.with_borrow(|items| panel_view(items)).title, "Queue complete");
+      assert_eq!(ACTIVE.with_borrow(|items| panel_view(items)).title, "Completed");
       assert!(!panel.subtitle.contains("unsupported"));
       let status = status_text();
       for key in ["PLAY_ON_CONSOLE", "STREAM_ON_DESKTOP", "UNKNOWN_TASK"] {

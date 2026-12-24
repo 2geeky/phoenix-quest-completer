@@ -41,6 +41,10 @@ mod quest {
    #[derive(Clone, Copy, PartialEq, Eq)]
    pub enum Kind { Video, Activity, Achievement, Game, Stream, Unsupported }
 }
+mod variety {
+   #[derive(Clone)]
+   pub struct Game { pub id: u64, pub name: String }
+}
 struct Panel { image: Option<String>, title: String, subtitle: String, progress: Option<PanelProgress>, buttons: Vec<PanelButton> }
 struct PanelProgress { value: f32, start: String, end: String }
 struct PanelButton { tag: u64, label: String, icon: Option<String>, active: bool }

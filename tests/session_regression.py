@@ -33,6 +33,7 @@ fn game_active(id: &str, account: u64) -> bool {
  RUNNING.get() && USER.get() == Some(account) && ACTIVE.with_borrow(|a|
  a.iter().any(|a| a.id == id && a.started && !a.done && !PAUSED.get()))
 }
+fn variety_active() -> bool { true }
 fn log(_: sunbird::plugin::log::Level, _: &str) {}
 mod sunbird { pub mod plugin {
  pub mod log { pub enum Level { Warn } }

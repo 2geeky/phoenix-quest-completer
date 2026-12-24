@@ -27,6 +27,10 @@ thread_local! {
     static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
     static FAILURE_CUES: Cell<u32> = const { Cell::new(0) };
 }
+mod variety {
+    #[derive(Clone)]
+    pub struct Game { pub id: u64, pub name: String }
+}
 const MAX_FAILURES: u32 = 5;
 const BYPASS_HINT_MS: u64 = 120_000;
 fn current_user() -> Option<u64> { TEST_USER.get() }
@@ -76,6 +80,7 @@ fn setup() -> Active {
         target: 120, app_id: Some("123".into()), kind: quest::Kind::Game,
         started: true, progress: 0, next_due: 0, last_post: 0, failures: 0,
         done: false, completed: false, claimed: false, orbs: quest::Orbs::default(), sealed: None,
+        claim_attempted: false,
         bypass_tried: false, note: String::new(),
     };
     ACTIVE.set(vec![item.clone()]);

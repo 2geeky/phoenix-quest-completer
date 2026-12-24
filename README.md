@@ -27,6 +27,7 @@ Local RPC presence and quest progress are separate. The plugin does not inject n
 3. Review the [settings and their defaults](docs/USAGE.md#settings) before starting. Automatic enrollment is enabled by default.
 4. Use `/phoenix preview` to view the panel without starting the engine.
 5. Use `/orion start` to start. Select **Pause** on the panel, then **Resume** to continue or **Stop** to clear the queue.
+6. Use `/orion variety` to run 100 random detectable game sessions for the Game Variety badge.
 
 Both `/orion` and `/phoenix` run the same commands. `/orion` remains available for compatibility. Auto-start and automatic reward claims are off by default.
 
