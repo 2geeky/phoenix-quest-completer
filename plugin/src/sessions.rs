@@ -5,7 +5,6 @@ use crate::{Options, ACTIVE, running, current_user, game_active, jitter, log, no
 use crate::sunbird::plugin::{
    discord_write::{ActivitySuppression, GameSession, start_game_session,
       start_game_session_protected, suppress_game_activity_for},
-   host::sleep,
    log::Level,
    ui::{Sound, play_sound},
 };
@@ -172,16 +171,6 @@ async fn prepare_in(id: &str, app: u64, ctx: Rc<Context>) {
 pub async fn prepare(id: &str, app: u64, account: u64) {
    let Some(ctx) = context().filter(|ctx| ctx.account == account) else { return; };
    prepare_in(id, app, ctx).await;
-}
-
-pub async fn variety_game(app: u64, account: u64, duration_ms: u64) -> Result<(), String> {
-   let _held = start_game_session(app).await?;
-   let started = now();
-   while now().saturating_sub(started) < duration_ms {
-      if current_user() != Some(account) || !crate::variety_active() { return Ok(()); }
-      sleep(1_000).await;
-   }
-   Ok(())
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "finite minutes clamped to 0..=8")]

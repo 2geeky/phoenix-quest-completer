@@ -1,6 +1,11 @@
-//! Discord's detectable game catalog used by the `/orion variety` runner.
+//! Sequential, account-bound local game sessions for Variety.
 
+use std::{cell::RefCell, rc::Rc};
+
+use crate::{current_user, now, Options};
 use crate::sunbird::plugin::{
+   discord_write::{ActivitySuppression, GameSession, start_game_session,
+      start_game_session_protected, suppress_game_activity_for},
    http::{fetch, Method, Request},
    json::Value,
 };
@@ -61,4 +66,273 @@ pub fn shuffle(games: &mut [Game], mut seed: u64) {
       seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
       games.swap(index, (seed as usize) % (index + 1));
    }
+}
+
+
+const GAP_MS: u64 = 1_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State { Loading, Running, Paused, Completed, Failed }
+
+impl State {
+   pub fn label(self) -> &'static str {
+      match self {
+         Self::Loading => "Loading",
+         Self::Running => "Running",
+         Self::Paused => "Paused",
+         Self::Completed => "Completed",
+         Self::Failed => "Failed",
+      }
+   }
+}
+
+#[derive(Clone, Copy)]
+enum Phase { Loading, Ready, Starting, Playing(u64), Gap(u64) }
+
+struct Run {
+   owner: Rc<()>,
+   operation: Rc<()>,
+   account: u64,
+   games: Vec<Game>,
+   index: usize,
+   duration: u64,
+   remaining: u64,
+   state: State,
+   phase: Phase,
+   session: Option<GameSession>,
+   protection: Option<ActivitySuppression>,
+   failed: usize,
+   advice: Option<&'static str>,
+   error: Option<String>,
+}
+
+thread_local! {
+   static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
+}
+
+pub struct Snapshot {
+   pub state: State,
+   pub name: Option<String>,
+   pub number: usize,
+   pub total: usize,
+   pub failed: usize,
+   pub advice: Option<&'static str>,
+   pub error: Option<String>,
+   pub eta_seconds: Option<u64>,
+   pub progress: f32,
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+   reason = "finite seconds are floored and clamped to 1..=3600")]
+pub fn duration_ms(seconds: f64) -> u64 {
+   if !seconds.is_finite() { return 60_000; }
+   seconds.floor().clamp(1.0, 3_600.0) as u64 * 1_000
+}
+
+impl Run {
+   fn left(&self, stamp: u64) -> u64 {
+      match self.phase {
+         Phase::Playing(since) => self.remaining.saturating_sub(stamp.saturating_sub(since)),
+         _ => self.remaining,
+      }
+   }
+
+   fn release(&mut self, stamp: u64) {
+      self.remaining = self.left(stamp);
+      if matches!(self.phase, Phase::Playing(_) | Phase::Starting) {
+         self.phase = Phase::Ready;
+      }
+      self.operation = Rc::new(());
+      // Close presence before releasing the account's activity protection.
+      self.session.take();
+      self.protection.take();
+   }
+
+   fn settle(&mut self, stamp: u64) {
+      self.release(stamp);
+      self.index += 1;
+      self.remaining = self.duration;
+      if self.index == self.games.len() {
+         self.state = State::Completed;
+      } else {
+         self.phase = Phase::Gap(stamp.saturating_add(GAP_MS));
+      }
+   }
+}
+
+pub fn present() -> bool { RUN.with_borrow(Option::is_some) }
+
+pub fn clear() {
+   RUN.with_borrow_mut(|slot| {
+      if let Some(run) = slot { run.release(now()); }
+      *slot = None;
+   });
+}
+
+pub fn pause() {
+   RUN.with_borrow_mut(|slot| {
+      if let Some(run) = slot
+         && matches!(run.state, State::Loading | State::Running)
+      {
+         run.release(now());
+         run.state = State::Paused;
+      }
+   });
+}
+
+pub fn resume() {
+   RUN.with_borrow_mut(|slot| {
+      if let Some(run) = slot && run.state == State::Paused {
+         run.state = if matches!(run.phase, Phase::Loading) { State::Loading } else { State::Running };
+      }
+   });
+}
+
+pub fn hiding_changed() {
+   RUN.with_borrow_mut(|slot| {
+      if let Some(run) = slot { run.release(now()); }
+   });
+}
+
+pub async fn start(seconds: f64) -> Result<(), String> {
+   if present() { return Err("A Variety run is already open. Close or stop it first.".into()); }
+   let account = current_user().ok_or("Variety needs a confirmed Discord account")?;
+   let owner = Rc::new(());
+   let duration = duration_ms(seconds);
+   RUN.set(Some(Run {
+      owner: Rc::clone(&owner), operation: Rc::new(()), account,
+      games: Vec::new(), index: 0, duration, remaining: duration,
+      state: State::Loading, phase: Phase::Loading,
+      session: None, protection: None, failed: 0, advice: None, error: None,
+   }));
+   crate::draw_panel();
+   let result = load().await.and_then(|mut games| {
+      if games.len() < TARGET_GAMES {
+         return Err(format!("Catalog has {} usable games; {TARGET_GAMES} are required", games.len()));
+      }
+      shuffle(&mut games, now() ^ account);
+      games.truncate(TARGET_GAMES);
+      Ok(games)
+   });
+   if !owned(&owner) { return Err("Variety start was cancelled".into()); }
+   if current_user() != Some(account) {
+      clear();
+      return Err("Account changed while loading the game catalog".into());
+   }
+   RUN.with_borrow_mut(|slot| {
+      let run = slot.as_mut().expect("owned run");
+      match result {
+         Ok(games) => {
+            run.games = games;
+            run.phase = Phase::Ready;
+            if run.state != State::Paused { run.state = State::Running; }
+            Ok(())
+         },
+         Err(error) => {
+            run.state = State::Failed;
+            run.advice = Some("Check connection; close and retry");
+            run.error = Some(error.clone());
+            Err(error)
+         },
+      }
+   })
+}
+
+fn owned(owner: &Rc<()>) -> bool {
+   RUN.with_borrow(|slot| slot.as_ref().is_some_and(|run| Rc::ptr_eq(&run.owner, owner)))
+}
+
+fn active(operation: &Rc<()>, account: u64) -> bool {
+   current_user() == Some(account) && RUN.with_borrow(|slot| slot.as_ref().is_some_and(|run|
+      run.state == State::Running && Rc::ptr_eq(&run.operation, operation)))
+}
+
+pub async fn tick() {
+   let account = RUN.with_borrow(|slot| slot.as_ref().map(|run| run.account));
+   if account.is_some() && current_user() != account { clear(); return; }
+   let stamp = now();
+   let next = RUN.with_borrow_mut(|slot| {
+      let run = slot.as_mut()?;
+      if run.state != State::Running { return None; }
+      match run.phase {
+         Phase::Playing(_) if run.left(stamp) == 0 => { run.settle(stamp); return None; },
+         Phase::Gap(until) if until <= stamp => run.phase = Phase::Ready,
+         Phase::Playing(_) | Phase::Gap(_) | Phase::Loading | Phase::Starting => return None,
+         Phase::Ready => {},
+      }
+      let game = run.games.get(run.index)?;
+      run.phase = Phase::Starting;
+      Some((Rc::clone(&run.operation), run.account, game.id))
+   });
+   let Some((operation, account, app)) = next else { return; };
+   let hide = Options::load().hide_activity;
+   let protection = if hide {
+      let result = suppress_game_activity_for(account).await;
+      if !active(&operation, account) { return; }
+      match result {
+         Ok(held) => Some(held),
+         Err(error) => {
+            failed(&operation, "Check Hide Activity and host support", error);
+            return;
+         },
+      }
+   } else { None };
+   if !active(&operation, account) { return; }
+   let result = if let Some(held) = &protection {
+      start_game_session_protected(app, held).await
+   } else { start_game_session(app).await };
+   if !active(&operation, account) { return; }
+   match result {
+      Ok(held) => RUN.with_borrow_mut(|slot| {
+         let run = slot.as_mut().expect("active run");
+         run.session = Some(held);
+         run.protection = protection;
+         run.phase = Phase::Playing(now());
+      }),
+      Err(error) => failed(&operation, "Check Discord connection; retry failed games", error),
+   }
+}
+
+fn failed(operation: &Rc<()>, advice: &'static str, error: String) {
+   RUN.with_borrow_mut(|slot| {
+      if let Some(run) = slot && Rc::ptr_eq(&run.operation, operation) {
+         run.failed += 1;
+         run.advice = Some(advice);
+         run.error = Some(error);
+         run.settle(now());
+      }
+   });
+}
+
+#[expect(clippy::cast_precision_loss, reason = "progress uses a maximum of 100 games")]
+pub fn snapshot() -> Option<Snapshot> {
+   RUN.with_borrow(|slot| {
+      let run = slot.as_ref()?;
+      let total = run.games.len();
+      let stamp = now();
+      let number = match (run.state, run.phase) {
+         (State::Loading | State::Failed, _) => 0,
+         (State::Completed, _) | (_, Phase::Gap(_)) => run.index,
+         _ => run.index.saturating_add(1).min(total),
+      };
+      let eta_ms = if matches!(run.phase, Phase::Loading) || run.state == State::Failed { None }
+         else if run.state == State::Completed { Some(0) }
+         else {
+            let after = total.saturating_sub(run.index + 1) as u64;
+            let gap = match run.phase { Phase::Gap(until) => until.saturating_sub(stamp), _ => 0 };
+            Some(run.left(stamp) + after * (run.duration + GAP_MS) + gap)
+         };
+      let name = match (run.state, run.phase) {
+         (State::Completed | State::Loading | State::Failed, _) | (_, Phase::Loading) => None,
+         _ => run.games.get(run.index).map(|game| game.name.clone()),
+      };
+      let fraction = if run.state == State::Completed { total as f32 }
+         else { number as f32 };
+      Some(Snapshot {
+         state: run.state, name, number, total,
+         failed: run.failed, advice: run.advice, error: run.error.clone(),
+         eta_seconds: eta_ms.map(|ms| ms.div_ceil(1_000)),
+         progress: if total == 0 { 0.0 } else { (fraction / total as f32).clamp(0.0, 1.0) },
+      })
+   })
 }

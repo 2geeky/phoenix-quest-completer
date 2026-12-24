@@ -62,13 +62,15 @@ Run these commands from the repository root. They use the installed toolchain an
 rustup run nightly-2026-11-20 python3 tests/panel_regression.py
 rustup run nightly-2026-11-20 python3 tests/play_regression.py
 rustup run nightly-2026-11-20 python3 tests/session_regression.py
+rustup run nightly-2026-11-20 python3 tests/variety_regression.py
 ```
 
 | Suite | Coverage |
 | --- | --- |
-| Panel, 23 tests | Base Orb totals, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches and UTC expiry. |
+| Panel, 31 tests | Base Orb totals, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, Variety layout states and UTC expiry. |
 | Desktop play, 8 tests | Request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
-| Sessions, 29 tests | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
+| Sessions, 34 tests | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
+| Variety, 3 tests | Bounded duration, Pause resource release, active-time preservation, and title-to-title gap handling. |
 
 The Python runners extract production functions into small native Rust test programs. They replace host services with fixtures. The tests do not load the complete Wasm plugin. They do not cover the full JSON parser, video and activity flows, OAuth fallback, or reward claims.
 

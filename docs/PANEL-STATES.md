@@ -1,0 +1,232 @@
+# Phoenix panel states
+
+This document defines the visible states of the Phoenix Quest panel. The host
+places the card beside the Discord account controls. The examples show the
+content and button order. The host controls the final width and clipping.
+
+## Queue panel
+
+### Stopped preview
+
+`/orion preview` opens the panel for 15 seconds. It does not scan or send
+progress.
+
+```text
++--------------------------------------+
+| Stopped                              |
+|                                      |
+| [Details]                    [Close] |
++--------------------------------------+
+```
+
+### Initial scan
+
+The engine is active and the first scan has not produced queue rows yet.
+
+```text
++--------------------------------------+
+| Scanning...                          |
+|                                      |
+| [Details]                     [Pause]|
++--------------------------------------+
+```
+
+### Running, compact
+
+The compact view keeps the title short. It can include the signup cooldown.
+The progress bar shows completion and the estimated time for the slower lane.
+
+```text
++--------------------------------------+
+| Running · Signups in 00:43            |
+|                                      |
+| [ 2/6 completed ]       [~7m]         |
+| [Details]                     [Pause] |
++--------------------------------------+
+```
+
+### Running, expanded
+
+`Details` shows one row per occupied slot. Game rows appear before video rows.
+The slot counters show held slots and lane limits.
+
+```text
++--------------------------------------+
+| Running · popcorn 1/2 · game 1/1      |
+|                                      |
+| game  18% · Werewolf · ~4m            |
+| popcorn 62% · Trailer                 |
+|                                      |
+| [Less]                       [Pause]  |
++--------------------------------------+
+```
+
+### Scan failed
+
+The last scan failed. Existing work can remain visible while Phoenix waits for
+the next scan.
+
+```text
++--------------------------------------+
+| Scan failed · Retry pending           |
+| game  18% · Werewolf · ~4m            |
+|                                      |
+| [Details]                     [Pause] |
++--------------------------------------+
+```
+
+### Paused, compact
+
+Pause releases local sessions and preserves the queue. Timers stay hidden.
+
+```text
++--------------------------------------+
+| Paused                               |
+|                                      |
+| [Details]                  [Stop] [Resume] |
++--------------------------------------+
+```
+
+### Paused, expanded
+
+Expanded pause view keeps the last progress rows. `Stop` clears the queue.
+`Resume` continues the same run and shifts task clocks by the paused time.
+
+```text
++--------------------------------------+
+| Paused                               |
+| game  18% · Werewolf                  |
+| popcorn 62% · Trailer                 |
+|                                      |
+| [Less]              [Stop] [Resume]   |
++--------------------------------------+
+```
+
+### Completed queue
+
+Phoenix reaches this state after a settled scan confirms that no work remains.
+Automatic reward claiming is one attempt per quest. A CAPTCHA or claim error
+does not keep the queue scanning.
+
+```text
++--------------------------------------+
+| Completed                            |
+|                                      |
+| [Details]                    [Close]  |
++--------------------------------------+
+```
+
+### Queue ended with task failures
+
+The queue can finish with failed tasks. The progress start label keeps the
+failure count. Full failure notes remain in `/orion status`.
+
+```text
++--------------------------------------+
+| Queue ended                          |
+|                                      |
+| [ 2/6 completed · 1 failed ]          |
+| [Details]                    [Close]  |
++--------------------------------------+
+```
+
+## Variety panel
+
+`/orion variety` uses Discord's detectable-games catalog. Each run selects 100
+distinct titles, opens one local session at a time, closes it, and waits one
+second before the next title.
+
+### Loading the catalog
+
+```text
++--------------------------------------+
+| Variety · Loading                   |
+|                                      |
+| [Details]                    [Pause] |
+| [ 0/100 ]                 [ETA: --]  |
++--------------------------------------+
+```
+
+### Running a title
+
+```text
++--------------------------------------+
+| Variety · Running                   |
+| 🎮 Werewolf                          |
+|                                      |
+| [ 37/100 ]                [~1h 03m]  |
+| [Details]                    [Pause] |
++--------------------------------------+
+```
+
+When `Details` is active, the current game row stays visible and the left
+button changes to `Less`.
+
+### Variety completed
+
+```text
++--------------------------------------+
+| Variety · Completed                 |
+|                                      |
+|                                      |
+| [ 100/100 ]                   [<1m] |
+| [Details]                    [Close] |
++--------------------------------------+
+```
+
+If one or more local session starts fail, the panel keeps the run terminal and
+adds the count:
+
+```text
++--------------------------------------+
+| Variety · Completed                 |
+|                                      |
+|                                      |
+| [ 100/100 · 2 failed ]         [<1m] |
+| [Details]                    [Close] |
++--------------------------------------+
+```
+
+### Variety paused
+
+Pause closes the current local game session and stores its remaining active
+seconds. Resume continues the same game. Wall-clock time during the pause does
+not reduce the remaining time or the total ETA.
+
+```text
++--------------------------------------+
+| Variety · Paused                    |
+| 🎮 Werewolf                          |
+|                                      |
+| [ 37/100 ]                           |
+| [Less]                [Stop] [Resume]|
++--------------------------------------+
+```
+
+## Command status
+
+The panel stays compact. `/orion status` contains the detailed queue sections:
+
+```text
+Phoenix Quests · Running
+4/6 done     1 failed
+
+ACTIVE
+🎮 18% · Werewolf · ~4m
+
+PAUSED
+🍿 62% · Trailer
+
+FAILED
+Achievement Werewolf · heartbeat credited nothing
+
+COMPLETED
+🍿 Trailer 2
+
+UNSUPPORTED
+Console Quest
+  Requires Xbox · PLAY_ON_XBOX
+```
+
+The status command uses full quest names. The panel uses short rows because
+the host controls the available width.

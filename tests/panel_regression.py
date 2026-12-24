@@ -44,6 +44,24 @@ mod quest {
 mod variety {
    #[derive(Clone)]
    pub struct Game { pub id: u64, pub name: String }
+   #[derive(Clone, Copy, PartialEq, Eq)]
+   pub enum State { Loading, Running, Paused, Completed, Failed }
+   impl State { pub fn label(self) -> &'static str { match self {
+      Self::Loading => "Loading", Self::Running => "Running", Self::Paused => "Paused",
+      Self::Completed => "Completed", Self::Failed => "Failed",
+   } } }
+   #[derive(Clone)]
+   pub struct Snapshot {
+      pub state: State, pub name: Option<String>, pub number: usize, pub total: usize,
+      pub failed: usize, pub advice: Option<&'static str>, pub error: Option<String>,
+      pub eta_seconds: Option<u64>, pub progress: f32,
+   }
+   pub fn snapshot() -> Option<Snapshot> { None }
+   pub fn present() -> bool { false }
+   pub fn clear() {}
+   pub fn pause() {}
+   pub fn resume() {}
+   pub fn hiding_changed() {}
 }
 struct Panel { image: Option<String>, title: String, subtitle: String, progress: Option<PanelProgress>, buttons: Vec<PanelButton> }
 struct PanelProgress { value: f32, start: String, end: String }

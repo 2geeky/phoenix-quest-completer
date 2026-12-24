@@ -71,8 +71,6 @@ const PANEL_TITLE_LIMIT: usize = 32;
 /// Upstream's slider ranges: game 1 to 3, video 1 to 4.
 const MAX_GAME_CONCURRENCY: usize = 3;
 const MAX_VIDEO_CONCURRENCY: usize = 4;
-const VARIETY_SESSION_MS: u64 = 60_000;
-const VARIETY_GAP_MS: u32 = 1_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
@@ -84,7 +82,6 @@ enum Hook {
    Stop,
    Details,
    Close,
-   Variety,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,6 +136,13 @@ struct Options {
       default = 2.0
    )]
    play_session_tail: f64,
+   #[setting(
+      key = "varietySecondsPerGame",
+      title = "Variety Seconds per Game",
+      description = "Seconds per game in Variety (1-3600). Default 60. Applies to the next run. Short sessions may not earn badge credit",
+      default = 60.0
+   )]
+   variety_seconds_per_game: f64,
    #[setting(
       key = "gameConcurrency",
       title = "Game Concurrency",
@@ -216,16 +220,6 @@ struct Active {
    note:        String,
 }
 
-#[derive(Clone)]
-struct VarietyRun {
-   account:  u64,
-   games:    Vec<variety::Game>,
-   position: usize,
-   current:  Option<String>,
-   finished: bool,
-   failed:   usize,
-}
-
 thread_local! {
    static ACCOUNT: Cell<Option<u64>> = const { Cell::new(None) };
    static ENGINE: Cell<Engine> = const { Cell::new(Engine::Stopped) };
@@ -248,7 +242,6 @@ thread_local! {
    static PREVIEW_UNTIL: Cell<u64> = const { Cell::new(0) };
    /// Whether the card is currently on screen, so idle ticks skip the host.
    static PANEL_SHOWN: Cell<bool> = const { Cell::new(false) };
-   static VARIETY: RefCell<Option<VarietyRun>> = const { RefCell::new(None) };
 }
 
 fn log(level: Level, text: &str) {
@@ -338,6 +331,14 @@ fn done(id: &str, note: &str, completed: bool) {
 }
 
 fn status_text() -> String {
+   if let Some(run) = variety::snapshot() {
+      let mut lines = vec![title(), format!("{}/{} · {} failed", run.number, run.total, run.failed)];
+      if let Some(name) = run.name { lines.push(format!("🎮 {name}")); }
+      if let Some(advice) = run.advice { lines.push(advice.to_owned()); }
+      if let Some(error) = run.error { lines.push(error); }
+      if let Some(seconds) = run.eta_seconds { lines.push(format!("ETA: {}", estimate(seconds))); }
+      return lines.join("\n");
+   }
    ACTIVE.with_borrow(|items| {
       let queue = Queue::new(items);
       let stamp = now();
@@ -383,11 +384,10 @@ fn tick_active() -> bool {
    running() && !CANCELLED.get()
 }
 
-pub(crate) fn variety_active() -> bool {
-   VARIETY.with_borrow(Option::is_some)
-}
-
 fn title() -> String {
+   if let Some(run) = variety::snapshot() {
+      return format!("Phoenix Variety · {}", run.state.label());
+   }
    let state = match ENGINE.get() {
       Engine::Running => "Running",
       Engine::Paused(_) => "Paused",
@@ -614,36 +614,8 @@ fn queue_finished(items: &[Active]) -> bool {
    reason = "the panel bar takes a fraction of a small quest count"
 )]
 fn panel_view(active_list: &[Active]) -> Panel {
-   if let Some(run) = VARIETY.with_borrow(Clone::clone) {
-      let total = run.games.len();
-      let index = run.position.min(total);
-      let subtitle = if run.finished {
-         if run.failed == 0 {
-            format!("Completed\n{total}/{total} games")
-         } else {
-            format!("Completed\n{total}/{total} games, {} failed", run.failed)
-         }
-      } else if let Some(name) = &run.current {
-         format!("Running: {}\n{index}/{total} games", short_name(name, PANEL_TITLE_LIMIT))
-      } else {
-         format!("Loading game catalog\n0/{total} games")
-      };
-      return Panel {
-         image: None,
-         title: if run.finished { "Completed".to_owned() } else { "Variety".to_owned() },
-         subtitle,
-         progress: (total > 0).then(|| PanelProgress {
-            value: (index as f32 / total as f32).clamp(0.0, 1.0),
-            start: format!("{index}/{total}"),
-            end: "games".to_owned(),
-         }),
-         buttons: vec![PanelButton {
-            tag: if run.finished { Hook::Close.into() } else { Hook::Stop.into() },
-            label: if run.finished { "Close" } else { "Stop" }.to_owned(),
-            icon: None,
-            active: false,
-         }],
-      };
+   if let Some(run) = variety::snapshot() {
+      return variety_panel(&run);
    }
    let expanded = DETAILS.get();
    let stamp = now();
@@ -689,21 +661,7 @@ fn panel_view(active_list: &[Active]) -> Panel {
          title.push_str(&format!(" · 🔒 Signups in {}:{:02}", wait / 60, wait % 60));
       }
    }
-   let button = |tag: Hook, label: &str| PanelButton {
-      tag: tag.into(),
-      label: label.to_owned(),
-      icon: None,
-      active: false,
-   };
-   let mut buttons = vec![button(Hook::Details, if expanded { "Less" } else { "Details" })];
-   match ENGINE.get() {
-      Engine::Running => buttons.push(button(Hook::Pause, "Pause")),
-      Engine::Paused(_) => {
-         buttons.push(button(Hook::Stop, "Stop"));
-         buttons.push(button(Hook::Resume, "Resume"));
-      },
-      Engine::Stopped | Engine::Finished => buttons.push(button(Hook::Close, "Close")),
-   }
+   let buttons = panel_buttons(ENGINE.get(), expanded);
    Panel {
       image: None,
       title: short_name(&title, PANEL_TITLE_LIMIT),
@@ -717,6 +675,51 @@ fn panel_view(active_list: &[Active]) -> Panel {
          end: eta.unwrap_or_default(),
       }),
       buttons,
+   }
+}
+
+fn panel_buttons(state: Engine, expanded: bool) -> Vec<PanelButton> {
+   let button = |tag: Hook, label: &str| PanelButton {
+      tag: tag.into(),
+      label: label.to_owned(),
+      icon: None,
+      active: false,
+   };
+   let mut buttons = vec![button(Hook::Details, if expanded { "Less" } else { "Details" })];
+   match state {
+      Engine::Running => buttons.push(button(Hook::Pause, "Pause")),
+      Engine::Paused(_) => {
+         buttons.push(button(Hook::Stop, "Stop"));
+         buttons.push(button(Hook::Resume, "Resume"));
+      },
+      Engine::Stopped | Engine::Finished => buttons.push(button(Hook::Close, "Close")),
+   }
+   buttons
+}
+
+fn variety_panel(run: &variety::Snapshot) -> Panel {
+   let expanded = DETAILS.get();
+   let state = match run.state {
+      variety::State::Running | variety::State::Loading => Engine::Running,
+      variety::State::Paused => Engine::Paused(0),
+      variety::State::Completed | variety::State::Failed => Engine::Finished,
+   };
+   let mut footer = format!("{}/{}", run.number, run.total);
+   if run.failed > 0 { footer.push_str(&format!(" · {} failed", run.failed)); }
+   if let Some(advice) = run.advice { footer.push_str(&format!(" · {advice}")); }
+   Panel {
+      image: None,
+      title: format!("Variety · {}", run.state.label()),
+      subtitle: run.name.as_ref()
+         .map(|name| format!("🎮 {}", short_name(name, if expanded { 256 } else { PANEL_TITLE_LIMIT * 4 })))
+         .unwrap_or_default(),
+      progress: Some(PanelProgress {
+         value: run.progress,
+         start: footer,
+         end: if run.state == variety::State::Paused { String::new() }
+            else { run.eta_seconds.map(estimate).unwrap_or_default() },
+      }),
+      buttons: panel_buttons(state, expanded),
    }
 }
 
@@ -740,7 +743,7 @@ fn panel_progress_value(active_list: &[Active]) -> f32 {
 
 fn draw_panel() {
    let visible = ENGINE.get() != Engine::Stopped
-      || VARIETY.with_borrow(Option::is_some)
+      || variety::present()
       || now() < PREVIEW_UNTIL.get();
    if !visible && !PANEL_SHOWN.get() {
       return;
@@ -762,6 +765,11 @@ fn draw_panel() {
 }
 
 fn start() {
+   if variety::present() {
+      variety::resume();
+      draw_panel();
+      return;
+   }
    if ACCOUNT.get().is_none() { ACCOUNT.set(current_user()); }
    match ENGINE.replace(Engine::Running) {
       Engine::Paused(since) => {
@@ -794,6 +802,11 @@ fn start() {
 }
 
 fn pause_queue() {
+   if variety::present() {
+      variety::pause();
+      draw_panel();
+      return;
+   }
    if running() {
       ENGINE.set(Engine::Paused(now()));
       CANCELLED.set(true);
@@ -807,7 +820,7 @@ fn stop() {
    ENGINE.set(Engine::Stopped);
    CANCELLED.set(true);
    sessions::clear();
-   VARIETY.set(None);
+   variety::clear();
    PREVIEW_UNTIL.set(0);
    ACTIVE.set(Vec::new());
    PAUSED.set(Vec::new());
@@ -1540,47 +1553,6 @@ async fn tick() {
    join_all(jobs).await;
 }
 
-async fn run_variety() {
-   let Some((account, games)) = VARIETY.with_borrow(|run|
-      run.as_ref().map(|run| (run.account, run.games.clone()))) else { return; };
-   for (position, game) in games.iter().enumerate() {
-      let active = VARIETY.with_borrow(|run| run.is_some());
-      if !active { return; }
-      if current_user() != Some(account) {
-         stop();
-         return;
-      }
-      VARIETY.with_borrow_mut(|run| {
-         if let Some(run) = run {
-            run.position = position;
-            run.current = Some(game.name.clone());
-         }
-      });
-      draw_panel();
-      if let Err(error) = sessions::variety_game(game.id, account, VARIETY_SESSION_MS).await {
-         log(Level::Warn, &format!("variety {}: {error}", game.name));
-         VARIETY.with_borrow_mut(|run| { if let Some(run) = run { run.failed += 1; } });
-      }
-      if !variety_active() { return; }
-      VARIETY.with_borrow_mut(|run| {
-         if let Some(run) = run {
-            run.position = position.saturating_add(1);
-            run.current = None;
-         }
-      });
-      draw_panel();
-      if position + 1 < games.len() { sleep(VARIETY_GAP_MS).await; }
-   }
-   VARIETY.with_borrow_mut(|run| {
-      if let Some(run) = run {
-         run.position = games.len();
-         run.current = None;
-         run.finished = true;
-      }
-   });
-   draw_panel();
-}
-
 struct PhoenixQuests;
 
 #[sunbird_sdk::plugin(
@@ -1588,7 +1560,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.2.0",
+   version: "0.2.1",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1662,16 +1634,14 @@ impl Plugin for PhoenixQuests {
             sessions::sync().await;
          }
       }
-      if tag == Hook::Variety {
-         run_variety().await;
-         return;
-      }
       if tag != Hook::Tick {
          return;
       }
       loop {
          sleep(1_000).await;
-         if running() {
+         if variety::present() {
+            variety::tick().await;
+         } else if running() {
             CANCELLED.set(false);
             tick().await;
          }
@@ -1695,32 +1665,25 @@ impl Plugin for PhoenixQuests {
       match action.trim().to_lowercase().as_str() {
          "start" => {
             start();
-            Outcome::Reply("Phoenix Quests started".to_owned())
+            Outcome::Reply(title())
          },
          "stop" => {
             stop();
             Outcome::Reply("Phoenix Quests stopped".to_owned())
          },
          "variety" => {
-            if running() || VARIETY.with_borrow(Option::is_some) {
-               return Outcome::Reply("Stop the quest queue before starting variety".to_owned());
+            if !matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) || variety::present() {
+               return Outcome::Reply("Stop or close the current run before starting Variety".to_owned());
             }
-            let Some(account) = current_user() else {
-               return Outcome::Reply("Variety needs a confirmed Discord account".to_owned());
-            };
-            let mut games = match variety::load().await {
-               Ok(games) => games,
-               Err(error) => return Outcome::Reply(format!("variety: {error}")),
-            };
-            if games.len() < variety::TARGET_GAMES {
-               return Outcome::Reply(format!("variety: catalog has {} usable games, but {} are required", games.len(), variety::TARGET_GAMES));
-            }
-            variety::shuffle(&mut games, now() ^ account);
-            games.truncate(variety::TARGET_GAMES);
-            VARIETY.set(Some(VarietyRun { account, games, position: 0, current: None, finished: false, failed: 0 }));
+            stop();
+            ACCOUNT.set(current_user());
+            DETAILS.set(true);
+            let result = variety::start(Options::load().variety_seconds_per_game).await;
             draw_panel();
-            defer(Hook::Variety.into(), 0);
-            Outcome::Reply(format!("Variety started with {} random games", variety::TARGET_GAMES))
+            Outcome::Reply(match result {
+               Ok(()) => "Variety started with 100 random games".to_owned(),
+               Err(error) => format!("Variety: {error}"),
+            })
          },
          "status" => Outcome::Reply(status_text()),
          "types" => Outcome::Reply(match quest_types().await {
@@ -1771,7 +1734,7 @@ impl Plugin for PhoenixQuests {
          },
          "resume" => {
             if target.trim().is_empty() {
-               if matches!(ENGINE.get(), Engine::Paused(_)) { start(); }
+               if matches!(ENGINE.get(), Engine::Paused(_)) || variety::present() { start(); }
                return Outcome::Reply(title());
             }
             PAUSED.with_borrow_mut(|paused| {
@@ -1802,7 +1765,7 @@ impl Plugin for PhoenixQuests {
       // A delayed startup notification can name the account we already use.
       let previous = ACCOUNT.replace(Some(user));
       if previous.is_none() || previous == Some(user) { return; }
-      let had_queue = !matches!(ENGINE.get(), Engine::Stopped);
+      let had_queue = !matches!(ENGINE.get(), Engine::Stopped) || variety::present();
       stop();
       if had_queue {
          toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
@@ -1812,6 +1775,7 @@ impl Plugin for PhoenixQuests {
    async fn setting_changed(key: OptionsKey, _options: Options) {
       if key == OptionsKey::HideActivity {
          sessions::hiding_changed();
+         variety::hiding_changed();
          sessions::sync().await;
       }
    }
@@ -1825,14 +1789,10 @@ impl Plugin for PhoenixQuests {
             DETAILS.set(!DETAILS.get());
             draw_panel();
          },
-         Hook::Close if VARIETY.with_borrow(|run| run.as_ref().is_some_and(|run| run.finished)) => {
-            VARIETY.set(None);
-            draw_panel();
-         },
-         Hook::Stop if VARIETY.with_borrow(Option::is_some) => {
-            stop();
-            toast("Phoenix variety stopped");
-         },
+         Hook::Close if variety::snapshot().is_some_and(|run|
+            matches!(run.state, variety::State::Completed | variety::State::Failed)) => stop(),
+         Hook::Stop if variety::snapshot().is_some_and(|run| run.state == variety::State::Paused) => stop(),
+         Hook::Resume if variety::snapshot().is_some_and(|run| run.state == variety::State::Paused) => start(),
          Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
             stop();
          },
@@ -2320,26 +2280,52 @@ mod regression_tests {
       assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed");
    }
 
+   fn variety_view(state: variety::State) -> variety::Snapshot {
+      variety::Snapshot {
+         state, name: Some("Game 3".to_owned()), number: 3, total: 100,
+         failed: 0, advice: None, error: None, eta_seconds: Some(5_900), progress: 0.02,
+      }
+   }
+
    #[test]
-   fn variety_panel_switches_from_stop_to_close_after_completion() {
-      VARIETY.set(Some(VarietyRun {
-         account: 7,
-         games: vec![variety::Game { id: 1, name: "Werewolf".to_owned() }],
-         position: 0,
-         current: Some("Werewolf".to_owned()),
-         finished: false,
-         failed: 0,
-      }));
-      let running_panel = panel_view(&[]);
-      assert_eq!(running_panel.title, "Variety");
-      assert_eq!(running_panel.buttons[0].label, "Stop");
-      assert!(running_panel.subtitle.contains("Werewolf"));
-      VARIETY.with_borrow_mut(|run| run.as_mut().unwrap().finished = true);
-      let completed_panel = panel_view(&[]);
-      assert_eq!(completed_panel.title, "Completed");
-      assert_eq!(completed_panel.buttons[0].label, "Close");
-      assert_eq!(completed_panel.subtitle, "Completed\n1/1 games");
-      VARIETY.set(None);
+   fn variety_third_game_uses_quest_controls_and_current_number() {
+      let run = variety_view(variety::State::Running);
+      DETAILS.set(true);
+      let panel = variety_panel(&run);
+      assert_eq!(panel.title, "Variety · Running");
+      assert_eq!(panel.subtitle, "🎮 Game 3");
+      assert_eq!(panel.progress.as_ref().unwrap().start, "3/100");
+      assert_eq!(panel.progress.as_ref().unwrap().end, "~1h 39m");
+      assert_eq!(panel.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Pause"]);
+      DETAILS.set(false);
+      let compact = variety_panel(&run);
+      assert_eq!(compact.subtitle, "🎮 Game 3");
+      assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Details", "Pause"]);
+   }
+
+   #[test]
+   fn variety_pause_and_terminal_controls_match_quests() {
+      DETAILS.set(true);
+      let paused = variety_panel(&variety_view(variety::State::Paused));
+      assert_eq!(paused.title, "Variety · Paused");
+      assert!(paused.progress.unwrap().end.is_empty());
+      assert_eq!(paused.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Stop", "Resume"]);
+      let mut view = variety_view(variety::State::Completed);
+      view.number = 100;
+      view.eta_seconds = Some(0);
+      let completed = variety_panel(&view);
+      assert_eq!(completed.title, "Variety · Completed");
+      assert_eq!(completed.progress.unwrap().start, "100/100");
+      assert_eq!(completed.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Close"]);
+   }
+
+   #[test]
+   fn variety_failure_footer_includes_actionable_advice() {
+      let mut view = variety_view(variety::State::Running);
+      view.failed = 1;
+      view.advice = Some("Check Discord connection; retry failed games");
+      let panel = variety_panel(&view);
+      assert_eq!(panel.progress.unwrap().start, "3/100 · 1 failed · Check Discord connection; retry failed games");
    }
 
    #[test]

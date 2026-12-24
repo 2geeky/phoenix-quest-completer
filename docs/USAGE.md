@@ -47,6 +47,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Orb quests only | `orbQuestsOnly` | `false` | Filters out quests without an Orb reward. |
 | Hide Activity | `hideActivity` | `false` | Temporarily hides game activity during desktop play and session tails. |
 | Play Session Tail | `playSessionTail` | `2.0` minutes | Keeps local RPC presence after desktop play completes. Duration is 40-100% of the value. Values are clamped to 0-8 minutes. Zero disables tails. |
+| Variety Seconds per Game | `varietySecondsPerGame` | `60` seconds | Active seconds for each title in `/orion variety`. Values are clamped to 1-3600. The next run reads the setting. |
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
@@ -63,7 +64,7 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-Select **Details** for one row per occupied slot. Select **Less** to collapse the card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord.
+Select **Details** for one row per occupied slot. Select **Less** to collapse the card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. Variety uses the same controls and preserves the current title's remaining active seconds across Pause and Resume.
 
 While stopped, `/phoenix preview` shows the card for 15 seconds. **Close** dismisses it. The preview does not start the engine.
 
