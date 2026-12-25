@@ -718,9 +718,13 @@ fn variety_panel(run: &variety::Snapshot) -> Panel {
    Panel {
       image: None,
       title: format!("Variety · {}", run.state.label()),
-      subtitle: run.name.as_ref()
-         .map(|name| format!("🎮 {}", short_name(name, if expanded { 256 } else { PANEL_TITLE_LIMIT * 4 })))
-         .unwrap_or_default(),
+      subtitle: if expanded {
+         run.name.as_ref()
+            .map(|name| format!("🎮 {}", short_name(name, 256)))
+            .unwrap_or_default()
+      } else {
+         String::new()
+      },
       progress: Some(PanelProgress {
          value: run.progress,
          start: footer,
@@ -2307,7 +2311,7 @@ mod regression_tests {
       assert_eq!(panel.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Pause"]);
       DETAILS.set(false);
       let compact = variety_panel(&run);
-      assert_eq!(compact.subtitle, "🎮 Game 3");
+      assert_eq!(compact.subtitle, "");
       assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Details", "Pause"]);
    }
 
