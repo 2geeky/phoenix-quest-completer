@@ -207,14 +207,14 @@ pub fn failed() {
    cue(Sound::Complete);
 }
 
-/// Soft cue for a failed Variety title. It follows the same Play Sound setting
-/// as ordinary quest failures.
-pub fn variety_failed() {
+/// Soft cue for a failed badge run. It follows the same Play Sound setting as
+/// ordinary quest failures.
+pub fn badge_failed() {
    cue(Sound::Complete);
 }
 
-/// Terminal cue after the Variety run reaches its final selected title.
-pub fn variety_finished() {
+/// Terminal cue after the badge run sends its final batch.
+pub fn badge_finished() {
    cue(Sound::QueueComplete);
 }
 

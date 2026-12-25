@@ -1,4 +1,4 @@
-"""Exercise account-scoped Variety progress persistence at the storage seam."""
+"""Exercise account-scoped badge progress persistence at the storage seam."""
 from pathlib import Path
 import os
 import subprocess
@@ -30,17 +30,10 @@ mod sunbird { pub mod plugin { pub mod json { pub use super::super::super::Value
 '''
 tests = r'''
 #[test]
-fn configured_progress_is_finite_and_bounded() {
-    assert_eq!(production::count_setting(15.9), 15);
-    assert_eq!(production::count_setting(999.0), 101);
-    assert_eq!(production::count_setting(f64::NAN), 0);
-}
-
-#[test]
-fn saved_progress_uses_the_account_key_and_json_count() {
-    production::save(7, &[11, 12], 15).unwrap();
+fn saved_progress_uses_the_account_key() {
+    production::save(7, &[11, 12]).unwrap();
     assert_eq!(sunbird::plugin::storage::saved("variety-progress:7").as_deref(),
-        Some(r#"{"count":15,"games":[11,12]}"#));
+        Some(r#"{"games":[11,12]}"#));
     assert!(sunbird::plugin::storage::saved("variety-progress:8").is_none());
 }
 '''

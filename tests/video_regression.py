@@ -45,9 +45,9 @@ tests = r'''
 #[test]
 fn a_late_video_response_cannot_overwrite_a_quick_pause_and_resume() {
  ACTIVE.set(vec![Active { id: "q".into(), name: "Video".into(), key: "WATCH_VIDEO".into(),
-  target: 300, app_id: None, kind: quest::Kind::Video, started: true, progress: 0,
+  target: 300, app_id: None, kind: quest::Kind::Video, started: true, opened: false, progress: 0,
   next_due: 0, last_post: 1_000, video_suspended_at: None, failures: 0, done: false,
-  completed: false, claimed: false, claim_attempted: false, orbs: quest::Orbs, sealed: None,
+  completed: false, earlier: false, claimed: false, claim_attempted: false, orbs: quest::Orbs, sealed: None,
   bypass_tried: false, note: String::new() }]);
  let mut future = std::pin::pin!(process(0, 6_000));
  let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
