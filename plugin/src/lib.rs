@@ -1767,6 +1767,13 @@ fn on_account_switched(user: u64) {
    }
 }
 
+async fn on_setting_changed(key: OptionsKey) {
+   if key == OptionsKey::HideActivity {
+      sessions::hiding_changed();
+      sessions::sync().await;
+   }
+}
+
 fn on_ui_event(tag: Hook, event: ui_handler::Event) {
    if !matches!(event, ui_handler::Event::Press) {
       return;
@@ -2028,10 +2035,7 @@ impl Plugin for PhoenixQuests {
    }
 
    async fn setting_changed(key: OptionsKey, _options: Options) {
-      if key == OptionsKey::HideActivity {
-         sessions::hiding_changed();
-         sessions::sync().await;
-      }
+      on_setting_changed(key).await;
    }
 
    async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
@@ -2695,15 +2699,10 @@ mod regression_tests {
 }
 
 #[cfg(test)]
-mod engine_tests {
+mod fixtures {
    use super::*;
-   use std::{
-      future::Future,
-      pin::pin,
-      task::{Context, Waker},
-   };
 
-   fn item(id: &str, kind: quest::Kind) -> Active {
+   pub fn item(id: &str, kind: quest::Kind) -> Active {
       Active {
          id: id.into(),
          name: id.into(),
@@ -2729,6 +2728,16 @@ mod engine_tests {
          note: String::new(),
       }
    }
+}
+
+#[cfg(test)]
+mod engine_tests {
+   use super::{fixtures::item, *};
+   use std::{
+      future::Future,
+      pin::pin,
+      task::{Context, Waker},
+   };
 
    fn first() -> Active {
       ACTIVE.with_borrow(|items| items[0].clone())

@@ -255,6 +255,48 @@ pub async fn sync() {
 #[cfg(test)]
 mod tests {
    use super::*;
+   use crate::{
+      Engine, ENGINE, CANCELLED, PAUSED, RANDOM_STATE, OptionsKey, on_setting_changed,
+      fixtures::item, host::{self, run}, sunbird::plugin::settings::Value,
+   };
+   use std::{future::Future, pin::Pin};
+
+   fn set(key: &str, value: Value) {
+      host::with(|h| h.settings.insert(key.into(), value));
+   }
+   fn hide_activity(on: bool) { set("hideActivity", Value::Switch(on)); }
+   // The tail fraction comes from the clock. Below 997 ms it is the 40% floor.
+   fn clock(ms: u64) { host::with(|h| h.clock = ms); }
+   fn user(id: impl Into<Option<u64>>) { host::with(|h| h.user = id.into()); }
+   fn ready(future: Pin<&mut impl Future<Output = ()>>) -> bool { host::poll(future).is_ready() }
+   fn started(id: &str) -> crate::Active {
+      let mut active = item(id, quest::Kind::Game);
+      active.started = true;
+      active
+   }
+   fn setup() {
+      clock(500);
+      user(11);
+      ENGINE.set(Engine::Running);
+      CANCELLED.set(false);
+      hide_activity(true);
+      set("playSound", Value::Switch(true));
+      set("randomDelay", Value::Number(0.0));
+      set("playSessionTail", Value::Number(2.0));
+      ACTIVE.set(vec![started("q")]);
+   }
+   fn events() -> Vec<&'static str> {
+      host::with(|h| h.events.iter().filter_map(|event| match event.as_str() {
+         "hide" => Some("hide"),
+         "restore" => Some("restore"),
+         "start" => Some("start"),
+         "close" => Some("close"),
+         _ if event.starts_with("sound") && event.ends_with("QueueComplete") => Some("queue"),
+         _ if event.starts_with("sound") => Some("tone"),
+         _ => None,
+      }).collect())
+   }
+   fn forget_events() { host::with(|h| h.events.clear()); }
 
    #[test]
    fn tail_stays_in_range_and_rejects_non_finite_values() {
@@ -264,5 +306,328 @@ mod tests {
       assert_eq!(tail_ms(f64::NAN, 60), 0);
       assert_eq!(tail_ms(f64::INFINITY, 60), 0);
       assert_eq!(tail_ms(1000.0, 1000), 480_000);
+   }
+
+   #[test]
+   fn tail_holds_presence_without_progress_then_closes_and_restores() {
+      setup();
+      run(prepare("q", 123, 11));
+      assert_eq!(events(), ["hide", "start"]);
+      ACTIVE.with_borrow_mut(|a| a[0].done = true);
+      completed("q"); run(sync());
+      assert_eq!(events(), ["hide", "start", "tone", "queue"]);
+      clock(49_000); run(sync());
+      assert_eq!(events(), ["hide", "start", "tone", "queue", "close", "restore"]);
+      run(sync()); assert_eq!(events().len(), 6);
+   }
+   #[test]
+   fn stop_releases_tail_and_privacy_immediately() {
+      setup();
+      run(prepare("q", 123, 11)); completed("q");
+      ENGINE.set(Engine::Stopped); clear();
+      assert_eq!(events(), ["hide", "start", "tone", "close", "restore"]);
+   }
+   #[test]
+   fn pause_releases_running_presence_and_disabled_sound_stays_silent() {
+      setup();
+      set("playSound", Value::Switch(false));
+      run(prepare("q", 123, 11)); PAUSED.set(vec!["q".to_owned()]); run(sync());
+      assert_eq!(events(), ["hide", "start", "close", "restore"]);
+      completed("q"); assert_eq!(events().len(), 4);
+   }
+   #[test]
+   fn failed_quest_uses_the_optional_soft_sound() {
+      setup();
+      forget_events();
+      failed(); assert_eq!(events(), ["tone"]);
+      set("playSound", Value::Switch(false));
+      failed(); assert_eq!(events(), ["tone"]);
+   }
+   #[test]
+   fn badge_failed_and_finished_use_the_optional_cues() {
+      setup();
+      forget_events();
+      badge_failed(); badge_finished();
+      assert_eq!(events(), ["tone", "queue"]);
+      set("playSound", Value::Switch(false));
+      badge_failed(); badge_finished();
+      assert_eq!(events(), ["tone", "queue"]);
+   }
+   #[test]
+   fn activity_start_plays_the_configured_cue() {
+      setup();
+      crate::sessions::started(); assert_eq!(events(), ["tone"]);
+      set("playSound", Value::Switch(false));
+      crate::sessions::started(); assert_eq!(events(), ["tone"]);
+   }
+   #[test]
+   fn session_tail_adds_random_delay_after_its_base_duration() {
+      setup();
+      set("randomDelay", Value::Number(15.0));
+      RANDOM_STATE.set(7); let extra = crate::random_delay_ms(15.0); RANDOM_STATE.set(7);
+      assert!(extra > 0);
+      run(prepare("q", 123, 11));
+      ACTIVE.with_borrow_mut(|a| a[0].done = true); completed("q");
+      clock(48_499 + extra); run(sync()); assert!(!events().contains(&"close"));
+      clock(48_500 + extra); run(sync()); assert_eq!(events().iter().filter(|e| **e == "close").count(), 1);
+   }
+   #[test]
+   fn account_switch_after_settings_read_never_starts_presence() {
+      setup();
+      user(Some(22)); run(prepare("q", 123, 11));
+      assert!(events().is_empty());
+   }
+   #[test]
+   fn unavailable_ipc_is_not_retried_each_heartbeat() {
+      setup();
+      host::with(|h| h.session_fails = true);
+      run(prepare("q", 123, 11)); run(prepare("q", 123, 11));
+      assert_eq!(events(), ["hide", "start"]);
+      clear(); assert_eq!(events(), ["hide", "start", "restore"]);
+   }
+   #[test]
+   fn zero_tail_closes_immediately_and_option_change_restores_privacy() {
+      setup();
+      run(prepare("q", 123, 11));
+      hide_activity(false); set("playSessionTail", Value::Number(0.0));
+      run(sync()); assert_eq!(events(), ["hide", "start", "close", "restore", "start"]);
+      completed("q"); assert_eq!(events(), ["hide", "start", "close", "restore", "start", "close", "tone"]);
+   }
+   #[test]
+   fn missing_identity_closes_before_restore() {
+      setup();
+      run(prepare("q",123,11)); user(None); run(sync());
+      assert_eq!(events(),["hide","start","close","restore"]);
+   }
+   #[test]
+   fn account_change_replaces_owner_before_reuse() {
+      setup();
+      run(prepare("q",123,11)); user(Some(22));
+      run(prepare("q",123,22));
+      assert_eq!(events(),["hide","start","close","restore","hide","start"]);
+      assert_eq!(host::with(|h| h.publications.clone()),[11,22]); clear();
+   }
+   #[test]
+   fn stop_restart_discards_old_acquisition_without_poisoning_new_run() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); clear(); host::with(|h| h.hide_held = false);
+      run(prepare("q",123,11)); assert!(ready(old.as_mut()));
+      assert_eq!(host::with(|h| h.publications.clone()),[11]); clear();
+      assert_eq!(events().iter().filter(|e| **e=="hide").count(),1);
+   }
+   #[test]
+   fn option_change_rejects_pending_hide() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); hide_activity(false);
+      run(sync()); host::with(|h| h.hide_held = false); assert!(ready(old.as_mut()));
+      assert!(host::with(|h| h.publications.is_empty())); clear();
+   }
+   #[test]
+   fn switching_during_hide_publishes_nothing_on_new_account() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); user(Some(22)); host::with(|h| h.hide_held = false);
+      assert!(ready(old.as_mut())); assert!(host::with(|h| h.publications.is_empty()));
+      assert_eq!(host::with(|h| h.hide_calls.clone()),[11]); clear();
+   }
+   #[test]
+   fn switch_during_rpc_has_zero_wrong_account_publications() {
+      setup();
+      host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); user(Some(22)); run(sync());
+      host::with(|h| h.session_held = false); assert!(ready(old.as_mut()));
+      assert!(host::with(|h| h.publications.is_empty()));
+      assert_eq!(host::with(|h| h.session_calls.clone()),[11]); clear();
+   }
+   #[test]
+   fn concurrent_same_quest_reserves_only_one_start() {
+      setup();
+      host::with(|h| h.session_held = true); let mut first=Box::pin(prepare("q",123,11));
+      let mut second=Box::pin(prepare("q",123,11));
+      assert!(!ready(first.as_mut())); assert!(ready(second.as_mut()));
+      assert_eq!(events(),["hide","start"]); host::with(|h| h.session_held = false);
+      assert!(ready(first.as_mut())); clear();
+      assert_eq!(events(),["hide","start","close","restore"]);
+   }
+   #[test]
+   fn cancelled_future_releases_reservation_and_allows_retry() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut first=Box::pin(prepare("q",123,11));
+      assert!(!ready(first.as_mut())); drop(first); host::with(|h| h.hide_held = false);
+      run(prepare("q",123,11)); assert_eq!(events(),["hide","start"]); clear();
+   }
+   #[test]
+   fn late_rpc_failure_does_not_mark_replacement_failed() {
+      setup();
+      host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); clear(); host::with(|h| h.session_fails = true); host::with(|h| h.session_held = false);
+      assert!(ready(old.as_mut())); host::with(|h| h.session_fails = false); run(prepare("q",123,11));
+      assert_eq!(host::with(|h| h.publications.clone()),[11]); clear();
+   }
+   #[test]
+   fn stale_sync_failure_cannot_clear_replacement() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut old=Box::pin(sync()); assert!(!ready(old.as_mut()));
+      clear(); host::with(|h| h.hide_held = false); run(prepare("q",123,11));
+      host::with(|h| h.hide_fails = true); assert!(ready(old.as_mut())); host::with(|h| h.hide_fails = false);
+      assert_eq!(events(),["hide","start"]); clear();
+   }
+   #[test]
+   fn failed_hiding_never_falls_back_to_unprotected_presence() {
+      setup();
+      host::with(|h| h.hide_fails = true); run(prepare("q",123,11));
+      assert!(events().is_empty()); assert!(host::with(|h| h.publications.is_empty()));
+      host::with(|h| h.hide_fails = false); clear(); run(prepare("q",123,11));
+      assert_eq!(events(),["hide","start"]); clear();
+   }
+   #[test]
+   fn two_sessions_share_protection_in_both_completion_orders() {
+      for reverse in [false,true] {
+       setup();
+      ACTIVE.with_borrow_mut(|a| a.push(started("r")));
+       host::with(|h| h.session_held = true); let mut q=Box::pin(prepare("q",123,11));
+       let mut r=Box::pin(prepare("r",456,11));
+       assert!(!ready(q.as_mut())); assert!(!ready(r.as_mut())); host::with(|h| h.session_held = false);
+       if reverse {assert!(ready(r.as_mut()));assert!(ready(q.as_mut()));}
+       else {assert!(ready(q.as_mut()));assert!(ready(r.as_mut()));}
+       drop(q); drop(r); clear();
+       assert_eq!(events(),["hide","start","start","close","close","restore"]); forget_events();
+      }
+   }
+   #[test]
+   fn pause_then_resume_rejects_pending_rpc_and_preserves_new_session() {
+      setup();
+      host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); ENGINE.set(Engine::Stopped); clear(); ENGINE.set(Engine::Running);
+      host::with(|h| h.session_held = false); run(prepare("q",123,11)); assert!(ready(old.as_mut()));
+      assert_eq!(events().iter().filter(|e| **e=="close").count(),1);
+      clear(); assert_eq!(events().iter().filter(|e| **e=="close").count(),2);
+   }
+   #[test]
+   fn hide_off_then_on_during_rpc_does_not_reuse_old_context() {
+      setup();
+      host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); hide_activity(false); run(sync());
+      hide_activity(true); run(sync());
+      host::with(|h| h.session_held = false); assert!(ready(old.as_mut())); run(prepare("q",123,11));
+      clear(); assert_eq!(events().iter().filter(|e| **e=="close").count(),2);
+   }
+   #[test]
+   fn tail_deadline_survives_hide_transition() {
+      setup();
+      run(prepare("q",123,11)); ACTIVE.with_borrow_mut(|a|a[0].done=true);
+      completed("q"); hide_activity(false); run(sync());
+      assert!(events().ends_with(&["close","restore","start","queue"]));
+      clock(49_000); run(sync()); assert_eq!(events().last(),Some(&"close")); clear();
+   }
+   #[test]
+   fn audio_error_does_not_prevent_cleanup_or_next_operation() {
+      setup();
+      host::with(|h| h.sound_fails = true); run(prepare("q",123,11));
+      completed("q"); clear(); assert!(events().ends_with(&["tone","close","restore"]));
+      run(prepare("q",123,11)); assert!(events().ends_with(&["hide","start"])); clear();
+   }
+   #[test]
+   fn per_quest_pause_during_rpc_does_not_replace_resumed_session() {
+      setup();
+      host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); PAUSED.set(vec!["q".to_owned()]); run(sync());
+      PAUSED.set(Vec::new()); host::with(|h| h.session_held = false); run(prepare("q",123,11));
+      assert!(ready(old.as_mut())); assert_eq!(events().iter().filter(|e| **e=="close").count(),1);
+      clear(); assert_eq!(events().iter().filter(|e| **e=="close").count(),2);
+   }
+   #[test]
+   fn late_acquisition_releases_its_guard_without_waiting_for_another_tick() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); clear(); host::with(|h| h.hide_held = false);
+      assert!(ready(old.as_mut())); assert_eq!(events(),["hide","restore"]);
+   }
+   #[test]
+   fn old_queue_cue_cannot_sound_in_same_account_restart() {
+      setup();
+      ACTIVE.with_borrow_mut(|a|a[0].done=true); completed("q");
+      host::with(|h| h.sleep_held = true); let mut old=Box::pin(sync()); assert!(!ready(old.as_mut()));
+      clear(); run(prepare("q",123,11)); host::with(|h| h.sleep_held = false);
+      assert!(ready(old.as_mut())); assert!(!events().contains(&"queue")); clear();
+   }
+   #[test]
+   fn completed_pending_quest_cannot_clear_an_unrelated_session() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); host::with(|h| h.hide_held = false);
+      ACTIVE.with_borrow_mut(|a| {a[0].done=true; a.push(started("r"));});
+      run(prepare("r",456,11)); assert!(ready(old.as_mut()));
+      assert_eq!(events(),["hide","start"]);
+      clear(); assert!(events().ends_with(&["close","restore"]));
+   }
+   #[test]
+   fn concurrent_acquisitions_share_guard_in_both_return_orders() {
+      for reverse in [false,true] {
+       setup();
+      ACTIVE.with_borrow_mut(|a| a.push(started("r")));
+       host::with(|h| h.hide_held = true); let mut q=Box::pin(prepare("q",123,11));
+       let mut r=Box::pin(prepare("r",456,11));
+       assert!(!ready(q.as_mut())); assert!(!ready(r.as_mut())); host::with(|h| h.hide_held = false);
+       if reverse {assert!(ready(r.as_mut()));assert!(ready(q.as_mut()));}
+       else {assert!(ready(q.as_mut()));assert!(ready(r.as_mut()));}
+       drop(q); drop(r); assert_eq!(events(),["hide","start","start"]);
+       clear(); assert_eq!(events(),["hide","start","start","close","close","restore"]);
+       forget_events();
+      }
+   }
+   #[test]
+   fn switch_between_acquisition_and_rpc_is_rejected_before_publication_attempt() {
+      setup();
+      host::with(|h| h.switch_before_session = Some(22)); run(prepare("q",123,11));
+      assert!(host::with(|h| h.session_calls.is_empty())); assert!(host::with(|h| h.publications.is_empty()));
+      clear(); assert_eq!(events(),["hide","restore"]);
+   }
+   #[test]
+   fn delayed_hiding_callback_invalidates_pending_rpc_even_if_option_returns_to_same_value() {
+      setup();
+      host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut()));
+      hide_activity(false);
+      hide_activity(true);
+      run(on_setting_changed(OptionsKey::HideActivity));
+      host::with(|h| h.session_held = false); assert!(ready(old.as_mut()));
+      assert_eq!(events().iter().filter(|e| **e=="close").count(),1,
+         "pending RPC survived an observed hiding change");
+      clear();
+   }
+   #[test]
+   fn hiding_callback_closes_live_tail_before_restore_and_keeps_deadline() {
+      setup();
+      run(prepare("q",123,11)); ACTIVE.with_borrow_mut(|a|a[0].done=true); completed("q"); clock(20_000);
+      run(on_setting_changed(OptionsKey::HideActivity));
+      assert_eq!(events(),["hide","start","tone","close","restore","hide","start","queue"]);
+      clock(49_000); run(sync());
+      assert!(events().ends_with(&["close","restore"])); clear();
+   }
+   #[test]
+   fn hiding_callback_invalidates_pending_acquisition_and_allows_retry() {
+      setup();
+      host::with(|h| h.hide_held = true); let mut old=Box::pin(prepare("q",123,11));
+      assert!(!ready(old.as_mut()));
+      let mut callback=Box::pin(on_setting_changed(OptionsKey::HideActivity));
+      assert!(!ready(callback.as_mut())); host::with(|h| h.hide_held = false);
+      assert!(ready(old.as_mut())); assert!(host::with(|h| h.session_calls.is_empty()));
+      assert!(ready(callback.as_mut())); run(prepare("q",123,11));
+      assert_eq!(host::with(|h| h.session_calls.len()),1); clear();
+   }
+
+   #[test]
+   fn hiding_callback_after_account_change_does_not_reopen_previous_tail() {
+      setup();
+      run(prepare("q",123,11));
+      ACTIVE.with_borrow_mut(|a|a[0].done=true); completed("q");
+      user(Some(22));
+      run(on_setting_changed(OptionsKey::HideActivity));
+      assert_eq!(host::with(|h| h.publications.clone()),[11]);
+      assert_eq!(host::with(|h| h.session_calls.clone()),[11]);
+      clear();
    }
 }

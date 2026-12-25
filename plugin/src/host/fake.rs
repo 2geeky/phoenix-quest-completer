@@ -6,12 +6,13 @@ use std::{
    cell::RefCell,
    collections::{BTreeMap, VecDeque},
    future::poll_fn,
+   rc::{Rc, Weak},
    task::Poll,
 };
 #[cfg(test)]
 use std::{
    future::Future,
-   pin::pin,
+   pin::{Pin, pin},
    task::{Context, Waker},
 };
 
@@ -31,6 +32,22 @@ pub struct State {
    pub read_ms: u64,
    /// Headers of each HTTP request, in call order.
    pub headers: Vec<Vec<(String, String)>>,
+   /// While set, a sleep does not return.
+   pub sleep_held: bool,
+   /// While set, hiding activity or starting a game session stays in flight.
+   pub hide_held: bool,
+   pub session_held: bool,
+   pub hide_fails: bool,
+   pub session_fails: bool,
+   pub sound_fails: bool,
+   /// The account that signs in between hiding and the session start.
+   pub switch_before_session: Option<u64>,
+   /// The accounts that asked to hide, to start a session, and that got one.
+   pub hide_calls: Vec<u64>,
+   pub session_calls: Vec<u64>,
+   pub publications: Vec<u64>,
+   /// Game sessions that live protections share.
+   protection: Weak<discord_write::Protection>,
 }
 
 impl Default for State {
@@ -47,6 +64,17 @@ impl Default for State {
          held:    false,
          read_ms: 0,
          headers: Vec::new(),
+         sleep_held: false,
+         hide_held: false,
+         session_held: false,
+         hide_fails: false,
+         session_fails: false,
+         sound_fails: false,
+         switch_before_session: None,
+         hide_calls: Vec::new(),
+         session_calls: Vec::new(),
+         publications: Vec::new(),
+         protection: Weak::new(),
       }
    }
 }
@@ -71,6 +99,17 @@ pub fn run<T>(future: impl Future<Output = T>) -> T {
    }
 }
 
+/// Polls a future that the fake host may hold in flight.
+#[cfg(test)]
+pub fn poll<T>(future: Pin<&mut impl Future<Output = T>>) -> Poll<T> {
+   future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Stays in flight while `held` is set.
+async fn gate(held: fn(&State) -> bool) {
+   poll_fn(|_| if with(|state| held(state)) { Poll::Pending } else { Poll::Ready(()) }).await;
+}
+
 /// Reads or changes the fake host of this test thread.
 pub fn with<R>(change: impl FnOnce(&mut State) -> R) -> R {
    STATE.with_borrow_mut(change)
@@ -78,6 +117,11 @@ pub fn with<R>(change: impl FnOnce(&mut State) -> R) -> R {
 
 fn event(text: impl Into<String>) {
    with(|state| state.events.push(text.into()));
+}
+
+/// For destructors, which can run while this thread tears its state down.
+fn drop_event(text: &str) {
+   let _ = STATE.try_with(|state| state.borrow_mut().events.push(text.to_owned()));
 }
 
 /// The same conversions the `plugin` attribute adds, so `?` works natively.
@@ -109,7 +153,7 @@ impl From<crate::sunbird::plugin::http::FetchError> for String {
 
 async fn reply(call: String) -> Option<(u16, String)> {
    event(call);
-   poll_fn(|_| if with(|state| state.held) { Poll::Pending } else { Poll::Ready(()) }).await;
+   gate(|state| state.held).await;
    with(|state| state.replies.pop_front())
 }
 
@@ -127,10 +171,33 @@ pub mod discord {
 
 pub mod discord_write {
    pub use crate::sunbird::plugin::discord_write::{Write, WriteMethod};
-   use super::{discord::{RequestError, Response}, event};
+   use super::{discord::{RequestError, Response}, drop_event, event, gate, with};
+   use std::rc::Rc;
 
-   pub struct ActivitySuppression;
-   pub struct GameSession;
+   /// Restores the activity setting when the last owner drops it.
+   pub(super) struct Protection {
+      account: u64,
+   }
+
+   impl Drop for Protection {
+      fn drop(&mut self) {
+         drop_event("restore");
+      }
+   }
+
+   pub struct ActivitySuppression {
+      protection: Rc<Protection>,
+   }
+
+   pub struct GameSession {
+      _protection: Option<Rc<Protection>>,
+   }
+
+   impl Drop for GameSession {
+      fn drop(&mut self) {
+         drop_event("close");
+      }
+   }
 
    pub async fn send(request: Write) -> Result<Response, RequestError> {
       let body = request.body.unwrap_or_default();
@@ -141,21 +208,57 @@ pub mod discord_write {
    }
 
    pub async fn suppress_game_activity_for(account: u64) -> Result<ActivitySuppression, String> {
-      event(format!("suppress {account}"));
-      Ok(ActivitySuppression)
+      with(|state| state.hide_calls.push(account));
+      gate(|state| state.hide_held).await;
+      with(|state| {
+         if state.user != Some(account) || state.hide_fails {
+            return Err("unavailable".to_owned());
+         }
+         let protection = state.protection.upgrade()
+            .filter(|protection| protection.account == account)
+            .unwrap_or_else(|| {
+               state.events.push("hide".to_owned());
+               let protection = Rc::new(Protection { account });
+               state.protection = Rc::downgrade(&protection);
+               protection
+            });
+         Ok(ActivitySuppression { protection })
+      })
    }
 
-   pub async fn start_game_session(application: u64) -> Result<GameSession, String> {
-      event(format!("game session {application}"));
-      Ok(GameSession)
+   async fn start(account: u64, protection: Option<Rc<Protection>>) -> Result<GameSession, String> {
+      with(|state| state.session_calls.push(account));
+      event("start");
+      gate(|state| state.session_held).await;
+      with(|state| {
+         if state.user != Some(account) || state.session_fails {
+            return Err("unavailable".to_owned());
+         }
+         state.publications.push(account);
+         Ok(())
+      })?;
+      Ok(GameSession { _protection: protection })
+   }
+
+   pub async fn start_game_session(_application: u64) -> Result<GameSession, String> {
+      start(with(|state| state.user).ok_or("missing identity")?, None).await
    }
 
    pub async fn start_game_session_protected(
-      application: u64,
-      _protection: &ActivitySuppression,
+      _application: u64,
+      held: &ActivitySuppression,
    ) -> Result<GameSession, String> {
-      event(format!("protected game session {application}"));
-      Ok(GameSession)
+      let account = held.protection.account;
+      with(|state| {
+         if let Some(user) = state.switch_before_session {
+            state.user = Some(user);
+         }
+         if state.user != Some(account) {
+            return Err("wrong account".to_owned());
+         }
+         Ok(())
+      })?;
+      start(account, Some(Rc::clone(&held.protection))).await
    }
 }
 
@@ -215,7 +318,7 @@ pub mod ui {
 
    pub fn play_sound(cue: Sound) -> Result<(), UiError> {
       event(format!("sound {cue:?}"));
-      Ok(())
+      if with(|state| state.sound_fails) { Err(UiError::Refused) } else { Ok(()) }
    }
 }
 
@@ -231,6 +334,7 @@ pub mod runtime {
    }
 
    pub async fn sleep(ms: u32) {
+      super::gate(|state| state.sleep_held).await;
       with(|state| state.clock += u64::from(ms));
    }
 
