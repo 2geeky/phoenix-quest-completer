@@ -1,4 +1,4 @@
-//! Sequential, account-bound local game sessions for Variety.
+//! Concurrent, account-bound local game sessions for Variety.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -95,44 +95,48 @@ impl State {
 }
 
 #[derive(Clone, Copy)]
-enum Phase { Loading, Ready, Starting, Playing(u64), Gap(u64) }
+enum Phase { Idle(u64), Ready, Starting, Playing(u64) }
 
-struct Run {
-   owner: Rc<()>,
+struct Slot {
    operation: Rc<()>,
-   account: u64,
-   games: Vec<Game>,
-   completed: Vec<u64>,
-   credited: usize,
-   target: usize,
-   gap: u64,
-   index: usize,
-   duration: u64,
+   game: Option<usize>,
+   ever_started: bool,
    remaining: u64,
-   state: State,
    phase: Phase,
    session: Option<GameSession>,
    protection: Option<ActivitySuppression>,
-   failed: usize,
-   advice: Option<&'static str>,
-   error: Option<String>,
 }
 
-thread_local! {
-   static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
+impl Slot {
+   fn left(&self, stamp: u64) -> u64 {
+      match self.phase {
+         Phase::Playing(since) => self.remaining.saturating_sub(stamp.saturating_sub(since)),
+         _ => self.remaining,
+      }
+   }
+   fn release(&mut self, stamp: u64) {
+      self.remaining = self.left(stamp);
+      if matches!(self.phase, Phase::Playing(_) | Phase::Starting) { self.phase = Phase::Ready; }
+      self.operation = Rc::new(());
+      self.session.take();
+      self.protection.take();
+   }
 }
+
+struct Run {
+   owner: Rc<()>, account: u64, games: Vec<Game>, completed: Vec<u64>,
+   credited: usize, target: usize, gap: u64, duration: u64, next: usize,
+   slots: Vec<Slot>, initial_started: usize, next_initial: u64,
+   paused_at: Option<u64>, state: State, failed: usize,
+   advice: Option<&'static str>, error: Option<String>,
+}
+
+thread_local! { static RUN: RefCell<Option<Run>> = const { RefCell::new(None) }; }
 
 pub struct Snapshot {
-   pub state: State,
-   pub name: Option<String>,
-   pub number: usize,
-   pub total: usize,
-   pub failed: usize,
-   pub advice: Option<&'static str>,
-   pub error: Option<String>,
-   pub eta_seconds: Option<u64>,
-   pub progress: f32,
-   pub waiting_seconds: Option<u64>,
+   pub state: State, pub name: Option<String>, pub number: usize, pub total: usize,
+   pub failed: usize, pub advice: Option<&'static str>, pub error: Option<String>,
+   pub eta_seconds: Option<u64>, pub progress: f32, pub waiting_seconds: Option<u64>,
    pub game_seconds: Option<u64>,
 }
 
@@ -151,31 +155,12 @@ pub fn gap_ms(seconds: f64) -> u64 {
 }
 
 impl Run {
-   fn left(&self, stamp: u64) -> u64 {
-      match self.phase {
-         Phase::Playing(since) => self.remaining.saturating_sub(stamp.saturating_sub(since)),
-         _ => self.remaining,
-      }
-   }
-
-   fn release(&mut self, stamp: u64) {
-      self.remaining = self.left(stamp);
-      if matches!(self.phase, Phase::Playing(_) | Phase::Starting) {
-         self.phase = Phase::Ready;
-      }
-      self.operation = Rc::new(());
-      // Close presence before releasing the account's activity protection.
-      self.session.take();
-      self.protection.take();
-   }
-
-   fn settle(&mut self, stamp: u64) { self.settle_with_credit(stamp, true); }
-
-   fn settle_with_credit(&mut self, stamp: u64, credit: bool) {
-      self.release(stamp);
-      if !credit { crate::sessions::variety_failed(); }
+   fn settle(&mut self, index: usize, stamp: u64, credit: bool) {
+      let slot = &mut self.slots[index];
+      slot.release(stamp);
+      let game = slot.game.take();
       if credit {
-         if let Some(id) = self.games.get(self.index).map(|game| game.id)
+         if let Some(id) = game.and_then(|i| self.games.get(i)).map(|game| game.id)
             && !self.completed.contains(&id)
          {
             self.completed.push(id);
@@ -185,54 +170,52 @@ impl Run {
                self.error = Some(error);
             }
          }
-      }
-      self.index += 1;
-      self.remaining = self.duration;
-      if self.index == self.games.len() {
+      } else { crate::sessions::variety_failed(); }
+      slot.remaining = self.duration;
+      slot.phase = Phase::Idle(stamp.saturating_add(self.gap));
+      if self.next == self.games.len() && self.slots.iter().all(|slot| slot.game.is_none()) {
          self.state = State::Completed;
          crate::sessions::variety_finished();
-      } else {
-         self.phase = if self.gap == 0 { Phase::Ready }
-            else { Phase::Gap(stamp.saturating_add(self.gap)) };
       }
    }
 }
 
 pub fn present() -> bool { RUN.with_borrow(Option::is_some) }
-
 pub fn clear() {
    RUN.with_borrow_mut(|slot| {
-      if let Some(run) = slot { run.release(now()); }
+      if let Some(run) = slot { for item in &mut run.slots { item.release(now()); } }
       *slot = None;
    });
 }
-
 pub fn pause() {
    RUN.with_borrow_mut(|slot| {
-      if let Some(run) = slot
-         && matches!(run.state, State::Loading | State::Running)
-      {
-         run.release(now());
+      if let Some(run) = slot && matches!(run.state, State::Loading | State::Running) {
+         let stamp = now();
+         for item in &mut run.slots { item.release(stamp); }
+         run.paused_at = Some(stamp);
          run.state = State::Paused;
       }
    });
 }
-
 pub fn resume() {
    RUN.with_borrow_mut(|slot| {
       if let Some(run) = slot && run.state == State::Paused {
-         run.state = if matches!(run.phase, Phase::Loading) { State::Loading } else { State::Running };
+         let elapsed = now().saturating_sub(run.paused_at.take().unwrap_or(now()));
+         run.next_initial = run.next_initial.saturating_add(elapsed);
+         for item in &mut run.slots {
+            if let Phase::Idle(until) = item.phase { item.phase = Phase::Idle(until.saturating_add(elapsed)); }
+         }
+         run.state = if run.games.is_empty() { State::Loading } else { State::Running };
       }
    });
 }
-
 pub fn hiding_changed() {
    RUN.with_borrow_mut(|slot| {
-      if let Some(run) = slot { run.release(now()); }
+      if let Some(run) = slot { for item in &mut run.slots { item.release(now()); } }
    });
 }
 
-pub async fn start(seconds: f64, gap_seconds: f64, mode: StartMode) -> Result<(), String> {
+pub async fn start(seconds: f64, gap_seconds: f64, concurrency: f64, mode: StartMode) -> Result<(), String> {
    if present() { return Err("A Variety run is already open. Close or stop it first.".into()); }
    let account = current_user().ok_or("Variety needs a confirmed Discord account")?;
    let owner = Rc::new(());
@@ -243,64 +226,43 @@ pub async fn start(seconds: f64, gap_seconds: f64, mode: StartMode) -> Result<()
    let (completed, credited) = initial_progress(mode, saved, configured);
    if mode == StartMode::Fresh { progress::save(account, &[], credited)?; }
    let target = TARGET_GAMES;
-   if credited == target {
-      RUN.set(Some(Run {
-         owner, operation: Rc::new(()), account, games: Vec::new(), completed,
-         credited, target, gap, index: 0, duration, remaining: duration, state: State::Completed,
-         phase: Phase::Ready, session: None, protection: None, failed: 0, advice: None, error: None,
-      }));
-      crate::draw_panel();
-      return Ok(());
-   }
+   let limit = crate::lane_limit(concurrency, crate::MAX_GAME_CONCURRENCY);
+   let slots = (0..limit).map(|_| Slot { operation: Rc::new(()), game: None, ever_started: false, remaining: duration,
+      phase: Phase::Idle(0), session: None, protection: None }).collect();
    RUN.set(Some(Run {
-      owner: Rc::clone(&owner), operation: Rc::new(()), account,
-      games: Vec::new(), completed, credited, target, gap, index: 0, duration, remaining: duration,
-      state: State::Loading, phase: Phase::Loading,
-      session: None, protection: None, failed: 0, advice: None, error: None,
+      owner: Rc::clone(&owner), account, games: Vec::new(), completed, credited, target, gap,
+      duration, next: 0, slots, initial_started: 0, next_initial: 0, paused_at: None,
+      state: if credited == target { State::Completed } else { State::Loading },
+      failed: 0, advice: None, error: None,
    }));
    crate::draw_panel();
+   if credited == target { return Ok(()); }
    let result = load().await.and_then(|mut games| {
       let needed = target.saturating_sub(credited);
       let completed = RUN.with_borrow(|slot| slot.as_ref().map(|run| run.completed.clone()).unwrap_or_default());
       games.retain(|game| !completed.contains(&game.id));
-      if games.len() < needed {
-         return Err(format!("Catalog has {} new usable games; {needed} are required", games.len()));
-      }
+      if games.len() < needed { return Err(format!("Catalog has {} new usable games; {needed} are required", games.len())); }
       shuffle(&mut games, now() ^ account);
       games.truncate(needed);
       Ok(games)
    });
    if !owned(&owner) { return Err("Variety start was cancelled".into()); }
-   if current_user() != Some(account) {
-      clear();
-      return Err("Account changed while loading the game catalog".into());
-   }
+   if current_user() != Some(account) { clear(); return Err("Account changed while loading the game catalog".into()); }
    RUN.with_borrow_mut(|slot| {
       let run = slot.as_mut().expect("owned run");
       match result {
-         Ok(games) => {
-            run.games = games;
-            run.phase = Phase::Ready;
-            if run.state != State::Paused { run.state = State::Running; }
-            Ok(())
-         },
-         Err(error) => {
-            run.state = State::Failed;
-            run.advice = Some("Check connection; close and retry");
-            run.error = Some(error.clone());
-            Err(error)
-         },
+         Ok(games) => { run.games = games; if run.state != State::Paused { run.state = State::Running; } Ok(()) },
+         Err(error) => { run.state = State::Failed; run.advice = Some("Check connection; close and retry");
+            run.error = Some(error.clone()); Err(error) },
       }
    })
 }
-
 fn owned(owner: &Rc<()>) -> bool {
    RUN.with_borrow(|slot| slot.as_ref().is_some_and(|run| Rc::ptr_eq(&run.owner, owner)))
 }
-
-fn active(operation: &Rc<()>, account: u64) -> bool {
+fn active(operation: &Rc<()>, account: u64, index: usize) -> bool {
    current_user() == Some(account) && RUN.with_borrow(|slot| slot.as_ref().is_some_and(|run|
-      run.state == State::Running && Rc::ptr_eq(&run.operation, operation)))
+      run.state == State::Running && run.slots.get(index).is_some_and(|item| Rc::ptr_eq(&item.operation, operation))))
 }
 
 pub async fn tick() {
@@ -310,52 +272,68 @@ pub async fn tick() {
    let next = RUN.with_borrow_mut(|slot| {
       let run = slot.as_mut()?;
       if run.state != State::Running { return None; }
-      match run.phase {
-         Phase::Playing(_) if run.left(stamp) == 0 => { run.settle(stamp); return None; },
-         Phase::Gap(until) if until <= stamp => run.phase = Phase::Ready,
-         Phase::Playing(_) | Phase::Gap(_) | Phase::Loading | Phase::Starting => return None,
-         Phase::Ready => {},
+      for index in 0..run.slots.len() {
+         if matches!(run.slots[index].phase, Phase::Playing(_)) && run.slots[index].left(stamp) == 0 {
+            run.settle(index, stamp, true);
+         }
       }
-      let game = run.games.get(run.index)?;
-      run.phase = Phase::Starting;
-      Some((Rc::clone(&run.operation), run.account, game.id))
+      if run.state != State::Running { return None; }
+      let slot_count = run.slots.len();
+      for index in 0..slot_count {
+         let item = &mut run.slots[index];
+         let mut newly_assigned = false;
+         if let Phase::Idle(until) = item.phase {
+            if until > stamp || run.next >= run.games.len() { continue; }
+            if run.initial_started < slot_count && (item.ever_started || (run.initial_started > 0 && stamp < run.next_initial)) { continue; }
+            item.game = Some(run.next);
+            newly_assigned = true;
+            run.next += 1;
+            if run.initial_started < slot_count {
+               item.ever_started = true;
+               run.initial_started += 1;
+               run.next_initial = stamp.saturating_add(45_000).saturating_add(crate::random_delay_ms(Options::load().random_delay));
+            }
+            item.phase = Phase::Ready;
+         }
+         if !matches!(item.phase, Phase::Ready) { continue; }
+         let game = run.games.get(item.game?)?;
+         item.phase = Phase::Starting;
+         return Some((Rc::clone(&item.operation), run.account, index, game.id, newly_assigned));
+      }
+      None
    });
-   let Some((operation, account, app)) = next else { return; };
+   let Some((operation, account, index, app, newly_assigned)) = next else { return; };
    let hide = Options::load().hide_activity;
    let protection = if hide {
       let result = suppress_game_activity_for(account).await;
-      if !active(&operation, account) { return; }
-      match result {
-         Ok(held) => Some(held),
-         Err(error) => {
-            failed(&operation, "Check Hide Activity and host support", error);
-            return;
-         },
-      }
+      if !active(&operation, account, index) { return; }
+      match result { Ok(held) => Some(held), Err(error) => { failed(&operation, index, "Check Hide Activity and host support", error); return; } }
    } else { None };
-   if !active(&operation, account) { return; }
-   let result = if let Some(held) = &protection {
-      start_game_session_protected(app, held).await
-   } else { start_game_session(app).await };
-   if !active(&operation, account) { return; }
+   if !active(&operation, account, index) { return; }
+   let result = if let Some(held) = &protection { start_game_session_protected(app, held).await }
+      else { start_game_session(app).await };
+   if !active(&operation, account, index) { return; }
    match result {
-      Ok(held) => RUN.with_borrow_mut(|slot| {
-         let run = slot.as_mut().expect("active run");
-         run.session = Some(held);
-         run.protection = protection;
-         run.phase = Phase::Playing(now());
-      }),
-      Err(error) => failed(&operation, "Check Discord connection; retry failed games", error),
+      Ok(held) => {
+         RUN.with_borrow_mut(|slot| {
+            let run = slot.as_mut().expect("active run");
+            let stamp = now();
+            let item = &mut run.slots[index];
+            item.session = Some(held); item.protection = protection; item.phase = Phase::Playing(stamp);
+            if newly_assigned && run.initial_started < run.slots.len() {
+               run.next_initial = stamp.saturating_add(45_000)
+                  .saturating_add(crate::random_delay_ms(Options::load().random_delay));
+            }
+         });
+         crate::sessions::started();
+      },
+      Err(error) => failed(&operation, index, "Check Discord connection; retry failed games", error),
    }
 }
-
-fn failed(operation: &Rc<()>, advice: &'static str, error: String) {
+fn failed(operation: &Rc<()>, index: usize, advice: &'static str, error: String) {
    RUN.with_borrow_mut(|slot| {
-      if let Some(run) = slot && Rc::ptr_eq(&run.operation, operation) {
-         run.failed += 1;
-         run.advice = Some(advice);
-         run.error = Some(error);
-         run.settle_with_credit(now(), false);
+      if let Some(run) = slot && run.slots.get(index).is_some_and(|item| Rc::ptr_eq(&item.operation, operation)) {
+         run.failed += 1; run.advice = Some(advice); run.error = Some(error); run.settle(index, now(), false);
       }
    });
 }
@@ -364,38 +342,22 @@ fn failed(operation: &Rc<()>, advice: &'static str, error: String) {
 pub fn snapshot() -> Option<Snapshot> {
    RUN.with_borrow(|slot| {
       let run = slot.as_ref()?;
-      let total = run.target;
-      let stamp = now();
-      let number = match (run.state, run.phase) {
-         (State::Loading | State::Failed, _) | (State::Completed, _) | (_, Phase::Gap(_)) => run.credited,
-         _ => run.credited.saturating_add(1).min(total),
-      };
-      let eta_ms = if matches!(run.phase, Phase::Loading) || run.state == State::Failed { None }
-         else if run.state == State::Completed { Some(0) }
-         else {
-            let after = run.games.len().saturating_sub(run.index + 1) as u64;
-            let gap = match run.phase { Phase::Gap(until) => until.saturating_sub(stamp), _ => 0 };
-            Some(run.left(stamp) + after * (run.duration + run.gap) + gap)
-         };
-      let waiting_seconds = match run.phase {
-         Phase::Gap(until) => Some(until.saturating_sub(stamp).div_ceil(1_000)),
-         _ => None,
-      };
-      let name = match (run.state, run.phase) {
-         (State::Completed | State::Loading | State::Failed, _) | (_, Phase::Loading) => None,
-         _ => run.games.get(run.index).map(|game| game.name.clone()),
-      };
-      let game_seconds = match run.phase {
-         Phase::Playing(_) | Phase::Starting | Phase::Ready => Some(run.left(stamp).div_ceil(1_000)),
-         _ => None,
-      };
-      let fraction = number as f32;
-      Some(Snapshot {
-         state: run.state, name, number, total,
-         failed: run.failed, advice: run.advice, error: run.error.clone(),
-         eta_seconds: eta_ms.map(|ms| ms.div_ceil(1_000)),
-         progress: if total == 0 { 0.0 } else { (fraction / total as f32).clamp(0.0, 1.0) },
-         waiting_seconds, game_seconds,
-      })
+      let stamp = run.paused_at.unwrap_or_else(now);
+      let item = run.slots.iter().find(|item| item.game.is_some());
+      let number = if item.is_some() { run.credited.saturating_add(1).min(run.target) } else { run.credited };
+      let name = item.and_then(|item| item.game).and_then(|i| run.games.get(i)).map(|game| game.name.clone());
+      let game_seconds = item.map(|item| item.left(stamp).div_ceil(1_000));
+      let waiting_seconds = if item.is_none() && run.state == State::Running {
+         run.slots.iter().filter_map(|item| match item.phase { Phase::Idle(until) => Some(until.saturating_sub(stamp).div_ceil(1_000)), _ => None }).min()
+      } else { None };
+      let remaining = run.games.len().saturating_sub(run.next) as u64;
+      let active = run.slots.iter().filter(|item| item.game.is_some()).count() as u64;
+      let rounds = (remaining + active).div_ceil(run.slots.len().max(1) as u64);
+      let eta_seconds = match run.state { State::Loading | State::Failed => None, State::Completed => Some(0),
+         _ => Some((rounds.saturating_mul(run.duration + run.gap)).div_ceil(1_000)) };
+      Some(Snapshot { state: run.state, name, number, total: run.target, failed: run.failed,
+         advice: run.advice, error: run.error.clone(), eta_seconds,
+         progress: if run.target == 0 { 0.0 } else { (number as f32 / run.target as f32).clamp(0.0, 1.0) },
+         waiting_seconds, game_seconds })
    })
 }

@@ -35,6 +35,7 @@ Both `/orion` and `/phoenix` run the same commands. `/orion` remains available f
 
 - [Build and test](docs/BUILDING.md): toolchain, host checkout, build output, and regression suites.
 - [Use the plugin](docs/USAGE.md): commands, settings, panel behavior, and troubleshooting.
+- [Glossary](GLOSSARY.md): terms used by Phoenix Quests.
 - [Panel states](docs/PANEL-STATES.md): ASCII layouts for queue and variety states.
 - [Architecture](docs/ARCHITECTURE.md): modules, scheduler, REST traffic, host resources, and failure limits.
 - [Contribute](CONTRIBUTING.md): change scope, validation, and bug reports.

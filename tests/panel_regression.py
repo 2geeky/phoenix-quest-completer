@@ -10,6 +10,7 @@ paused = source[source.index("fn paused("):source.index("fn skipped(")]
 panel = source[source.index("fn store("):source.index("async fn quest_types(")]
 limits = source[source.index("const SCAN_MS:"):source.index("#[derive(sunbird_sdk::Settings)]")]
 limits = limits.replace(", sunbird_sdk::Tag", "")
+limits += source[source.index("fn random_delay_ms("):source.index("fn paused(")]
 limits += source[source.index("/// Upstream floors"):source.index("async fn tick(")]
 tests = source[source.index("#[cfg(test)]\nmod regression_tests"):]
 quest_source = (root / "plugin/src/quest.rs").read_text()

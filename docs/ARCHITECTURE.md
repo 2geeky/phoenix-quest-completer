@@ -92,7 +92,7 @@ A quest can offer several tasks. `quest::pick` selects one in this order:
 
 The engine has separate video and game lanes. Activity and achievement tasks share game lanes with desktop play. A started quest keeps its lane while waiting for its next request. Completion, failure, a per-quest pause or Stop frees the slot. A global pause preserves the slot assignment.
 
-The engine polls ready jobs together through a small future join loop. Shared request pacing still applies across lanes. The settings define concurrency limits, with engine-side clamping.
+The engine polls ready jobs together through a small future join loop. Shared request pacing still applies across lanes. Initial starts in each lane are spaced by 45 seconds plus a bounded random delay. Later replacements use free slots without that startup spacing. The settings define concurrency limits, with engine-side clamping.
 
 | Operation | Nominal cadence |
 | --- | --- |
@@ -153,7 +153,7 @@ The host shares suppression ownership per original client. The host captures the
 
 A completed desktop play quest can retain its RPC handle for a session tail. Tails send no quest heartbeats. The session loop releases expired tails. Stop clears all tails immediately. A failed IPC attempt is remembered so each heartbeat does not repeat it. Clearing sessions permits another attempt.
 
-Sound cues are optional host UI requests. One cue marks a completion. Another marks a queue that has ended after at least one completion. Failed entries can be present in that ended queue. A queue cue therefore does not prove that every quest succeeded.
+Sound cues are optional host UI requests. A soft cue marks an activity start or completion. Another marks a queue that has ended after at least one completion. Failed entries can be present in that ended queue. A queue cue therefore does not prove that every quest succeeded.
 
 ## Achievement authorization
 

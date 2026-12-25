@@ -186,10 +186,14 @@ fn cue(sound: Sound) {
    }
 }
 
+pub fn started() { cue(Sound::Complete); }
+
 pub fn completed(id: &str) {
    COMPLETED.set(true);
    QUEUE_NOTIFIED.set(false);
-   let tail = tail_ms(Options::load().play_session_tail, jitter(61));
+   let options = Options::load();
+   let tail = tail_ms(options.play_session_tail, jitter(61));
+   let tail = if tail == 0 { 0 } else { tail.saturating_add(crate::random_delay_ms(options.random_delay)) };
    PLAYING.with_borrow_mut(|items| {
       if tail == 0 { items.remove(id); }
       else if let Some(item) = items.get_mut(id) { item.tail_until = Some(now().saturating_add(tail)); }

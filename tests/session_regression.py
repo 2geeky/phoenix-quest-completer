@@ -10,12 +10,12 @@ fixture = r'''
 extern crate self as sunbird_sdk;
 use std::cell::{Cell, RefCell};
 #[derive(Clone)]
-struct Options { hide_activity: bool, play_session_tail: f64, play_sound: bool }
+struct Options { hide_activity: bool, play_session_tail: f64, play_sound: bool, random_delay: f64 }
 impl Options { fn load() -> Self { OPTIONS.with_borrow(Clone::clone) } }
 struct Active { id: String, name: String, kind: quest::Kind, started: bool, done: bool }
 mod quest { #[derive(PartialEq)] pub enum Kind { Game, Stream, Unsupported } }
 thread_local! {
- static OPTIONS: RefCell<Options> = const { RefCell::new(Options { hide_activity: true, play_session_tail: 2.0, play_sound: true }) };
+ static OPTIONS: RefCell<Options> = const { RefCell::new(Options { hide_activity: true, play_session_tail: 2.0, play_sound: true, random_delay: 0.0 }) };
  static ACTIVE: RefCell<Vec<Active>> = RefCell::new(Vec::new());
  static RUNNING: Cell<bool> = const { Cell::new(true) };
  static CLOCK: Cell<u64> = const { Cell::new(1000) };
@@ -28,6 +28,7 @@ fn current_user() -> Option<u64> { USER.get() }
 fn running() -> bool { RUNNING.get() }
 fn now() -> u64 { CLOCK.get() }
 fn jitter(_: u64) -> u64 { 0 }
+fn random_delay_ms(seconds: f64) -> u64 { if seconds > 0.0 { 7_000 } else { 0 } }
 fn paused(_: &str, _: &str) -> bool { PAUSED.get() }
 fn game_active(id: &str, account: u64) -> bool {
  RUNNING.get() && USER.get() == Some(account) && ACTIVE.with_borrow(|a|
@@ -153,6 +154,20 @@ fn variety_failed_and_finished_use_the_optional_cues() {
  OPTIONS.with_borrow_mut(|o| o.play_sound = false);
  sessions::variety_failed(); sessions::variety_finished();
  assert_eq!(events(), ["tone", "queue"]);
+}
+#[test]
+fn activity_start_plays_the_configured_cue() {
+ setup(); sessions::started(); assert_eq!(events(), ["tone"]);
+ OPTIONS.with_borrow_mut(|o| o.play_sound = false);
+ sessions::started(); assert_eq!(events(), ["tone"]);
+}
+#[test]
+fn session_tail_adds_random_delay_after_its_base_duration() {
+ setup(); OPTIONS.with_borrow_mut(|o| o.random_delay = 15.0);
+ run(sessions::prepare("q", 123, 11));
+ ACTIVE.with_borrow_mut(|a| a[0].done = true); sessions::completed("q");
+ CLOCK.set(55_999); run(sessions::sync()); assert!(!events().contains(&"close"));
+ CLOCK.set(56_000); run(sessions::sync()); assert_eq!(events().iter().filter(|e| **e == "close").count(), 1);
 }
 #[test]
 fn account_switch_after_settings_read_never_starts_presence() {

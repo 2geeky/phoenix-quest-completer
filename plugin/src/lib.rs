@@ -133,12 +133,19 @@ struct Options {
    )]
    hide_activity: bool,
    #[setting(
-      key = "playSessionTail",
-      title = "Play Session Tail",
-      description = "Keep local Rich Presence after a game quest completes for 40-100% of this many minutes (0-8). Sends no additional progress requests. Stop clears it immediately",
-      default = 2.0
+      key = "randomDelay",
+      title = "Random Delay",
+      description = "Maximum extra delay in seconds for parallel starts and session tails (0-3600)",
+      default = 15.0
    )]
-   play_session_tail: f64,
+   random_delay: f64,
+   #[setting(
+      key = "varietyGapSeconds",
+      title = "Variety Wait Between Games",
+      description = "Seconds to wait between Variety games in each slot (0-3600). Default 20",
+      default = 20.0
+   )]
+   variety_gap_seconds: f64,
    #[setting(
       key = "varietySecondsPerGame",
       title = "Variety Seconds per Game",
@@ -152,14 +159,21 @@ struct Options {
       description = "Known games already credited by Discord (0-101). Use while the badge count is delayed",
       default = 0.0
    )]
-   variety_known_games:    f64,
+   variety_known_games: f64,
    #[setting(
-      key = "varietyGapSeconds",
-      title = "Variety Wait Between Games",
-      description = "Seconds to wait between Variety games (0-3600). Default 20",
-      default = 20.0
+      key = "varietyGameConcurrency",
+      title = "Variety Game Concurrency",
+      description = "How many Variety games run at once (1-3). Applies to the next run",
+      default = 2.0
    )]
-   variety_gap_seconds:    f64,
+   variety_game_concurrency: f64,
+   #[setting(
+      key = "playSessionTail",
+      title = "Play Session Tail",
+      description = "Keep local Rich Presence after a game quest completes for 40-100% of this many minutes (0-8). Sends no additional progress requests. Stop clears it immediately",
+      default = 2.0
+   )]
+   play_session_tail: f64,
    #[setting(
       key = "gameConcurrency",
       title = "Game Concurrency",
@@ -198,7 +212,7 @@ struct Options {
    #[setting(
       key = "playSound",
       title = "Play Sound",
-      description = "Play a soft tone after a quest completes or fails and three ascending tones when the queue finishes",
+      description = "Play a soft tone when an activity starts, completes or fails and three ascending tones when the queue finishes",
       default = false
    )]
    play_sound: bool,
@@ -250,6 +264,8 @@ thread_local! {
    static DETAILS: Cell<bool> = const { Cell::new(false) };
    static SCAN: Cell<Scan> = const { Cell::new(Scan::Idle) };
    static LAST_SCAN: Cell<u64> = const { Cell::new(0) };
+   static INITIAL_STARTS: Cell<[(usize, u64); 2]> = const { Cell::new([(0, 0); 2]) };
+   static RANDOM_STATE: Cell<u64> = const { Cell::new(0) };
    /// Expiry for the short achievement-bypass hint in the progress bar.
    static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
    static COMMAND: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) };
@@ -272,6 +288,23 @@ pub(crate) fn log_info(text: &str) {
 fn jitter(span: u64) -> u64 {
    // Deterministic, so a tick loop never needs a random source.
    (now() / 997) % span.max(1)
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+   reason = "finite seconds are clamped to 0..=3600")]
+fn random_delay_ms(seconds: f64) -> u64 {
+   if !seconds.is_finite() { return 0; }
+   let maximum = (seconds.clamp(0.0, 3_600.0) * 1_000.0) as u64;
+   if maximum == 0 { return 0; }
+   RANDOM_STATE.with(|state| {
+      let mut value = state.get();
+      if value == 0 { value = now() ^ current_user().unwrap_or(1) ^ 0x9e37_79b9_7f4a_7c15; }
+      value ^= value << 13;
+      value ^= value >> 7;
+      value ^= value << 17;
+      state.set(value);
+      value % (maximum + 1)
+   })
 }
 
 fn paused(id: &str, name: &str) -> bool {
@@ -852,6 +885,10 @@ fn start() {
    match ENGINE.replace(Engine::Running) {
       Engine::Paused(since) => {
          let elapsed = now().saturating_sub(since);
+         INITIAL_STARTS.update(|mut lanes| {
+            for (count, due) in &mut lanes { if *count > 0 { *due = due.saturating_add(elapsed); } }
+            lanes
+         });
          ACTIVE.with_borrow_mut(|items| {
             for item in items {
                // Paused time earns no video progress.
@@ -861,6 +898,7 @@ fn start() {
          });
       },
       Engine::Finished => {
+         INITIAL_STARTS.set([(0, 0); 2]);
          // A new run starts from the server's current uncompleted quests.
          // Terminal entries from the previous run must not inflate its count.
          ACTIVE.set(Vec::new());
@@ -869,6 +907,7 @@ fn start() {
          BYPASS_HINT_UNTIL.set(0);
       },
       Engine::Stopped => {
+         INITIAL_STARTS.set([(0, 0); 2]);
          DETAILS.set(true);
          LAST_SCAN.set(0);
          BYPASS_HINT_UNTIL.set(0);
@@ -905,6 +944,7 @@ fn stop() {
    SKIPPED.set(Vec::new());
    STREAM_KEY.set(None);
    LAST_SCAN.set(0);
+   INITIAL_STARTS.set([(0, 0); 2]);
    SCAN.set(Scan::Idle);
    BYPASS_HINT_UNTIL.set(0);
    draw_panel();
@@ -945,7 +985,7 @@ async fn start_variety(mode: variety::StartMode) -> String {
    ACCOUNT.set(current_user());
    DETAILS.set(true);
    let options = Options::load();
-   let result = variety::start(options.variety_seconds_per_game, options.variety_gap_seconds, mode).await;
+   let result = variety::start(options.variety_seconds_per_game, options.variety_gap_seconds, options.variety_game_concurrency, mode).await;
    draw_panel();
    match result {
       Ok(()) => match mode {
@@ -1569,6 +1609,14 @@ fn lane_limit(value: f64, cap: usize) -> usize {
    }
 }
 
+fn initial_start_allowed(lane: (usize, u64), limit: usize, stamp: u64) -> bool {
+   lane.0 == 0 || lane.0 >= limit || stamp >= lane.1
+}
+
+fn record_initial_start(lane: &mut (usize, u64), limit: usize, stamp: u64, extra: u64) {
+   if lane.0 < limit { *lane = (lane.0 + 1, stamp.saturating_add(45_000).saturating_add(extra)); }
+}
+
 async fn tick() {
    let stamp = now();
    let mut settled_scan = false;
@@ -1598,6 +1646,8 @@ async fn tick() {
    let video_limit = lane_limit(options.video_concurrency, MAX_VIDEO_CONCURRENCY);
    let game_limit = lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY);
    let mut jobs: Vec<Job> = Vec::new();
+   let mut starts = 0;
+   let mut initial = INITIAL_STARTS.get();
    ACTIVE.with_borrow_mut(|active_list| {
       // A quest holds its lane slot until it settles, as upstream's lanes do,
       // so the limit is the number of quests in flight, not the number of
@@ -1640,18 +1690,21 @@ async fn tick() {
             } else {
                &mut free_game
             };
-            if *free == 0 {
-               continue;
-            }
+            if *free == 0 { continue; }
+            let lane = usize::from(active.kind != quest::Kind::Video);
+            let limit = if lane == 0 { video_limit } else { game_limit };
+            if !initial_start_allowed(initial[lane], limit, stamp) { continue; }
+            record_initial_start(&mut initial[lane], limit, stamp, random_delay_ms(options.random_delay));
             *free -= 1;
             active.started = true;
+            starts += 1;
          }
          jobs.push(Box::pin(process(index, stamp)));
       }
    });
-   if !jobs.is_empty() {
-      draw_panel();
-   }
+   INITIAL_STARTS.set(initial);
+   for _ in 0..starts { sessions::started(); }
+   if !jobs.is_empty() { draw_panel(); }
    join_all(jobs).await;
 }
 
@@ -1662,7 +1715,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.1",
+   version: "0.3.2",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1945,6 +1998,30 @@ impl Plugin for PhoenixQuests {
 
 #[cfg(test)]
 mod regression_tests {
+   #[test]
+   fn random_delay_stays_bounded_and_can_vary() {
+      RANDOM_STATE.set(1);
+      assert_eq!(random_delay_ms(0.0), 0);
+      assert_eq!(random_delay_ms(f64::NAN), 0);
+      let samples: Vec<_> = (0..20).map(|_| random_delay_ms(15.0)).collect();
+      assert!(samples.iter().all(|value| *value <= 15_000));
+      assert!(samples.iter().any(|value| *value != samples[0]));
+   }
+
+   #[test]
+   fn initial_parallel_starts_are_spaced_only_until_slots_are_filled() {
+      let mut lane = (0, 0);
+      assert!(initial_start_allowed(lane, 3, 1_000));
+      record_initial_start(&mut lane, 3, 1_000, 7_000);
+      assert!(!initial_start_allowed(lane, 3, 52_999));
+      assert!(initial_start_allowed(lane, 3, 53_000));
+      record_initial_start(&mut lane, 3, 53_000, 15_000);
+      assert!(!initial_start_allowed(lane, 3, 112_999));
+      assert!(initial_start_allowed(lane, 3, 113_000));
+      record_initial_start(&mut lane, 3, 113_000, 0);
+      assert!(initial_start_allowed(lane, 3, 113_000));
+   }
+
    use super::*;
 
    fn item(id: &str, kind: quest::Kind, completed: bool) -> Active {

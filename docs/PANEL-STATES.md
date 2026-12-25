@@ -133,8 +133,8 @@ failure count. Full failure notes remain in `/orion status`.
 ## Variety panel
 
 `/orion variety` starts at `0/101` and uses Discord's detectable-games catalog.
-Each fresh run selects distinct titles, opens one local session at a time,
-closes it, and waits between titles. `/orion variety resume` keeps the saved
+Each fresh run selects distinct titles and opens up to the configured number of local sessions.
+Each slot waits between titles. `/orion variety` with `quest: resume` keeps the saved
 account progress and selects only the remaining distinct titles.
 
 ### Loading the catalog
@@ -203,8 +203,8 @@ adds the count:
 
 ### Variety paused
 
-Pause closes the current local game session and stores its remaining active
-seconds. Resume continues the same game. Wall-clock time during the pause does
+Pause closes the local game sessions and stores their remaining active
+seconds. Resume continues the same games. Wall-clock time during the pause does
 not reduce the remaining time or the total ETA.
 
 ```text
