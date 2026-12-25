@@ -24,7 +24,13 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 
 | File | Responsibility | Main dependencies |
 | --- | --- | --- |
-| [lib.rs](../plugin/src/lib.rs) | Plugin manifest, settings, lifecycle, queue, scheduler, commands, panel, and completion handling. | All local modules and the SDK. |
+| [lib.rs](../plugin/src/lib.rs) | Plugin manifest, settings, lifecycle, and command handler. | All local modules and the SDK. |
+| [commands.rs](../plugin/src/commands.rs) | Start, pause, resume, stop, badge start, and panel button events. | `state`, `badge`, `quest`, and `panel`. |
+| [state.rs](../plugin/src/state.rs) | Engine and queue state. | `quest`. |
+| [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
+| [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
+| [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement fallback. | `quest`, `traffic`, and `achievement`. |
+| [panel.rs](../plugin/src/panel.rs) | Status panel and status command text. | `state`, `badge`, and host UI. |
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
 | [traffic.rs](../plugin/src/traffic.rs) | Shared pacing, retries, rate-limit delay parsing, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
