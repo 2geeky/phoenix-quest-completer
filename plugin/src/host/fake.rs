@@ -5,12 +5,14 @@ use crate::sunbird::plugin::settings;
 use std::{
    cell::RefCell,
    collections::{BTreeMap, VecDeque},
+   future::poll_fn,
+   task::Poll,
 };
 #[cfg(test)]
 use std::{
    future::Future,
    pin::pin,
-   task::{Context, Poll, Waker},
+   task::{Context, Waker},
 };
 
 /// What the fake host holds and what the plugin did to it.
@@ -23,6 +25,12 @@ pub struct State {
    pub events:  Vec<String>,
    /// Answers for Discord and HTTP calls, in call order.
    pub replies: VecDeque<(u16, String)>,
+   /// While set, those calls stay in flight.
+   pub held: bool,
+   /// Clock time a Discord read takes.
+   pub read_ms: u64,
+   /// Headers of each HTTP request, in call order.
+   pub headers: Vec<Vec<(String, String)>>,
 }
 
 impl Default for State {
@@ -36,6 +44,9 @@ impl Default for State {
          toasts:  Vec::new(),
          events:  Vec::new(),
          replies: VecDeque::new(),
+         held:    false,
+         read_ms: 0,
+         headers: Vec::new(),
       }
    }
 }
@@ -96,8 +107,9 @@ impl From<crate::sunbird::plugin::http::FetchError> for String {
    }
 }
 
-fn reply(call: String) -> Option<(u16, String)> {
+async fn reply(call: String) -> Option<(u16, String)> {
    event(call);
+   poll_fn(|_| if with(|state| state.held) { Poll::Pending } else { Poll::Ready(()) }).await;
    with(|state| state.replies.pop_front())
 }
 
@@ -105,7 +117,9 @@ pub mod discord {
    pub use crate::sunbird::plugin::discord::{RequestError, Response};
 
    pub async fn get(path: String) -> Result<Response, RequestError> {
+      super::with(|state| state.clock += state.read_ms);
       super::reply(format!("GET {path}"))
+         .await
          .map(|(status, body)| Response { status, body })
          .ok_or(RequestError::Network)
    }
@@ -121,6 +135,7 @@ pub mod discord_write {
    pub async fn send(request: Write) -> Result<Response, RequestError> {
       let body = request.body.unwrap_or_default();
       super::reply(format!("{:?} {} {body}", request.method, request.path))
+         .await
          .map(|(status, body)| Response { status, body })
          .ok_or(RequestError::Network)
    }
@@ -148,7 +163,9 @@ pub mod http {
    pub use crate::sunbird::plugin::http::{FetchError, Method, Request, Response};
 
    pub async fn fetch(request: Request) -> Result<Response, FetchError> {
+      super::with(|state| state.headers.push(request.headers.clone()));
       super::reply(format!("{:?} {}", request.method, request.url))
+         .await
          .map(|(status, body)| Response { status, headers: Vec::new(), body: body.into_bytes() })
          .ok_or(FetchError::Timeout)
    }

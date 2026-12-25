@@ -18,3 +18,16 @@ pub fn save(account: u64, games: &[u64]) -> Result<(), String> {
    let body = format!(r#"{{"games":[{}]}}"#, ids.join(","));
    storage::set(&key(account), &body).map_err(|_| "could not save badge progress".to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::host;
+
+   #[test]
+   fn saved_progress_uses_the_account_key() {
+      save(7, &[11, 12]).unwrap();
+      assert_eq!(host::storage::get("variety-progress:7").as_deref(), Some(r#"{"games":[11,12]}"#));
+      assert!(host::storage::get("variety-progress:8").is_none());
+   }
+}
