@@ -97,6 +97,8 @@ mod progress;
 mod quest;
 mod traffic;
 mod sessions;
+#[cfg(test)]
+mod request_tests;
 
 /// How often the quest list is refetched.
 const SCAN_MS: u64 = 30_000;
@@ -1756,6 +1758,17 @@ async fn tick() {
    if tick_active() && ACTIVE.with_borrow(|items| queue_finished(items)) { LAST_SCAN.set(0); }
 }
 
+/// One pass of the run loop.
+async fn turn() {
+   if badge::present() {
+      badge::tick().await;
+   } else if running() {
+      CANCELLED.set(false);
+      tick().await;
+   }
+   draw_panel();
+}
+
 fn on_account_switched(user: u64) {
    // A delayed startup notification can name the account we already use.
    let previous = ACCOUNT.replace(Some(user));
@@ -1898,13 +1911,7 @@ impl Plugin for PhoenixQuests {
       }
       loop {
          sleep(1_000).await;
-         if badge::present() {
-            badge::tick().await;
-         } else if running() {
-            CANCELLED.set(false);
-            tick().await;
-         }
-         draw_panel();
+         turn().await;
       }
    }
 

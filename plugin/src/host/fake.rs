@@ -28,6 +28,10 @@ pub struct State {
    pub replies: VecDeque<(u16, String)>,
    /// While set, those calls stay in flight.
    pub held: bool,
+   /// Every request the plugin sent, with the clock time it left.
+   pub requests: Vec<(u64, String)>,
+   /// Answers a call when `replies` is empty.
+   pub server: Option<fn(&str) -> (u16, String)>,
    /// Clock time a Discord read takes.
    pub read_ms: u64,
    /// Headers of each HTTP request, in call order.
@@ -62,6 +66,8 @@ impl Default for State {
          events:  Vec::new(),
          replies: VecDeque::new(),
          held:    false,
+         requests: Vec::new(),
+         server:  None,
          read_ms: 0,
          headers: Vec::new(),
          sleep_held: false,
@@ -152,9 +158,10 @@ impl From<crate::sunbird::plugin::http::FetchError> for String {
 }
 
 async fn reply(call: String) -> Option<(u16, String)> {
-   event(call);
+   event(call.clone());
+   with(|state| state.requests.push((state.clock, call.clone())));
    gate(|state| state.held).await;
-   with(|state| state.replies.pop_front())
+   with(|state| state.replies.pop_front().or_else(|| state.server.map(|server| server(&call))))
 }
 
 pub mod discord {
