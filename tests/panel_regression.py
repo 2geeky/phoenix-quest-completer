@@ -10,6 +10,7 @@ paused = source[source.index("fn paused("):source.index("fn skipped(")]
 panel = source[source.index("fn store("):source.index("async fn quest_types(")]
 limits = source[source.index("const SCAN_MS:"):source.index("#[derive(sunbird_sdk::Settings)]")]
 limits = limits.replace(", sunbird_sdk::Tag", "")
+limits += source[source.index("fn random_delay_ms("):source.index("fn paused(")]
 limits += source[source.index("/// Upstream floors"):source.index("async fn tick(")]
 tests = source[source.index("#[cfg(test)]\nmod regression_tests"):]
 quest_source = (root / "plugin/src/quest.rs").read_text()
@@ -29,6 +30,7 @@ impl Options {
 struct UserPanel;
 impl UserPanel { fn update(&self, _: Option<&Panel>) {} }
 fn toast(message: &str) { TOASTS.with_borrow_mut(|items| items.push(message.to_owned())); }
+fn open_url(_: &str) -> Result<(), ()> { Ok(()) }
 fn current_user() -> Option<u64> { TEST_USER.get() }
 mod sunbird { pub mod plugin { pub mod storage {
    use std::{cell::RefCell, collections::BTreeMap};
@@ -37,9 +39,33 @@ mod sunbird { pub mod plugin { pub mod storage {
    pub fn set(key: &str, value: &str) -> Result<(), ()> { DATA.with_borrow_mut(|d| d.insert(key.into(), value.into())); Ok(()) }
 }}}
 fn now() -> u64 { CLOCK.get() }
+enum Level { Warn }
+fn log(_: Level, _: &str) {}
 mod quest {
    #[derive(Clone, Copy, PartialEq, Eq)]
    pub enum Kind { Video, Activity, Achievement, Game, Stream, Unsupported }
+}
+mod variety {
+   #[derive(Clone)]
+   pub struct Game { pub id: u64, pub name: String }
+   #[derive(Clone, Copy, PartialEq, Eq)]
+   pub enum State { Loading, Running, Paused, Completed, Failed }
+   impl State { pub fn label(self) -> &'static str { match self {
+      Self::Loading => "Loading", Self::Running => "Running", Self::Paused => "Paused",
+      Self::Completed => "Completed", Self::Failed => "Failed",
+   } } }
+   #[derive(Clone)]
+   pub struct Snapshot {
+      pub state: State, pub name: Option<String>, pub number: usize, pub total: usize,
+      pub failed: usize, pub advice: Option<&'static str>, pub error: Option<String>,
+      pub eta_seconds: Option<u64>, pub progress: f32, pub waiting_seconds: Option<u64>, pub game_seconds: Option<u64>,
+   }
+   pub fn snapshot() -> Option<Snapshot> { None }
+   pub fn present() -> bool { false }
+   pub fn clear() {}
+   pub fn pause() {}
+   pub fn resume() {}
+   pub fn hiding_changed() {}
 }
 struct Panel { image: Option<String>, title: String, subtitle: String, progress: Option<PanelProgress>, buttons: Vec<PanelButton> }
 struct PanelProgress { value: f32, start: String, end: String }

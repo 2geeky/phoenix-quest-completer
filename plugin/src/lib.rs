@@ -29,6 +29,7 @@ use sunbird::plugin::{
       Value as CommandValue,
       ChoiceValue,
       declare_command,
+      Suggestion,
    },
    host::{
       current_user,
@@ -53,9 +54,11 @@ use sunbird::plugin::{
 
 mod achievement;
 mod cooldown;
+mod progress;
 mod quest;
 mod traffic;
 mod sessions;
+mod variety;
 
 /// How often the quest list is refetched.
 const SCAN_MS: u64 = 30_000;
@@ -80,6 +83,7 @@ enum Hook {
    Resume,
    Stop,
    Details,
+   Settings,
    Close,
 }
 
@@ -129,6 +133,41 @@ struct Options {
    )]
    hide_activity: bool,
    #[setting(
+      key = "randomDelay",
+      title = "Random Delay",
+      description = "Maximum extra delay in seconds for parallel starts and session tails (0-3600)",
+      default = 15.0
+   )]
+   random_delay: f64,
+   #[setting(
+      key = "varietyGapSeconds",
+      title = "Variety Wait Between Games",
+      description = "Seconds to wait between Variety games in each slot (0-3600). Default 20",
+      default = 20.0
+   )]
+   variety_gap_seconds: f64,
+   #[setting(
+      key = "varietySecondsPerGame",
+      title = "Variety Seconds per Game",
+      description = "Seconds per game in Variety (1-3600). Default 60. Applies to the next run. Short sessions may not earn badge credit",
+      default = 60.0
+   )]
+   variety_seconds_per_game: f64,
+   #[setting(
+      key = "varietyKnownGames",
+      title = "Variety Games Already Credited",
+      description = "Known games already credited by Discord (0-101). Use while the badge count is delayed",
+      default = 0.0
+   )]
+   variety_known_games: f64,
+   #[setting(
+      key = "varietyGameConcurrency",
+      title = "Variety Game Concurrency",
+      description = "How many Variety games run at once (1-3). Applies to the next run",
+      default = 2.0
+   )]
+   variety_game_concurrency: f64,
+   #[setting(
       key = "playSessionTail",
       title = "Play Session Tail",
       description = "Keep local Rich Presence after a game quest completes for 40-100% of this many minutes (0-8). Sends no additional progress requests. Stop clears it immediately",
@@ -173,7 +212,7 @@ struct Options {
    #[setting(
       key = "playSound",
       title = "Play Sound",
-      description = "Play a soft tone after a quest completes or fails and three ascending tones when the queue finishes",
+      description = "Play a soft tone when an activity starts, completes or fails and three ascending tones when the queue finishes",
       default = false
    )]
    play_sound: bool,
@@ -200,14 +239,47 @@ struct Active {
    progress:    i64,
    next_due:    u64,
    last_post:   u64,
+   video_suspended_at: Option<u64>,
    failures:    u32,
    done:        bool,
    completed:   bool,
    claimed:     bool,
+   /// Whether the one automatic claim attempt already settled.
+   claim_attempted: bool,
    orbs:        quest::Orbs,
    sealed:      Option<String>,
    bypass_tried: bool,
    note:        String,
+}
+
+impl Active {
+   fn video_timestamp(&self, stamp: u64) -> f64 {
+      (self.progress as f64 + (stamp.saturating_sub(self.last_post) as f64) / 1000.0)
+         .min(self.target as f64)
+   }
+
+   fn start_slot(&mut self, stamp: u64) {
+      if self.kind == quest::Kind::Video {
+         self.last_post = match self.video_suspended_at.take() {
+            Some(since) => self.last_post.saturating_add(stamp.saturating_sub(since)),
+            None => stamp,
+         };
+      }
+      self.started = true;
+   }
+
+   fn pause_slot(&mut self, stamp: u64) {
+      if self.started && self.kind == quest::Kind::Video {
+         self.video_suspended_at = Some(stamp);
+      }
+      self.started = false;
+   }
+
+   fn preserve_slot_state(&mut self, current: &Self) {
+      self.started = current.started;
+      self.video_suspended_at = current.video_suspended_at;
+      if current.video_suspended_at.is_some() { self.last_post = current.last_post; }
+   }
 }
 
 thread_local! {
@@ -223,6 +295,8 @@ thread_local! {
    static DETAILS: Cell<bool> = const { Cell::new(false) };
    static SCAN: Cell<Scan> = const { Cell::new(Scan::Idle) };
    static LAST_SCAN: Cell<u64> = const { Cell::new(0) };
+   static INITIAL_STARTS: Cell<[(usize, u64); 2]> = const { Cell::new([(0, 0); 2]) };
+   static RANDOM_STATE: Cell<u64> = const { Cell::new(0) };
    /// Expiry for the short achievement-bypass hint in the progress bar.
    static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
    static COMMAND: RefCell<Option<Vec<Command>>> = const { RefCell::new(None) };
@@ -247,12 +321,33 @@ fn jitter(span: u64) -> u64 {
    (now() / 997) % span.max(1)
 }
 
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+   reason = "finite seconds are clamped to 0..=3600")]
+fn random_delay_ms(seconds: f64) -> u64 {
+   if !seconds.is_finite() { return 0; }
+   let maximum = (seconds.clamp(0.0, 3_600.0) * 1_000.0) as u64;
+   if maximum == 0 { return 0; }
+   RANDOM_STATE.with(|state| {
+      let mut value = state.get();
+      if value == 0 { value = now() ^ current_user().unwrap_or(1) ^ 0x9e37_79b9_7f4a_7c15; }
+      value ^= value << 13;
+      value ^= value >> 7;
+      value ^= value << 17;
+      state.set(value);
+      value % (maximum + 1)
+   })
+}
+
 fn paused(id: &str, name: &str) -> bool {
    PAUSED.with_borrow(|paused| {
       paused.iter().any(|item| {
          item == id || name.to_lowercase().contains(&item.to_lowercase())
       })
    })
+}
+
+fn pause_slot_stamp() -> u64 {
+   match ENGINE.get() { Engine::Paused(since) => since, _ => now() }
 }
 
 fn skipped(id: &str) -> bool {
@@ -286,7 +381,8 @@ fn store(active: Active) {
          // A stale response must not reclaim a slot released by a quest filter.
          let started = slot.started;
          let completed = (active.completed && !slot.completed).then(|| active.id.clone());
-         let failed = (active.done && !active.completed && !slot.done).then(|| active.id.clone());
+         let failed = (active.done && !active.completed && !slot.done)
+            .then(|| format!("{} failed: {}", active.name, active.note));
          *slot = active;
          slot.started = started;
          return (completed, failed);
@@ -294,12 +390,17 @@ fn store(active: Active) {
       (None, None)
    });
    if let Some(id) = completed { sessions::completed(&id); }
-   if failed.is_some() { sessions::failed(); }
+   if let Some(reason) = failed {
+      // The panel only counts failures, so the log is where the reason lives.
+      log(Level::Warn, &reason);
+      sessions::failed();
+   }
 }
 
 fn done(id: &str, note: &str, completed: bool) {
    if !tick_active() { return; }
    let mut newly_failed = false;
+   let mut failed_name = String::new();
    let newly_completed = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(active) = active_list.iter_mut().find(|item| item.id == id) {
          let newly_completed = completed && !active.completed;
@@ -307,12 +408,14 @@ fn done(id: &str, note: &str, completed: bool) {
          active.done = true;
          active.completed |= completed;
          active.note = note.to_owned();
+         if newly_failed { failed_name = active.name.clone(); }
          return newly_completed;
       }
       false
    });
    if newly_completed { sessions::completed(id); }
    if newly_failed {
+      log(Level::Warn, &format!("{failed_name} failed: {note}"));
       if note.contains("turn off achievement bypass") {
          BYPASS_HINT_UNTIL.set(now().saturating_add(BYPASS_HINT_MS));
       }
@@ -321,6 +424,14 @@ fn done(id: &str, note: &str, completed: bool) {
 }
 
 fn status_text() -> String {
+   if let Some(run) = variety::snapshot() {
+      let mut lines = vec![title(), format!("{}/{} · {} failed", run.number, run.total, run.failed)];
+      if let Some(name) = run.name { lines.push(format!("🎮 {name}")); }
+      if let Some(advice) = run.advice { lines.push(advice.to_owned()); }
+      if let Some(error) = run.error { lines.push(error); }
+      if let Some(seconds) = run.eta_seconds { lines.push(format!("ETA: {}", estimate(seconds))); }
+      return lines.join("\n");
+   }
    ACTIVE.with_borrow(|items| {
       let queue = Queue::new(items);
       let stamp = now();
@@ -367,6 +478,9 @@ fn tick_active() -> bool {
 }
 
 fn title() -> String {
+   if let Some(run) = variety::snapshot() {
+      return format!("Phoenix Variety · {}", run.state.label());
+   }
    let state = match ENGINE.get() {
       Engine::Running => "Running",
       Engine::Paused(_) => "Paused",
@@ -473,14 +587,27 @@ fn task_line(active: &Active, stamp: u64, name: &str) -> String {
       "?".to_owned()
    };
    let mut line = format!("{label} {progress} · {name}");
-   if running() && active.kind != quest::Kind::Video && let Some(seconds) = remaining(active, stamp) {
-      line.push_str(&format!(" · {}", estimate(seconds)));
+   if running() && let Some(seconds) = remaining(active, stamp) {
+      line.push_str(&format!(" · ⌛ {seconds}s"));
    }
    line
 }
 
 fn slot_line(active: &Active, stamp: u64) -> String {
-   task_line(active, stamp, &short_name(&active.name, 256))
+   let suffix = if running() {
+      remaining(active, stamp).map(|seconds| format!(" · ⌛ {seconds}s")).unwrap_or_default()
+   } else { String::new() };
+   let prefix = format!("{} {} · ", task_label(active.kind), task_progress(active));
+   let limit = 40usize.saturating_sub(prefix.chars().count() + suffix.chars().count());
+   let name = short_name_dots(&active.name, limit.max(4));
+   format!("{prefix}{name}{suffix}")
+}
+
+fn task_progress(active: &Active) -> String {
+   if active.target > 0 {
+      let value = i128::from(active.progress.clamp(0, active.target));
+      format!("{}%", value * 100 / i128::from(active.target))
+   } else { "?".to_owned() }
 }
 
 fn short_name(name: &str, limit: usize) -> String {
@@ -490,6 +617,13 @@ fn short_name(name: &str, limit: usize) -> String {
       short.push('…');
    }
    short
+}
+
+fn short_name_dots(name: &str, limit: usize) -> String {
+   let clean = name.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>();
+   if clean.chars().count() <= limit { return clean; }
+   let keep = limit.saturating_sub(3);
+   format!("{}...", clean.chars().take(keep).collect::<String>())
 }
 
 fn scan_line(stamp: u64) -> String {
@@ -582,10 +716,10 @@ impl<'a> Queue<'a> {
    }
 }
 
-fn queue_finished(items: &[Active], claim: bool) -> bool {
+fn queue_finished(items: &[Active]) -> bool {
    let queue = Queue::new(items);
    let (left, total) = queue.counts();
-   total > 0 && left == 0 && (!claim || queue.completed.iter().all(|item| item.claimed))
+   total > 0 && left == 0
 }
 
 #[expect(
@@ -593,6 +727,9 @@ fn queue_finished(items: &[Active], claim: bool) -> bool {
    reason = "the panel bar takes a fraction of a small quest count"
 )]
 fn panel_view(active_list: &[Active]) -> Panel {
+   if let Some(run) = variety::snapshot() {
+      return variety_panel(&run);
+   }
    let expanded = DETAILS.get();
    let stamp = now();
    let queue = Queue::new(active_list);
@@ -605,13 +742,13 @@ fn panel_view(active_list: &[Active]) -> Panel {
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    let mut title = match ENGINE.get() {
-      Engine::Finished if failed == 0 => "Queue complete".to_owned(),
+      Engine::Finished if failed == 0 => "Completed".to_owned(),
       Engine::Finished => "Queue ended".to_owned(),
       Engine::Paused(_) => "Paused".to_owned(),
       Engine::Stopped => "Stopped".to_owned(),
       Engine::Running if matches!(SCAN.get(), Scan::Failed) => "Scan failed · Retry pending".to_owned(),
       Engine::Running if total == 0 && matches!(SCAN.get(), Scan::Busy) => "Scanning…".to_owned(),
-      Engine::Running if total > 0 && left == 0 => "Queue ended · Scanning…".to_owned(),
+      Engine::Running if total > 0 && left == 0 => "Completed".to_owned(),
       Engine::Running => "Running".to_owned(),
    };
    let eta = if running() && left > 0 && queue.paused.is_empty() {
@@ -637,25 +774,26 @@ fn panel_view(active_list: &[Active]) -> Panel {
          title.push_str(&format!(" · 🔒 Signups in {}:{:02}", wait / 60, wait % 60));
       }
    }
-   let button = |tag: Hook, label: &str| PanelButton {
-      tag: tag.into(),
-      label: label.to_owned(),
-      icon: None,
-      active: false,
+   let buttons = panel_buttons(ENGINE.get(), expanded);
+   let compact_state = match ENGINE.get() {
+      Engine::Running if matches!(SCAN.get(), Scan::Failed) => "scan failed · retry pending",
+      Engine::Running if total > 0 && left == 0 => "completed",
+      Engine::Running => "running",
+      Engine::Paused(_) => "paused",
+      Engine::Finished if failed == 0 => "completed",
+      Engine::Finished => "queue ended",
+      Engine::Stopped => "stopped",
    };
-   let mut buttons = vec![button(Hook::Details, if expanded { "Less" } else { "Details" })];
-   match ENGINE.get() {
-      Engine::Running => buttons.push(button(Hook::Pause, "Pause")),
-      Engine::Paused(_) => {
-         buttons.push(button(Hook::Stop, "Stop"));
-         buttons.push(button(Hook::Resume, "Resume"));
-      },
-      Engine::Stopped | Engine::Finished => buttons.push(button(Hook::Close, "Close")),
-   }
+   let compact_line = if wait > 0 && matches!(ENGINE.get(), Engine::Running) {
+      format!("{compact_state} · 🔒 Signups in {}:{:02}", wait / 60, wait % 60)
+   } else {
+      compact_state.to_owned()
+   };
+   let compact_running = matches!(ENGINE.get(), Engine::Running);
    Panel {
       image: None,
-      title: short_name(&title, PANEL_TITLE_LIMIT),
-      subtitle: lines.join("\n"),
+      title: if expanded || !compact_running { short_name(&title, PANEL_TITLE_LIMIT) } else { String::new() },
+      subtitle: if expanded { lines.join("\n") } else { compact_line },
       progress: (total > 0).then(|| PanelProgress {
          value,
          start: if failed > 0 {
@@ -665,6 +803,77 @@ fn panel_view(active_list: &[Active]) -> Panel {
          end: eta.unwrap_or_default(),
       }),
       buttons,
+   }
+}
+
+fn panel_buttons(state: Engine, expanded: bool) -> Vec<PanelButton> {
+   let button = |tag: Hook, label: &str| PanelButton {
+      tag: tag.into(),
+      label: label.to_owned(),
+      icon: None,
+      active: false,
+   };
+   let mut buttons = vec![button(Hook::Details, if expanded { "Less" } else { "Details" })];
+   match state {
+      Engine::Running => buttons.push(button(Hook::Pause, "Pause")),
+      Engine::Paused(_) => {
+         buttons.push(button(Hook::Stop, "Stop"));
+         buttons.push(button(Hook::Resume, "Resume"));
+      },
+      Engine::Stopped | Engine::Finished => buttons.push(button(Hook::Close, "Close")),
+   }
+   buttons
+}
+
+fn variety_buttons(state: Engine) -> Vec<PanelButton> {
+   let button = |tag: Hook, label: &str| PanelButton {
+      tag: tag.into(),
+      label: label.to_owned(),
+      icon: None,
+      active: false,
+   };
+   let mut buttons = vec![button(Hook::Settings, "Settings")];
+   match state {
+      Engine::Running => buttons.push(button(Hook::Pause, "Pause")),
+      Engine::Paused(_) => {
+         buttons.push(button(Hook::Stop, "Stop"));
+         buttons.push(button(Hook::Resume, "Resume"));
+      },
+      Engine::Stopped | Engine::Finished => buttons.push(button(Hook::Close, "Close")),
+   }
+   buttons
+}
+
+fn variety_panel(run: &variety::Snapshot) -> Panel {
+   let expanded = DETAILS.get();
+   let state = match run.state {
+      variety::State::Running | variety::State::Loading => Engine::Running,
+      variety::State::Paused => Engine::Paused(0),
+      variety::State::Completed | variety::State::Failed => Engine::Finished,
+   };
+   let mut footer = format!("{}/{}", run.number, run.total);
+   if run.failed > 0 { footer.push_str(&format!(" · {} failed", run.failed)); }
+   if let Some(advice) = run.advice { footer.push_str(&format!(" · {advice}")); }
+   footer = short_name_dots(&footer, if expanded { 72 } else { 34 });
+   let state_line = format!("variety · {}", run.state.label().to_lowercase());
+   let detail = run.waiting_seconds.map(|seconds| format!("⌛ Waiting · {seconds}s"))
+      .or_else(|| run.name.as_ref().map(|name| {
+         let suffix = run.game_seconds.map(|seconds| format!(" · ⌛ {seconds}s")).unwrap_or_default();
+         let limit = 40usize.saturating_sub(4 + suffix.chars().count());
+         format!("🎮 {}{suffix}", short_name_dots(name, limit.max(4)))
+      }))
+      .unwrap_or_default();
+   Panel {
+      image: None,
+      title: state_line,
+      subtitle: detail,
+      progress: Some(PanelProgress {
+         value: run.progress,
+         start: footer,
+         end: if run.state == variety::State::Paused { String::new() }
+            else { run.eta_seconds.map(estimate).unwrap_or_default() },
+      }),
+      buttons: variety_buttons(state),
    }
 }
 
@@ -687,7 +896,9 @@ fn panel_progress_value(active_list: &[Active]) -> f32 {
 }
 
 fn draw_panel() {
-   let visible = ENGINE.get() != Engine::Stopped || now() < PREVIEW_UNTIL.get();
+   let visible = ENGINE.get() != Engine::Stopped
+      || variety::present()
+      || now() < PREVIEW_UNTIL.get();
    if !visible && !PANEL_SHOWN.get() {
       return;
    }
@@ -708,19 +919,31 @@ fn draw_panel() {
 }
 
 fn start() {
+   if variety::present() {
+      variety::resume();
+      draw_panel();
+      return;
+   }
    if ACCOUNT.get().is_none() { ACCOUNT.set(current_user()); }
    match ENGINE.replace(Engine::Running) {
       Engine::Paused(since) => {
          let elapsed = now().saturating_sub(since);
+         INITIAL_STARTS.update(|mut lanes| {
+            for (count, due) in &mut lanes { if *count > 0 { *due = due.saturating_add(elapsed); } }
+            lanes
+         });
          ACTIVE.with_borrow_mut(|items| {
             for item in items {
                // Paused time earns no video progress.
-               item.last_post = item.last_post.saturating_add(elapsed);
+               if item.video_suspended_at.is_none() {
+                  item.last_post = item.last_post.saturating_add(elapsed);
+               }
                item.next_due = item.next_due.saturating_add(elapsed);
             }
          });
       },
       Engine::Finished => {
+         INITIAL_STARTS.set([(0, 0); 2]);
          // A new run starts from the server's current uncompleted quests.
          // Terminal entries from the previous run must not inflate its count.
          ACTIVE.set(Vec::new());
@@ -729,6 +952,7 @@ fn start() {
          BYPASS_HINT_UNTIL.set(0);
       },
       Engine::Stopped => {
+         INITIAL_STARTS.set([(0, 0); 2]);
          DETAILS.set(true);
          LAST_SCAN.set(0);
          BYPASS_HINT_UNTIL.set(0);
@@ -740,6 +964,11 @@ fn start() {
 }
 
 fn pause_queue() {
+   if variety::present() {
+      variety::pause();
+      draw_panel();
+      return;
+   }
    if running() {
       ENGINE.set(Engine::Paused(now()));
       CANCELLED.set(true);
@@ -753,12 +982,14 @@ fn stop() {
    ENGINE.set(Engine::Stopped);
    CANCELLED.set(true);
    sessions::clear();
+   variety::clear();
    PREVIEW_UNTIL.set(0);
    ACTIVE.set(Vec::new());
    PAUSED.set(Vec::new());
    SKIPPED.set(Vec::new());
    STREAM_KEY.set(None);
    LAST_SCAN.set(0);
+   INITIAL_STARTS.set([(0, 0); 2]);
    SCAN.set(Scan::Idle);
    BYPASS_HINT_UNTIL.set(0);
    draw_panel();
@@ -784,6 +1015,30 @@ async fn quest_types() -> Result<String, String> {
       .map(|task| task.key);
    let summary = unsupported_summary(keys);
    Ok(if summary.is_empty() { "0 unsupported quests".to_owned() } else { summary })
+}
+
+fn variety_busy() -> bool {
+   variety::snapshot().is_some_and(|run|
+      matches!(run.state, variety::State::Loading | variety::State::Running | variety::State::Paused))
+}
+
+async fn start_variety(mode: variety::StartMode) -> String {
+   if !matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) || variety_busy() {
+      return "Stop or close the current run before starting Variety".to_owned();
+   }
+   stop();
+   ACCOUNT.set(current_user());
+   DETAILS.set(true);
+   let options = Options::load();
+   let result = variety::start(options.variety_seconds_per_game, options.variety_gap_seconds, options.variety_game_concurrency, mode).await;
+   draw_panel();
+   match result {
+      Ok(()) => match mode {
+         variety::StartMode::Fresh => "Variety started a fresh 0/101 run".to_owned(),
+         variety::StartMode::Resume => "Variety resumed with the remaining distinct games".to_owned(),
+      },
+      Err(error) => format!("Variety: {error}"),
+   }
 }
 
 async fn refresh() -> Result<bool, String> {
@@ -850,10 +1105,12 @@ async fn refresh() -> Result<bool, String> {
                progress: 0,
                next_due: u64::MAX,
                last_post: stamp,
+               video_suspended_at: None,
                failures: 0,
                done: false,
                completed: quest.completed,
                claimed: false,
+               claim_attempted: false,
                orbs: quest.orbs,
                sealed: quest.sealed.clone(),
                bypass_tried: false,
@@ -941,10 +1198,12 @@ async fn refresh() -> Result<bool, String> {
             progress,
             next_due: stamp + 1_500 + (index as u64 % 3) * 1_200,
             last_post: stamp,
+            video_suspended_at: None,
             failures: 0,
             done: quest.completed,
             completed: quest.completed,
             claimed: quest.claimed,
+            claim_attempted: false,
             orbs: quest.orbs,
             sealed: quest.sealed.clone(),
             bypass_tried: false,
@@ -957,6 +1216,13 @@ async fn refresh() -> Result<bool, String> {
       }
    }
    LAST_SCAN.set(stamp);
+   ACTIVE.with_borrow(|current| {
+      for item in &mut active_list {
+         if let Some(latest) = current.iter().find(|latest| latest.id == item.id) {
+            item.preserve_slot_state(latest);
+         }
+      }
+   });
    ACTIVE.set(active_list);
    for id in newly_completed { sessions::completed(&id); }
    let queued = ACTIVE.with_borrow(Vec::len);
@@ -982,10 +1248,16 @@ async fn claim_done() {
       active_list
          .iter()
          .filter(|item| item.done && item.completed && !item.claimed)
+         .filter(|item| !item.claim_attempted)
          .cloned()
          .collect::<Vec<_>>()
    });
    for active in pending {
+      ACTIVE.with_borrow_mut(|active_list| {
+         if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
+            item.claim_attempted = true;
+         }
+      });
       let quest = quest::Quest {
          id: active.id.clone(),
          name: active.name.clone(),
@@ -1012,16 +1284,16 @@ async fn claim_done() {
             }
          },
          Ok(claim) if claim.captcha => {
-            done(&active.id, "claim needs a captcha", true);
+            done(&active.id, "claim needs a captcha", false);
          },
          Ok(claim) => {
             done(
                &active.id,
                claim.message.as_deref().unwrap_or("claim failed"),
-               true,
+              false,
             );
          },
-         Err(err) => done(&active.id, &err, true),
+         Err(err) => done(&active.id, &err, false),
       }
    }
 }
@@ -1154,14 +1426,14 @@ async fn process(index: usize, stamp: u64) {
    match active.kind {
       quest::Kind::Game => play_game(active, stamp).await,
       quest::Kind::Video => {
-         let timestamp = (active.progress as f64
-            + (stamp.saturating_sub(active.last_post) as f64) / 1000.0)
-            .min(active.target as f64);
+         let timestamp = active.video_timestamp(stamp);
          if options.verbose {
             log(Level::Info, &format!("video {} at {timestamp:.1}s", active.name));
          }
          let result = quest::video(&active.id, &active.key, timestamp).await;
-         if !tick_active() { return; }
+         if !tick_active() || paused(&active.id, &active.name)
+            || !ACTIVE.with_borrow(|items| items.iter().any(|item| item.id == active.id && item.started))
+         { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
@@ -1391,6 +1663,14 @@ fn lane_limit(value: f64, cap: usize) -> usize {
    }
 }
 
+fn initial_start_allowed(lane: (usize, u64), limit: usize, stamp: u64) -> bool {
+   lane.0 == 0 || lane.0 >= limit || stamp >= lane.1
+}
+
+fn record_initial_start(lane: &mut (usize, u64), limit: usize, stamp: u64, extra: u64) {
+   if lane.0 < limit { *lane = (lane.0 + 1, stamp.saturating_add(45_000).saturating_add(extra)); }
+}
+
 async fn tick() {
    let stamp = now();
    let mut settled_scan = false;
@@ -1410,8 +1690,9 @@ async fn tick() {
    }
    claim_done().await;
    if !tick_active() { return; }
+   let stamp = now();
    let options = Options::load();
-   if settled_scan && ACTIVE.with_borrow(|items| queue_finished(items, options.try_to_claim_reward)) {
+   if settled_scan && ACTIVE.with_borrow(|items| queue_finished(items)) {
       ENGINE.set(Engine::Finished);
       sessions::clear();
       draw_panel();
@@ -1420,6 +1701,8 @@ async fn tick() {
    let video_limit = lane_limit(options.video_concurrency, MAX_VIDEO_CONCURRENCY);
    let game_limit = lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY);
    let mut jobs: Vec<Job> = Vec::new();
+   let mut starts = 0;
+   let mut initial = INITIAL_STARTS.get();
    ACTIVE.with_borrow_mut(|active_list| {
       // A quest holds its lane slot until it settles, as upstream's lanes do,
       // so the limit is the number of quests in flight, not the number of
@@ -1462,18 +1745,21 @@ async fn tick() {
             } else {
                &mut free_game
             };
-            if *free == 0 {
-               continue;
-            }
+            if *free == 0 { continue; }
+            let lane = usize::from(active.kind != quest::Kind::Video);
+            let limit = if lane == 0 { video_limit } else { game_limit };
+            if !initial_start_allowed(initial[lane], limit, stamp) { continue; }
+            record_initial_start(&mut initial[lane], limit, stamp, random_delay_ms(options.random_delay));
             *free -= 1;
-            active.started = true;
+            active.start_slot(stamp);
+            starts += 1;
          }
          jobs.push(Box::pin(process(index, stamp)));
       }
    });
-   if !jobs.is_empty() {
-      draw_panel();
-   }
+   INITIAL_STARTS.set(initial);
+   for _ in 0..starts { sessions::started(); }
+   if !jobs.is_empty() { draw_panel(); }
    join_all(jobs).await;
 }
 
@@ -1484,7 +1770,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.2.0",
+   version: "0.3.3",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1493,7 +1779,7 @@ struct PhoenixQuests;
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
       ACCOUNT.set(current_user());
-      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "pause", "resume"]
+      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "variety", "pause", "resume"]
          .into_iter()
          .map(|name| OptionChoice {
             name:  name.to_owned(),
@@ -1511,9 +1797,10 @@ impl Plugin for PhoenixQuests {
          },
          CommandOption {
             name:        "quest".to_owned(),
-            description: "Quest ID or name for pause and resume".to_owned(),
+            description: "Quest ID or name for pause and resume; enter resume for Variety".to_owned(),
             kind:        OptionKind::Text,
             required:    false,
+            autocomplete: true,
             ..Default::default()
          },
       ]);
@@ -1563,7 +1850,9 @@ impl Plugin for PhoenixQuests {
       }
       loop {
          sleep(1_000).await;
-         if running() {
+         if variety::present() {
+            variety::tick().await;
+         } else if running() {
             CANCELLED.set(false);
             tick().await;
          }
@@ -1580,18 +1869,31 @@ impl Plugin for PhoenixQuests {
       for argument in arguments {
          match (argument.name.as_str(), argument.value) {
             ("action", CommandValue::Text(text)) => action = text,
-            ("quest", CommandValue::Text(text)) => target = text,
+            ("resume" | "quest", CommandValue::Text(text)) => target = text,
             _ => {},
          }
       }
       match action.trim().to_lowercase().as_str() {
          "start" => {
+            if variety::snapshot().is_some_and(|run|
+               matches!(run.state, variety::State::Completed | variety::State::Failed))
+            {
+               return Outcome::Reply(start_variety(variety::StartMode::Fresh).await);
+            }
             start();
-            Outcome::Reply("Phoenix Quests started".to_owned())
+            Outcome::Reply(title())
          },
          "stop" => {
             stop();
             Outcome::Reply("Phoenix Quests stopped".to_owned())
+         },
+         "variety" => {
+            let mode = if target.trim().eq_ignore_ascii_case("resume") {
+               variety::StartMode::Resume
+            } else {
+               variety::StartMode::Fresh
+            };
+            Outcome::Reply(start_variety(mode).await)
          },
          "status" => Outcome::Reply(status_text()),
          "types" => Outcome::Reply(match quest_types().await {
@@ -1623,6 +1925,7 @@ impl Plugin for PhoenixQuests {
             }
             let needle = target.trim().to_owned();
             PAUSED.with_borrow_mut(|paused| paused.push(needle.clone()));
+            let stamp = pause_slot_stamp();
             ACTIVE.with_borrow_mut(|active_list| {
                for active in active_list {
                   if !active.done
@@ -1632,7 +1935,7 @@ impl Plugin for PhoenixQuests {
                            .to_lowercase()
                            .contains(&needle.to_lowercase()))
                   {
-                     active.started = false;
+                     active.pause_slot(stamp);
                   }
                }
             });
@@ -1642,7 +1945,7 @@ impl Plugin for PhoenixQuests {
          },
          "resume" => {
             if target.trim().is_empty() {
-               if matches!(ENGINE.get(), Engine::Paused(_)) { start(); }
+               if matches!(ENGINE.get(), Engine::Paused(_)) || variety::present() { start(); }
                return Outcome::Reply(title());
             }
             PAUSED.with_borrow_mut(|paused| {
@@ -1652,9 +1955,30 @@ impl Plugin for PhoenixQuests {
             Outcome::Reply(format!("Resumed {}", target.trim()))
          },
          _ => Outcome::Reply(
-            "usage: /orion or /phoenix start | stop | status | preview | types | debug | pause [quest] | resume [quest]"
+            "usage: /orion or /phoenix start | stop | status | preview | types | debug | variety [resume] | pause [quest] | resume [quest]"
                .to_owned(),
          ),
+      }
+   }
+
+   async fn option_suggestions(
+      _tag: Hook,
+      invocation: Invocation,
+      option: String,
+      typed: String,
+      _place: Place,
+   ) -> Vec<Suggestion> {
+      if option != "quest" || !invocation.arguments.iter().any(|argument|
+         argument.name == "action"
+            && matches!(&argument.value, OptionValue::Text(value) if value.eq_ignore_ascii_case("variety")))
+      {
+         return Vec::new();
+      }
+      let typed = typed.trim().to_lowercase();
+      if "resume".starts_with(&typed) {
+         vec![Suggestion { label: "Resume".to_owned(), value: "resume".to_owned() }]
+      } else {
+         Vec::new()
       }
    }
 
@@ -1673,7 +1997,7 @@ impl Plugin for PhoenixQuests {
       // A delayed startup notification can name the account we already use.
       let previous = ACCOUNT.replace(Some(user));
       if previous.is_none() || previous == Some(user) { return; }
-      let had_queue = !matches!(ENGINE.get(), Engine::Stopped);
+      let had_queue = !matches!(ENGINE.get(), Engine::Stopped) || variety::present();
       stop();
       if had_queue {
          toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
@@ -1683,6 +2007,7 @@ impl Plugin for PhoenixQuests {
    async fn setting_changed(key: OptionsKey, _options: Options) {
       if key == OptionsKey::HideActivity {
          sessions::hiding_changed();
+         variety::hiding_changed();
          sessions::sync().await;
       }
    }
@@ -1692,10 +2017,17 @@ impl Plugin for PhoenixQuests {
          return;
       }
       match tag {
+         Hook::Settings => {
+            toast("Open Plugins and select Phoenix Quests settings");
+         },
          Hook::Details => {
             DETAILS.set(!DETAILS.get());
             draw_panel();
          },
+         Hook::Close if variety::snapshot().is_some_and(|run|
+            matches!(run.state, variety::State::Completed | variety::State::Failed)) => stop(),
+         Hook::Stop if variety::snapshot().is_some_and(|run| run.state == variety::State::Paused) => stop(),
+         Hook::Resume if variety::snapshot().is_some_and(|run| run.state == variety::State::Paused) => start(),
          Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
             stop();
          },
@@ -1722,14 +2054,98 @@ impl Plugin for PhoenixQuests {
 
 #[cfg(test)]
 mod regression_tests {
+   #[test]
+   fn video_clock_excludes_queue_and_single_quest_pause() {
+      let mut video = pending("Video", quest::Kind::Video, 300, false);
+      video.last_post = 1_000;
+      video.start_slot(46_000);
+      assert_eq!(video.video_timestamp(46_000), 0.0);
+      video.progress = 30;
+      video.last_post = 76_000;
+      video.pause_slot(81_000);
+      video.start_slot(201_000);
+      assert_eq!(video.video_timestamp(201_000), 35.0);
+   }
+
+   #[test]
+   fn pausing_one_video_during_queue_pause_does_not_count_queue_pause_time() {
+      let mut video = pending("Video", quest::Kind::Video, 300, true);
+      video.progress = 30;
+      video.last_post = 1_000;
+      ENGINE.set(Engine::Paused(6_000));
+      CLOCK.set(30_000);
+      video.pause_slot(pause_slot_stamp());
+      ACTIVE.set(vec![video]);
+      CLOCK.set(120_000);
+      start();
+      ACTIVE.with_borrow_mut(|items| {
+         items[0].start_slot(126_000);
+         assert_eq!(items[0].video_timestamp(126_000), 35.0);
+      });
+   }
+
+   #[test]
+   fn scan_keeps_a_pause_requested_while_enrollment_is_pending() {
+      let mut current = pending("Video", quest::Kind::Video, 300, true);
+      current.last_post = 1_000;
+      let mut scanned = current.clone();
+      current.pause_slot(6_000);
+      scanned.preserve_slot_state(&current);
+      assert!(!scanned.started);
+      assert_eq!(scanned.video_suspended_at, Some(6_000));
+      scanned.start_slot(126_000);
+      assert_eq!(scanned.video_timestamp(126_000), 5.0);
+   }
+
+   #[test]
+   fn queue_pause_does_not_double_count_a_single_quest_pause() {
+      let mut video = pending("Video", quest::Kind::Video, 300, true);
+      video.progress = 30;
+      video.last_post = 1_000;
+      video.pause_slot(6_000);
+      ACTIVE.set(vec![video]);
+      ENGINE.set(Engine::Paused(20_000));
+      CLOCK.set(120_000);
+      start();
+      ACTIVE.with_borrow_mut(|items| {
+         items[0].start_slot(126_000);
+         assert_eq!(items[0].video_timestamp(126_000), 35.0);
+      });
+   }
+
+   #[test]
+   fn random_delay_stays_bounded_and_can_vary() {
+      RANDOM_STATE.set(1);
+      assert_eq!(random_delay_ms(0.0), 0);
+      assert_eq!(random_delay_ms(f64::NAN), 0);
+      let samples: Vec<_> = (0..20).map(|_| random_delay_ms(15.0)).collect();
+      assert!(samples.iter().all(|value| *value <= 15_000));
+      assert!(samples.iter().any(|value| *value != samples[0]));
+   }
+
+   #[test]
+   fn initial_parallel_starts_are_spaced_only_until_slots_are_filled() {
+      let mut lane = (0, 0);
+      assert!(initial_start_allowed(lane, 3, 1_000));
+      record_initial_start(&mut lane, 3, 1_000, 7_000);
+      assert!(!initial_start_allowed(lane, 3, 52_999));
+      assert!(initial_start_allowed(lane, 3, 53_000));
+      record_initial_start(&mut lane, 3, 53_000, 15_000);
+      assert!(!initial_start_allowed(lane, 3, 112_999));
+      assert!(initial_start_allowed(lane, 3, 113_000));
+      record_initial_start(&mut lane, 3, 113_000, 0);
+      assert!(initial_start_allowed(lane, 3, 113_000));
+   }
+
    use super::*;
 
    fn item(id: &str, kind: quest::Kind, completed: bool) -> Active {
       Active {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, progress: 0,
-         next_due: 0, last_post: 0, failures: 0, done: true, completed,
+         next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
          claimed: false, orbs: quest::Orbs::default(), sealed: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
+         claim_attempted: false,
       }
    }
 
@@ -1773,7 +2189,7 @@ mod regression_tests {
       for expanded in [false, true] {
          DETAILS.set(expanded);
          let panel = panel_view(&tasks);
-         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 …" } else { "Running" });
+         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 …" } else { "" });
          assert!(!panel.subtitle.contains("boosted"));
       }
       ACTIVE.set(tasks);
@@ -1800,22 +2216,22 @@ mod regression_tests {
       LAST_SCAN.set(now());
       ACTIVE.set(tasks.to_vec());
       let status = status_text();
-      assert!(status.contains("ACTIVE\n🍿 0% · First\n🍿 50% · Second\n🎮 0% · Third · ~3m"));
+      assert!(status.contains("ACTIVE\n🍿 0% · First · ⌛ 120s\n🍿 50% · Second · ⌛ 60s\n🎮 0% · Third · ⌛ 180s"));
       assert!(status.contains("QUEUED\n🍿 Waiting\nActivity Fourth"));
       assert!(!status.contains("FAILED"));
       let panel = panel_view(&tasks);
       assert_eq!(panel.title, "Running · 🍿 2/2 · 🎮 1/1");
       assert_eq!(panel.subtitle, concat!(
-         "🎮 0% · Third · ~3m\n",
-         "🍿 0% · First\n",
-         "🍿 50% · Second"
+         "🎮 0% · Third · ⌛ 180s\n",
+         "🍿 0% · First · ⌛ 120s\n",
+         "🍿 50% · Second · ⌛ 60s"
       ));
       assert_eq!(panel.buttons[1].label, "Pause");
       let videos = panel_view(&tasks[..3]);
       assert_eq!(videos.progress.unwrap().end, "~4m");
       DETAILS.set(false);
       let compact = panel_view(&tasks);
-      assert_eq!(compact.subtitle, "");
+      assert_eq!(compact.subtitle, "running");
       assert_eq!(compact.progress.unwrap().end, "~5m");
       assert_eq!(compact.buttons[0].label, "Details");
       assert_eq!(compact.buttons[1].label, "Pause");
@@ -1853,11 +2269,12 @@ mod regression_tests {
       PAUSED.set(vec!["paused".to_owned()]);
       ENGINE.set(Engine::Running);
       let panel = panel_view(&tasks);
-      assert_eq!(panel.title, "Running");
+      assert_eq!(panel.title, "");
       let bar = panel.progress.unwrap();
       assert_eq!(bar.start, "1/3 · 1 failed");
       assert_eq!(bar.end, "");
-      assert!(panel_view(&tasks[1..]).title.starts_with("Queue ended"));
+      assert_eq!(panel_view(&tasks[1..]).title, "");
+      assert_eq!(panel_view(&tasks[1..]).subtitle, "completed");
    }
 
    #[test]
@@ -1891,7 +2308,7 @@ mod regression_tests {
       assert!(!running() && PANEL_SHOWN.get() && !tick_active());
       let compact = ACTIVE.with_borrow(|items| panel_view(items));
       assert_eq!(compact.title, "Paused");
-      assert_eq!(compact.subtitle, "");
+      assert_eq!(compact.subtitle, "paused");
       assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
          ["Details", "Stop", "Resume"]);
       press(Hook::Details);
@@ -1958,16 +2375,17 @@ mod regression_tests {
       SCAN.set(Scan::Busy);
       let panel = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
       assert_eq!(panel.title, "Running · 🍿 1/2 · 🎮 0/1");
-      assert_eq!(panel.subtitle, "🍿 0% · Clip\n🔒 Signups in 14:31");
+      assert_eq!(panel.subtitle, "🍿 0% · Clip · ⌛ 120s\n🔒 Signups in 14:31");
       DETAILS.set(false);
       let compact = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
-      assert_eq!(compact.title, "Running · 🔒 Signups in 14:31");
-      assert!(compact.subtitle.is_empty());
+      assert_eq!(compact.title, "");
+      assert_eq!(compact.subtitle, "running · 🔒 Signups in 14:31");
       assert!(!panel.subtitle.contains("Enrolled quests"));
       SCAN.set(Scan::Failed);
       LAST_SCAN.set(now());
       cooldown::record(7, now()).unwrap();
-      assert_eq!(panel_view(&[]).title, "Scan failed · Retry pending");
+      assert_eq!(panel_view(&[]).title, "");
+      assert_eq!(panel_view(&[]).subtitle, "scan failed · retry pending");
    }
 
    #[test]
@@ -1990,10 +2408,12 @@ mod regression_tests {
       let mut task = pending("Sample", quest::Kind::Game, 120, true);
       for name in ["i".repeat(60), "W".repeat(60), "界".repeat(256)] {
          task.name = name;
-         assert_eq!(slot_line(&task, now()), format!("🎮 0% · {} · ~2m", task.name));
+         let line = slot_line(&task, now());
+         assert!(line.starts_with("🎮 0% · ") && line.ends_with(" · ⌛ 120s"));
+         assert!(line.chars().count() <= 40);
       }
       task.name.push('尾');
-      assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}… · ~2m", "界".repeat(256)));
+      assert!(slot_line(&task, now()).ends_with(" · ⌛ 120s"));
       ACTIVE.set(vec![task]);
       assert!(status_text().contains("界尾"));
    }
@@ -2133,22 +2553,21 @@ mod regression_tests {
       TEST_USER.set(Some(44));
       cooldown::record(44, 61_000).unwrap();
       ENGINE.set(Engine::Running);
-      assert!(panel_view(&[]).title.contains("🔒 Signups in 1:00"));
+      assert_eq!(panel_view(&[]).subtitle, "running · 🔒 Signups in 1:00");
       TEST_USER.set(None);
    }
 
    #[test]
-   fn completion_requires_terminal_work_and_claims_when_enabled() {
+   fn completion_requires_terminal_work_not_reward_claims() {
       let mut tasks = vec![item("Done", quest::Kind::Video, true)];
-      assert!(!queue_finished(&[], false));
-      assert!(queue_finished(&tasks, false));
-      assert!(!queue_finished(&tasks, true));
+      assert!(!queue_finished(&[]));
+      assert!(queue_finished(&tasks));
       tasks[0].claimed = true;
-      assert!(queue_finished(&tasks, true));
+      assert!(queue_finished(&tasks));
       tasks.push(pending("Waiting", quest::Kind::Game, 60, false));
-      assert!(!queue_finished(&tasks, true));
+      assert!(!queue_finished(&tasks));
       PAUSED.set(vec!["waiting".to_owned()]);
-      assert!(!queue_finished(&tasks, true));
+      assert!(!queue_finished(&tasks));
    }
 
    #[test]
@@ -2183,6 +2602,56 @@ mod regression_tests {
       assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed");
    }
 
+   fn variety_view(state: variety::State) -> variety::Snapshot {
+      variety::Snapshot {
+         state, name: Some("Game 3".to_owned()), number: 3, total: 101,
+         failed: 0, advice: None, error: None, eta_seconds: Some(5_900), progress: 0.02,
+         waiting_seconds: None, game_seconds: Some(60),
+      }
+   }
+
+   #[test]
+   fn variety_third_game_uses_quest_controls_and_current_number() {
+      let run = variety_view(variety::State::Running);
+      DETAILS.set(true);
+      let panel = variety_panel(&run);
+      assert_eq!(panel.title, "variety · running");
+      assert_eq!(panel.subtitle, "🎮 Game 3 · ⌛ 60s");
+      assert_eq!(panel.progress.as_ref().unwrap().start, "3/101");
+      assert_eq!(panel.progress.as_ref().unwrap().end, "~1h 39m");
+      assert_eq!(panel.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Pause"]);
+      DETAILS.set(false);
+      let compact = variety_panel(&run);
+      assert_eq!(compact.title, "variety · running");
+      assert_eq!(compact.subtitle, "🎮 Game 3 · ⌛ 60s");
+      assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Pause"]);
+   }
+
+   #[test]
+   fn variety_pause_and_terminal_controls_match_quests() {
+      DETAILS.set(true);
+      let paused = variety_panel(&variety_view(variety::State::Paused));
+      assert_eq!(paused.title, "variety · paused");
+      assert!(paused.progress.unwrap().end.is_empty());
+      assert_eq!(paused.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Stop", "Resume"]);
+      let mut view = variety_view(variety::State::Completed);
+      view.number = 101;
+      view.eta_seconds = Some(0);
+      let completed = variety_panel(&view);
+      assert_eq!(completed.title, "variety · completed");
+      assert_eq!(completed.progress.unwrap().start, "101/101");
+      assert_eq!(completed.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Close"]);
+   }
+
+   #[test]
+   fn variety_failure_footer_includes_actionable_advice() {
+      let mut view = variety_view(variety::State::Running);
+      view.failed = 1;
+      view.advice = Some("Check Discord connection; retry failed games");
+      let panel = variety_panel(&view);
+      assert_eq!(panel.progress.unwrap().start, "3/101 · 1 failed · Check Discor...");
+   }
+
    #[test]
    fn panel_progress_tracks_partial_work() {
       let mut task = pending("partial video", quest::Kind::Video, 120, true);
@@ -2209,7 +2678,7 @@ mod regression_tests {
       PAUSED.set(Vec::new());
       let panel = ACTIVE.with_borrow(|items| panel_view(items));
       ENGINE.set(Engine::Finished);
-      assert_eq!(ACTIVE.with_borrow(|items| panel_view(items)).title, "Queue complete");
+      assert_eq!(ACTIVE.with_borrow(|items| panel_view(items)).title, "Completed");
       assert!(!panel.subtitle.contains("unsupported"));
       let status = status_text();
       for key in ["PLAY_ON_CONSOLE", "STREAM_ON_DESKTOP", "UNKNOWN_TASK"] {

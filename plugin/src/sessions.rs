@@ -186,10 +186,14 @@ fn cue(sound: Sound) {
    }
 }
 
+pub fn started() { cue(Sound::Complete); }
+
 pub fn completed(id: &str) {
    COMPLETED.set(true);
    QUEUE_NOTIFIED.set(false);
-   let tail = tail_ms(Options::load().play_session_tail, jitter(61));
+   let options = Options::load();
+   let tail = tail_ms(options.play_session_tail, jitter(61));
+   let tail = if tail == 0 { 0 } else { tail.saturating_add(crate::random_delay_ms(options.random_delay)) };
    PLAYING.with_borrow_mut(|items| {
       if tail == 0 { items.remove(id); }
       else if let Some(item) = items.get_mut(id) { item.tail_until = Some(now().saturating_add(tail)); }
@@ -201,6 +205,17 @@ pub fn completed(id: &str) {
 /// this optional, just like completion sounds.
 pub fn failed() {
    cue(Sound::Complete);
+}
+
+/// Soft cue for a failed Variety title. It follows the same Play Sound setting
+/// as ordinary quest failures.
+pub fn variety_failed() {
+   cue(Sound::Complete);
+}
+
+/// Terminal cue after the Variety run reaches its final selected title.
+pub fn variety_finished() {
+   cue(Sound::QueueComplete);
 }
 
 fn has_game() -> bool {

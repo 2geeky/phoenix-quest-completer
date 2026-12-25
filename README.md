@@ -27,6 +27,7 @@ Local RPC presence and quest progress are separate. The plugin does not inject n
 3. Review the [settings and their defaults](docs/USAGE.md#settings) before starting. Automatic enrollment is enabled by default.
 4. Use `/phoenix preview` to view the panel without starting the engine.
 5. Use `/orion start` to start. Select **Pause** on the panel, then **Resume** to continue or **Stop** to clear the queue.
+6. Use `/orion variety` to start a fresh `0/101` Variety run. Set the `quest` option to `resume` to continue saved account progress.
 
 Both `/orion` and `/phoenix` run the same commands. `/orion` remains available for compatibility. Auto-start and automatic reward claims are off by default.
 
@@ -34,6 +35,8 @@ Both `/orion` and `/phoenix` run the same commands. `/orion` remains available f
 
 - [Build and test](docs/BUILDING.md): toolchain, host checkout, build output, and regression suites.
 - [Use the plugin](docs/USAGE.md): commands, settings, panel behavior, and troubleshooting.
+- [Glossary](GLOSSARY.md): terms used by Phoenix Quests.
+- [Panel states](docs/PANEL-STATES.md): ASCII layouts for queue and variety states.
 - [Architecture](docs/ARCHITECTURE.md): modules, scheduler, REST traffic, host resources, and failure limits.
 - [Contribute](CONTRIBUTING.md): change scope, validation, and bug reports.
 - [Credits](docs/CREDITS.md): source lineage and the scope of each contribution.

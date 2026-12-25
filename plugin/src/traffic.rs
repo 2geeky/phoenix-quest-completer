@@ -98,7 +98,7 @@ pub async fn send_json(
    })
    .await
    .map_err(|err| err.name().to_owned())?;
-   remember_cooldown(&response);
+   remember_cooldown(path, &response);
    Ok(response)
 }
 
@@ -126,7 +126,7 @@ pub async fn send_once(
    })
    .await
    .map_err(|err| err.name().to_owned())?;
-   remember_cooldown(&response);
+   remember_cooldown(path, &response);
    Ok(response)
 }
 
@@ -138,12 +138,22 @@ pub fn cooldown(response: &Response) -> Option<u64> {
       .and_then(cooldown_ms)
 }
 
-/// A rate limit applies to the whole write bucket. Hold the next slot until
-/// Discord's deadline so another task does not immediately repeat the write.
-fn remember_cooldown(response: &Response) {
-   if response.status != 429 {
+/// Hold the next slot until Discord's deadline so another task does not
+/// immediately repeat a rejected write. Enrollment has its own bucket, and the
+/// scan keeps that deadline per account: unless Discord calls the limit global,
+/// it must not hold claims or progress for the quests already enrolled.
+fn remember_cooldown(path: &str, response: &Response) {
+   if response.status != 429 || (path.ends_with("/enroll") && !global(response)) {
       return;
    }
    let wait_ms = cooldown(response).unwrap_or(DEFAULT_COOLDOWN_MS);
    BLOCKED_UNTIL.set(BLOCKED_UNTIL.get().max(now().saturating_add(wait_ms)));
+}
+
+/// Whether a 429 covers every route and not only the one that was written.
+fn global(response: &Response) -> bool {
+   Value::parse(&response.body)
+      .and_then(|body| body.get("global"))
+      .and_then(|value| value.boolean())
+      == Some(true)
 }

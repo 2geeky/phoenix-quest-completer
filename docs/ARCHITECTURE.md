@@ -29,6 +29,7 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [traffic.rs](../plugin/src/traffic.rs) | Shared pacing, retries, rate-limit delay parsing, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
 | [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host account-bound session resources and sound. |
+| [variety.rs](../plugin/src/variety.rs) | Detectable-games catalog parsing, loading, per-run shuffling, and fresh or resumed progress for `/orion variety`. | Host generic HTTP and JSON. |
 | [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
 
 The SDK is the plugin crate's only direct dependency. The host defines the imported interfaces and generates the bindings.
@@ -91,7 +92,7 @@ A quest can offer several tasks. `quest::pick` selects one in this order:
 
 The engine has separate video and game lanes. Activity and achievement tasks share game lanes with desktop play. A started quest keeps its lane while waiting for its next request. Completion, failure, a per-quest pause or Stop frees the slot. A global pause preserves the slot assignment.
 
-The engine polls ready jobs together through a small future join loop. Shared request pacing still applies across lanes. The settings define concurrency limits, with engine-side clamping.
+The engine polls ready jobs together through a small future join loop. Shared request pacing still applies across lanes. Initial starts in each lane are spaced by 45 seconds plus a bounded random delay. Later replacements use free slots without that startup spacing. The settings define concurrency limits, with engine-side clamping.
 
 | Operation | Nominal cadence |
 | --- | --- |
@@ -128,7 +129,7 @@ All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-
 
 `send_json` makes up to four attempts. It retries transport failures and HTTP 408, 429, 500, 502, 503, and 504. It prefers a valid `retry_after` in seconds. Otherwise it uses one-, two-, and four-second backoff, with extra jitter. A global 429 adds another delay. Parsed delays are bounded, and long sleeps are split into host-sized chunks.
 
-Enrollment and desktop play use `send_once`. It waits for pacing, then checks the account and a caller-supplied active predicate before sending. Enrollment returns a 429 to the scan instead of sleeping through the entire cooldown. The scan records a deadline for that account. Already enrolled tasks can continue.
+Enrollment and desktop play use `send_once`. It waits for pacing, then checks the account and a caller-supplied active predicate before sending. Enrollment returns a 429 to the scan instead of sleeping through the entire cooldown. The scan records a deadline for that account. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue.
 
 The generic retry path checks queue cancellation after pacing each attempt. Grant removal can still run during cleanup.
 
@@ -152,7 +153,7 @@ The host shares suppression ownership per original client. The host captures the
 
 A completed desktop play quest can retain its RPC handle for a session tail. Tails send no quest heartbeats. The session loop releases expired tails. Stop clears all tails immediately. A failed IPC attempt is remembered so each heartbeat does not repeat it. Clearing sessions permits another attempt.
 
-Sound cues are optional host UI requests. One cue marks a completion. Another marks a queue that has ended after at least one completion. Failed entries can be present in that ended queue. A queue cue therefore does not prove that every quest succeeded.
+Sound cues are optional host UI requests. A soft cue marks an activity start or completion. Another marks a queue that has ended after at least one completion. Failed entries can be present in that ended queue. A queue cue therefore does not prove that every quest succeeded.
 
 ## Achievement authorization
 
