@@ -2731,6 +2731,165 @@ mod fixtures {
 }
 
 #[cfg(test)]
+mod play_tests {
+   use super::{fixtures::item, *};
+   use crate::host::discord_write::WriteMethod;
+   use std::pin::pin;
+
+   fn setup() -> Active {
+      host::with(|h| h.user = Some(11));
+      host::with(|h| h.settings.insert("playSound".into(), sunbird::plugin::settings::Value::Switch(true)));
+      ENGINE.set(Engine::Running);
+      CANCELLED.set(false);
+      let mut active = item("quest", quest::Kind::Game);
+      active.key = "PLAY_ON_DESKTOP".into();
+      active.target = 120;
+      active.started = true;
+      active.last_post = 0;
+      ACTIVE.set(vec![active.clone()]);
+      active
+   }
+   fn reply(value: i64, completed: bool, status: u16) {
+      let completed_at = if completed { r#""2026-01-01T00:00:00+00:00""# } else { "null" };
+      let body = format!(
+         r#"{{"completed_at":{completed_at},"progress":{{"PLAY_ON_DESKTOP":{{"value":{value}}}}}}}"#);
+      host::with(|h| h.replies.push_back((status, body)));
+   }
+   fn queued() -> Active { ACTIVE.with_borrow(|items| items[0].clone()) }
+   fn writes() -> Vec<String> {
+      host::with(|h| h.events.iter().filter_map(|e| e.strip_prefix("WriteMethod::")).map(str::to_owned).collect())
+   }
+   fn cues() -> usize { host::with(|h| h.events.iter().filter(|e| e.starts_with("sound")).count()) }
+
+   #[test]
+   fn desktop_play_sends_only_the_selected_application_without_a_channel() {
+         let active = setup();
+         reply(30, false, 200);
+         host::run(play_game(active, 1_000));
+         assert_eq!(writes(), [r#"Post /quests/quest/heartbeat {"application_id":"123","terminal":false}"#]);
+         let next = queued();
+         assert_eq!(next.progress, 30);
+         assert_eq!(next.next_due, 61_000);
+         assert!(!next.completed);
+   }
+   #[test]
+   fn opening_heartbeat_without_credit_is_not_a_failure() {
+         let active = setup();
+         reply(0, false, 200);
+         host::run(play_game(active, 1_000));
+         assert_eq!(queued().failures, 0);
+         reply(0, false, 200);
+         host::run(play_game(queued(), 61_000));
+         assert_eq!(queued().failures, 1);
+         // A released slot opens a new session, so its first beat is free again.
+         let mut released = queued();
+         released.failures = 0;
+         released.pause_slot(61_000);
+         released.start_slot(121_000);
+         ACTIVE.set(vec![released.clone()]);
+         reply(0, false, 200);
+         host::run(play_game(released, 121_000));
+         assert_eq!(queued().failures, 0);
+   }
+   #[test]
+   fn target_without_server_completion_does_not_complete_or_run_forever() {
+         let active = setup();
+         reply(120, false, 200);
+         host::run(play_game(active, 1_000));
+         for i in 1..=MAX_FAILURES {
+            reply(120, false, 200);
+            host::run(play_game(queued(), 1_000 + u64::from(i) * 60_000));
+            assert!(!queued().completed);
+         }
+         assert!(queued().done);
+         assert!(queued().note.contains("did not confirm"));
+         assert_eq!(cues(), 1);
+   }
+   #[test]
+   fn server_completion_sends_a_terminal_beat_and_finishes() {
+         let active = setup();
+         reply(120, true, 200);
+         host::run(play_game(active, 1_000));
+         assert!(queued().completed);
+         assert!(queued().done);
+         let writes = writes();
+         assert_eq!(writes.len(), 2);
+         assert!(writes[1].ends_with(r#"{"application_id":"123","terminal":true}"#));
+   }
+   #[test]
+   fn queued_heartbeat_is_cancelled_after_stop_pause_or_account_switch() {
+         let cancel: [fn(); 3] = [
+            || ENGINE.set(Engine::Stopped),
+            || PAUSED.set(vec!["quest".to_owned()]),
+            || host::with(|h| h.user = Some(22)),
+         ];
+         for cancel in cancel {
+            PAUSED.set(Vec::new());
+            let active = setup();
+            // An earlier write takes the current slot, so this one has to wait.
+            reply(0, false, 200);
+            host::run(traffic::send_json(WriteMethod::Post, "/science", None)).unwrap();
+            host::with(|h| { h.events.clear(); h.sleep_held = true; });
+            let mut beat = pin!(play_game(active, 1_000));
+            assert!(host::poll(beat.as_mut()).is_pending());
+            cancel();
+            host::with(|h| h.sleep_held = false);
+            assert!(host::poll(beat.as_mut()).is_ready());
+            assert!(writes().is_empty());
+            assert!(!queued().completed);
+         }
+   }
+   #[test]
+   fn response_from_an_old_account_does_not_update_the_queue() {
+         let active = setup();
+         reply(120, true, 200);
+         host::with(|h| h.held = true);
+         let mut beat = pin!(play_game(active, 1_000));
+         assert!(host::poll(beat.as_mut()).is_pending());
+         host::with(|h| { h.user = Some(22); h.held = false; });
+         assert!(host::poll(beat.as_mut()).is_ready());
+         assert_eq!(queued().progress, 0);
+         assert!(!queued().completed);
+         assert_eq!(writes().len(), 1);
+   }
+   #[test]
+   fn rejected_heartbeat_does_not_count_progress() {
+         let active = setup();
+         reply(120, true, 401);
+         host::run(play_game(active, 1_000));
+         assert_eq!(queued().progress, 0);
+         assert!(!queued().completed);
+         assert!(queued().note.contains("401"));
+   }
+   #[test]
+   fn missing_application_never_sends_a_heartbeat() {
+         let mut active = setup();
+         active.app_id = None;
+         host::run(play_game(active, 1_000));
+         assert!(writes().is_empty());
+         assert!(queued().done);
+         assert!(!queued().completed);
+   }
+   #[test]
+   fn task_selection_keeps_its_own_application_and_blocks_console_tasks() {
+         let mut quest = quest::Quest {
+            id: "quest".into(), name: "game".into(),
+            enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(),
+            tasks: vec![quest::Task { key: "PLAY_ON_DESKTOP".into(), target: 120,
+                  app_id: Some("123".into()), kind: quest::Kind::Unsupported }],
+            progress: Vec::new(), sealed: None,
+         };
+         let task = quest::pick(&quest).unwrap();
+         assert_eq!(task.app_id.as_deref(), Some("123"));
+         assert_eq!(task.kind, quest::Kind::Game);
+         for key in ["PLAY_ON_XBOX", "PLAY_ON_PLAYSTATION", "PLAY_UNKNOWN"] {
+            quest.tasks[0].key = key.into();
+            assert_eq!(quest::pick(&quest).unwrap().kind, quest::Kind::Unsupported);
+         }
+   }
+}
+
+#[cfg(test)]
 mod engine_tests {
    use super::{fixtures::item, *};
    use std::{
