@@ -29,7 +29,7 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [traffic.rs](../plugin/src/traffic.rs) | Shared pacing, retries, rate-limit delay parsing, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
 | [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host account-bound session resources and sound. |
-| [variety.rs](../plugin/src/variety.rs) | Detectable-games catalog parsing, loading, and per-run shuffling for `/orion variety`. | Host generic HTTP and JSON. |
+| [variety.rs](../plugin/src/variety.rs) | Detectable-games catalog parsing, loading, per-run shuffling, and fresh or resumed progress for `/orion variety`. | Host generic HTTP and JSON. |
 | [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
 
 The SDK is the plugin crate's only direct dependency. The host defines the imported interfaces and generates the bindings.

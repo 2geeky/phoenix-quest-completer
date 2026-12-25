@@ -15,7 +15,15 @@ use std::rc::Rc;
 struct Game { id: u64, name: String }
 struct GameSession;
 struct ActivitySuppression;
-mod progress { pub const TARGET: usize = 101; pub fn save(_: u64, _: &[u64], _: usize) -> Result<(), String> { Ok(()) } }
+mod sessions { pub fn variety_failed() {} pub fn variety_finished() {} }
+mod progress {
+    pub const TARGET: usize = 101;
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct State { pub games: Vec<u64>, pub count: usize }
+    pub fn load(_: u64) -> State { State::default() }
+    pub fn count_setting(_: f64) -> usize { 0 }
+    pub fn save(_: u64, _: &[u64], _: usize) -> Result<(), String> { Ok(()) }
+}
 fn now() -> u64 { CLOCK.get() }
 struct Options;
 thread_local! { static CLOCK: Cell<u64> = const { Cell::new(0) }; }
@@ -64,6 +72,25 @@ fn duration_is_bounded_and_defaults_safely() {
     assert_eq!(gap_ms(20.9), 20_000);
     assert_eq!(gap_ms(-1.0), 0);
     assert_eq!(gap_ms(f64::NAN), 20_000);
+}
+
+#[test]
+fn fresh_start_ignores_saved_progress_and_resume_keeps_it() {
+    let saved = progress::State { games: vec![11, 22], count: 2 };
+    let (fresh_games, fresh_count) = initial_progress(StartMode::Fresh, saved.clone(), 15);
+    assert!(fresh_games.is_empty());
+    assert_eq!(fresh_count, 0);
+
+    let (resumed_games, resumed_count) = initial_progress(StartMode::Resume, saved, 15);
+    assert_eq!(resumed_games, vec![11, 22]);
+    assert_eq!(resumed_count, 15);
+}
+
+#[test]
+fn resume_caps_saved_progress_at_the_target() {
+    let saved = progress::State { games: vec![11], count: 500 };
+    let (_, resumed_count) = initial_progress(StartMode::Resume, saved, 0);
+    assert_eq!(resumed_count, 101);
 }
 '''
 

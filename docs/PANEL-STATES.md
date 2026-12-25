@@ -132,9 +132,10 @@ failure count. Full failure notes remain in `/orion status`.
 
 ## Variety panel
 
-`/orion variety` uses Discord's detectable-games catalog. Each run selects
-distinct titles until the 101-game target, opens one local session at a time,
-closes it, and waits one second before the next title.
+`/orion variety` starts at `0/101` and uses Discord's detectable-games catalog.
+Each fresh run selects distinct titles, opens one local session at a time,
+closes it, and waits between titles. `/orion variety resume` keeps the saved
+account progress and selects only the remaining distinct titles.
 
 ### Loading the catalog
 

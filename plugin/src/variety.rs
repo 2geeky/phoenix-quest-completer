@@ -72,6 +72,16 @@ pub fn shuffle(games: &mut [Game], mut seed: u64) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State { Loading, Running, Paused, Completed, Failed }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartMode { Fresh, Resume }
+
+fn initial_progress(mode: StartMode, saved: progress::State, configured: usize) -> (Vec<u64>, usize) {
+   match mode {
+      StartMode::Fresh => (Vec::new(), 0),
+      StartMode::Resume => (saved.games, saved.count.max(configured).min(progress::TARGET)),
+   }
+}
+
 impl State {
    pub fn label(self) -> &'static str {
       match self {
@@ -219,7 +229,7 @@ pub fn hiding_changed() {
    });
 }
 
-pub async fn start(seconds: f64, gap_seconds: f64) -> Result<(), String> {
+pub async fn start(seconds: f64, gap_seconds: f64, mode: StartMode) -> Result<(), String> {
    if present() { return Err("A Variety run is already open. Close or stop it first.".into()); }
    let account = current_user().ok_or("Variety needs a confirmed Discord account")?;
    let owner = Rc::new(());
@@ -227,11 +237,12 @@ pub async fn start(seconds: f64, gap_seconds: f64) -> Result<(), String> {
    let gap = gap_ms(gap_seconds);
    let saved = progress::load(account);
    let configured = progress::count_setting(Options::load().variety_known_games);
-   let credited = saved.count.max(configured).min(progress::TARGET);
+   let (completed, credited) = initial_progress(mode, saved, configured);
+   if mode == StartMode::Fresh { progress::save(account, &[], 0)?; }
    let target = TARGET_GAMES;
    if credited == target {
       RUN.set(Some(Run {
-         owner, operation: Rc::new(()), account, games: Vec::new(), completed: saved.games,
+         owner, operation: Rc::new(()), account, games: Vec::new(), completed,
          credited, target, gap, index: 0, duration, remaining: duration, state: State::Completed,
          phase: Phase::Ready, session: None, protection: None, failed: 0, advice: None, error: None,
       }));
@@ -240,7 +251,7 @@ pub async fn start(seconds: f64, gap_seconds: f64) -> Result<(), String> {
    }
    RUN.set(Some(Run {
       owner: Rc::clone(&owner), operation: Rc::new(()), account,
-      games: Vec::new(), completed: saved.games, credited, target, gap, index: 0, duration, remaining: duration,
+      games: Vec::new(), completed, credited, target, gap, index: 0, duration, remaining: duration,
       state: State::Loading, phase: Phase::Loading,
       session: None, protection: None, failed: 0, advice: None, error: None,
    }));

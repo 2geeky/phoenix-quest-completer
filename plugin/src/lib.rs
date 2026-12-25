@@ -894,6 +894,30 @@ async fn quest_types() -> Result<String, String> {
    Ok(if summary.is_empty() { "0 unsupported quests".to_owned() } else { summary })
 }
 
+fn variety_busy() -> bool {
+   variety::snapshot().is_some_and(|run|
+      matches!(run.state, variety::State::Loading | variety::State::Running | variety::State::Paused))
+}
+
+async fn start_variety(mode: variety::StartMode) -> String {
+   if !matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) || variety_busy() {
+      return "Stop or close the current run before starting Variety".to_owned();
+   }
+   stop();
+   ACCOUNT.set(current_user());
+   DETAILS.set(true);
+   let options = Options::load();
+   let result = variety::start(options.variety_seconds_per_game, options.variety_gap_seconds, mode).await;
+   draw_panel();
+   match result {
+      Ok(()) => match mode {
+         variety::StartMode::Fresh => "Variety started a fresh 0/101 run".to_owned(),
+         variety::StartMode::Resume => "Variety resumed with the remaining distinct games".to_owned(),
+      },
+      Err(error) => format!("Variety: {error}"),
+   }
+}
+
 async fn refresh() -> Result<bool, String> {
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
    let quests = quest::fetch().await?;
@@ -1609,7 +1633,7 @@ struct PhoenixQuests;
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
       ACCOUNT.set(current_user());
-      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "variety", "pause", "resume"]
+      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "variety", "variety-resume", "pause", "resume"]
          .into_iter()
          .map(|name| OptionChoice {
             name:  name.to_owned(),
@@ -1704,6 +1728,11 @@ impl Plugin for PhoenixQuests {
       }
       match action.trim().to_lowercase().as_str() {
          "start" => {
+            if variety::snapshot().is_some_and(|run|
+               matches!(run.state, variety::State::Completed | variety::State::Failed))
+            {
+               return Outcome::Reply(start_variety(variety::StartMode::Fresh).await);
+            }
             start();
             Outcome::Reply(title())
          },
@@ -1711,20 +1740,15 @@ impl Plugin for PhoenixQuests {
             stop();
             Outcome::Reply("Phoenix Quests stopped".to_owned())
          },
-         "variety" => {
-            if !matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) || variety::present() {
-               return Outcome::Reply("Stop or close the current run before starting Variety".to_owned());
-            }
-            stop();
-            ACCOUNT.set(current_user());
-            DETAILS.set(true);
-            let options = Options::load();
-            let result = variety::start(options.variety_seconds_per_game, options.variety_gap_seconds).await;
-            draw_panel();
-            Outcome::Reply(match result {
-               Ok(()) => "Variety started with the remaining distinct games".to_owned(),
-               Err(error) => format!("Variety: {error}"),
-            })
+         "variety" | "variety-resume" => {
+            let mode = if action.trim().eq_ignore_ascii_case("variety-resume") {
+               variety::StartMode::Resume
+            } else if target.trim().eq_ignore_ascii_case("resume") {
+               variety::StartMode::Resume
+            } else {
+               variety::StartMode::Fresh
+            };
+            Outcome::Reply(start_variety(mode).await)
          },
          "status" => Outcome::Reply(status_text()),
          "types" => Outcome::Reply(match quest_types().await {
@@ -1785,7 +1809,7 @@ impl Plugin for PhoenixQuests {
             Outcome::Reply(format!("Resumed {}", target.trim()))
          },
          _ => Outcome::Reply(
-            "usage: /orion or /phoenix start | stop | status | preview | types | debug | variety | pause [quest] | resume [quest]"
+            "usage: /orion or /phoenix start | stop | status | preview | types | debug | variety [resume] | variety-resume | pause [quest] | resume [quest]"
                .to_owned(),
          ),
       }
