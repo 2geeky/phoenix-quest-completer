@@ -77,7 +77,7 @@ pub enum StartMode { Fresh, Resume }
 
 fn initial_progress(mode: StartMode, saved: progress::State, configured: usize) -> (Vec<u64>, usize) {
    match mode {
-      StartMode::Fresh => (Vec::new(), 0),
+      StartMode::Fresh => (Vec::new(), configured.min(progress::TARGET)),
       StartMode::Resume => (saved.games, saved.count.max(configured).min(progress::TARGET)),
    }
 }
@@ -133,6 +133,7 @@ pub struct Snapshot {
    pub eta_seconds: Option<u64>,
    pub progress: f32,
    pub waiting_seconds: Option<u64>,
+   pub game_seconds: Option<u64>,
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
@@ -240,7 +241,7 @@ pub async fn start(seconds: f64, gap_seconds: f64, mode: StartMode) -> Result<()
    let saved = progress::load(account);
    let configured = progress::count_setting(Options::load().variety_known_games);
    let (completed, credited) = initial_progress(mode, saved, configured);
-   if mode == StartMode::Fresh { progress::save(account, &[], 0)?; }
+   if mode == StartMode::Fresh { progress::save(account, &[], credited)?; }
    let target = TARGET_GAMES;
    if credited == target {
       RUN.set(Some(Run {
@@ -384,13 +385,17 @@ pub fn snapshot() -> Option<Snapshot> {
          (State::Completed | State::Loading | State::Failed, _) | (_, Phase::Loading) => None,
          _ => run.games.get(run.index).map(|game| game.name.clone()),
       };
+      let game_seconds = match run.phase {
+         Phase::Playing(_) | Phase::Starting | Phase::Ready => Some(run.left(stamp).div_ceil(1_000)),
+         _ => None,
+      };
       let fraction = number as f32;
       Some(Snapshot {
          state: run.state, name, number, total,
          failed: run.failed, advice: run.advice, error: run.error.clone(),
          eta_seconds: eta_ms.map(|ms| ms.div_ceil(1_000)),
          progress: if total == 0 { 0.0 } else { (fraction / total as f32).clamp(0.0, 1.0) },
-         waiting_seconds,
+         waiting_seconds, game_seconds,
       })
    })
 }

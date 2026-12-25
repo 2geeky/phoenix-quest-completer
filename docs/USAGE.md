@@ -70,7 +70,7 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-Select **Details** for one row per occupied slot. Select **Less** to collapse the card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. Variety uses the same controls and preserves the current title's remaining active seconds across Pause and Resume.
+Select **Details** for one row per occupied slot. Select **Less** to collapse the quest card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. Variety shows the current title and its remaining active seconds, and its **Settings** button opens the plugin settings page.
 
 While stopped, `/phoenix preview` shows the card for 15 seconds. **Close** dismisses it. The preview does not start the engine.
 

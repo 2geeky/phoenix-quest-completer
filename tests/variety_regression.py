@@ -79,7 +79,7 @@ fn fresh_start_ignores_saved_progress_and_resume_keeps_it() {
     let saved = progress::State { games: vec![11, 22], count: 2 };
     let (fresh_games, fresh_count) = initial_progress(StartMode::Fresh, saved.clone(), 15);
     assert!(fresh_games.is_empty());
-    assert_eq!(fresh_count, 0);
+    assert_eq!(fresh_count, 15);
 
     let (resumed_games, resumed_count) = initial_progress(StartMode::Resume, saved, 15);
     assert_eq!(resumed_games, vec![11, 22]);

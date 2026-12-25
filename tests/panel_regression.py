@@ -29,6 +29,7 @@ impl Options {
 struct UserPanel;
 impl UserPanel { fn update(&self, _: Option<&Panel>) {} }
 fn toast(message: &str) { TOASTS.with_borrow_mut(|items| items.push(message.to_owned())); }
+fn open_url(_: &str) -> Result<(), ()> { Ok(()) }
 fn current_user() -> Option<u64> { TEST_USER.get() }
 mod sunbird { pub mod plugin { pub mod storage {
    use std::{cell::RefCell, collections::BTreeMap};
@@ -54,7 +55,7 @@ mod variety {
    pub struct Snapshot {
       pub state: State, pub name: Option<String>, pub number: usize, pub total: usize,
       pub failed: usize, pub advice: Option<&'static str>, pub error: Option<String>,
-      pub eta_seconds: Option<u64>, pub progress: f32, pub waiting_seconds: Option<u64>,
+      pub eta_seconds: Option<u64>, pub progress: f32, pub waiting_seconds: Option<u64>, pub game_seconds: Option<u64>,
    }
    pub fn snapshot() -> Option<Snapshot> { None }
    pub fn present() -> bool { false }

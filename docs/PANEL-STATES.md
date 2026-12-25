@@ -143,7 +143,7 @@ account progress and selects only the remaining distinct titles.
 +--------------------------------------+
 | variety · loading                   |
 |                                      |
-| [Details]                    [Pause] |
+| [Settings]                   [Pause] |
 | [ 0/101 ]                 [ETA: --]  |
 +--------------------------------------+
 ```
@@ -153,15 +153,15 @@ account progress and selects only the remaining distinct titles.
 ```text
 +--------------------------------------+
 | variety · running                   |
-| 🎮 Werewolf                          |
+| 🎮 Werewolf · ⌛ 60s                 |
 |                                      |
 | [ 37/101 ]                [~1h 03m]  |
-| [Details]                    [Pause] |
+| [Settings]                   [Pause] |
 +--------------------------------------+
 ```
 
-When `Details` is active, the current game row stays visible and the left
-button changes to `Less`.
+The current game row includes its remaining active seconds. `Settings` opens
+the plugin settings page.
 
 During the inter-game wait, the current game row changes to an hourglass
 countdown. The configured wait is included in ETA.
@@ -172,7 +172,7 @@ countdown. The configured wait is included in ETA.
 | ⌛ Waiting · 20s                     |
 |                                      |
 | [ 37/101 ]                [~1h 03m]  |
-| [Details]                    [Pause] |
+| [Settings]                   [Pause] |
 +--------------------------------------+
 ```
 
@@ -184,7 +184,7 @@ countdown. The configured wait is included in ETA.
 |                                      |
 |                                      |
 | [ 101/101 ]                   [<1m] |
-| [Details]                    [Close] |
+| [Settings]                   [Close] |
 +--------------------------------------+
 ```
 
@@ -197,7 +197,7 @@ adds the count:
 |                                      |
 |                                      |
 | [ 101/101 · 2 failed ]         [<1m] |
-| [Details]                    [Close] |
+| [Settings]                   [Close] |
 +--------------------------------------+
 ```
 
@@ -213,7 +213,7 @@ not reduce the remaining time or the total ETA.
 | 🎮 Werewolf                          |
 |                                      |
 | [ 37/101 ]                           |
-| [Less]                [Stop] [Resume]|
+| [Settings]            [Stop] [Resume]|
 +--------------------------------------+
 ```
 

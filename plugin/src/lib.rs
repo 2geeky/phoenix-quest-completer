@@ -47,6 +47,7 @@ use sunbird::plugin::{
       PanelProgress,
       UserPanel,
       add_user_panel,
+      open_url,
       toast,
    },
 };
@@ -82,6 +83,7 @@ enum Hook {
    Resume,
    Stop,
    Details,
+   Settings,
    Close,
 }
 
@@ -734,6 +736,25 @@ fn panel_buttons(state: Engine, expanded: bool) -> Vec<PanelButton> {
    buttons
 }
 
+fn variety_buttons(state: Engine) -> Vec<PanelButton> {
+   let button = |tag: Hook, label: &str| PanelButton {
+      tag: tag.into(),
+      label: label.to_owned(),
+      icon: None,
+      active: false,
+   };
+   let mut buttons = vec![button(Hook::Settings, "Settings")];
+   match state {
+      Engine::Running => buttons.push(button(Hook::Pause, "Pause")),
+      Engine::Paused(_) => {
+         buttons.push(button(Hook::Stop, "Stop"));
+         buttons.push(button(Hook::Resume, "Resume"));
+      },
+      Engine::Stopped | Engine::Finished => buttons.push(button(Hook::Close, "Close")),
+   }
+   buttons
+}
+
 fn variety_panel(run: &variety::Snapshot) -> Panel {
    let expanded = DETAILS.get();
    let state = match run.state {
@@ -747,19 +768,22 @@ fn variety_panel(run: &variety::Snapshot) -> Panel {
    footer = short_name_dots(&footer, if expanded { 72 } else { 34 });
    let state_line = format!("variety · {}", run.state.label().to_lowercase());
    let detail = run.waiting_seconds.map(|seconds| format!("⌛ Waiting · {seconds}s"))
-      .or_else(|| run.name.as_ref().map(|name| format!("🎮 {}", short_name_dots(name, 40))))
+      .or_else(|| run.name.as_ref().map(|name| {
+         let game = format!("🎮 {}", short_name_dots(name, 40));
+         run.game_seconds.map_or(game.clone(), |seconds| format!("{game} · ⌛ {seconds}s"))
+      }))
       .unwrap_or_default();
    Panel {
       image: None,
-      title: if expanded { state_line.clone() } else { String::new() },
-      subtitle: if expanded { detail } else { run.waiting_seconds.map_or(state_line, |seconds| format!("⌛ Waiting · {seconds}s")) },
+      title: state_line,
+      subtitle: detail,
       progress: Some(PanelProgress {
          value: run.progress,
          start: footer,
          end: if run.state == variety::State::Paused { String::new() }
             else { run.eta_seconds.map(estimate).unwrap_or_default() },
       }),
-      buttons: panel_buttons(state, expanded),
+      buttons: variety_buttons(state),
    }
 }
 
@@ -1850,6 +1874,11 @@ impl Plugin for PhoenixQuests {
          return;
       }
       match tag {
+         Hook::Settings => {
+            if open_url("discord://app/settings").is_err() {
+               toast("Could not open plugin settings");
+            }
+         },
          Hook::Details => {
             DETAILS.set(!DETAILS.get());
             draw_panel();
@@ -2352,7 +2381,7 @@ mod regression_tests {
       variety::Snapshot {
          state, name: Some("Game 3".to_owned()), number: 3, total: 101,
          failed: 0, advice: None, error: None, eta_seconds: Some(5_900), progress: 0.02,
-         waiting_seconds: None,
+         waiting_seconds: None, game_seconds: Some(60),
       }
    }
 
@@ -2362,15 +2391,15 @@ mod regression_tests {
       DETAILS.set(true);
       let panel = variety_panel(&run);
       assert_eq!(panel.title, "variety · running");
-      assert_eq!(panel.subtitle, "🎮 Game 3");
+      assert_eq!(panel.subtitle, "🎮 Game 3 · ⌛ 60s");
       assert_eq!(panel.progress.as_ref().unwrap().start, "3/101");
       assert_eq!(panel.progress.as_ref().unwrap().end, "~1h 39m");
-      assert_eq!(panel.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Pause"]);
+      assert_eq!(panel.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Pause"]);
       DETAILS.set(false);
       let compact = variety_panel(&run);
-      assert_eq!(compact.title, "");
-      assert_eq!(compact.subtitle, "variety · running");
-      assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Details", "Pause"]);
+      assert_eq!(compact.title, "variety · running");
+      assert_eq!(compact.subtitle, "🎮 Game 3 · ⌛ 60s");
+      assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Pause"]);
    }
 
    #[test]
@@ -2379,14 +2408,14 @@ mod regression_tests {
       let paused = variety_panel(&variety_view(variety::State::Paused));
       assert_eq!(paused.title, "variety · paused");
       assert!(paused.progress.unwrap().end.is_empty());
-      assert_eq!(paused.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Stop", "Resume"]);
+      assert_eq!(paused.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Stop", "Resume"]);
       let mut view = variety_view(variety::State::Completed);
       view.number = 101;
       view.eta_seconds = Some(0);
       let completed = variety_panel(&view);
       assert_eq!(completed.title, "variety · completed");
       assert_eq!(completed.progress.unwrap().start, "101/101");
-      assert_eq!(completed.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Close"]);
+      assert_eq!(completed.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Settings", "Close"]);
    }
 
    #[test]
