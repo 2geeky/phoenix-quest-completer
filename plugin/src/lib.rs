@@ -105,6 +105,8 @@ mod process;
 mod scan;
 mod scheduler;
 mod state;
+#[cfg(test)]
+mod request_tests;
 
 // The split files and the older modules reach these items through the crate root.
 use {
@@ -237,6 +239,17 @@ pub(crate) fn log_info(text: &str) {
    log(Level::Info, text);
 }
 
+/// One pass of the run loop.
+async fn turn() {
+   if badge::present() {
+      badge::tick().await;
+   } else if running() {
+      run_state().begin_tick();
+      tick().await;
+   }
+   draw_panel();
+}
+
 fn on_account_switched(user: u64) {
    if !run_state().account_switched(user) { return; }
    let had_queue = !matches!(run_state().engine.get(), Engine::Stopped) || badge::present();
@@ -351,13 +364,7 @@ impl Plugin for PhoenixQuests {
       }
       loop {
          sleep(1_000).await;
-         if badge::present() {
-            badge::tick().await;
-         } else if running() {
-            run_state().begin_tick();
-            tick().await;
-         }
-         draw_panel();
+         turn().await;
       }
    }
 
