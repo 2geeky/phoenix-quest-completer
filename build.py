@@ -1,30 +1,46 @@
-"""Build the Sunbird port using a separate SDK checkout."""
+"""Build the Sunbird port against a pinned, unmodified host checkout."""
 from pathlib import Path
 import argparse
 import os
+import re
 import shutil
 import subprocess
 
+BINARYEN = "134"
+TOOLCHAIN = "+nightly-2026-11-20"
+
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("sdk", type=Path, help="Sunbird checkout with the desktop session extensions")
+parser.add_argument("sdk", type=Path, help="clean Sunbird checkout at the revision in sunbird.rev")
+parser.add_argument("--update-lock", action="store_true", help="rewrite Cargo.lock from the host's plugin lockfile")
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 sdk = args.sdk.resolve()
 workspace = root / "cache/build"
 plugin = workspace / "phoenix-quests"
+
+
+def git(*command):
+    result = subprocess.run(["git", "-C", str(sdk), *command], capture_output=True, text=True)
+    if result.returncode:
+        parser.error(f"Cannot inspect the host checkout: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
 if not (sdk / "crates/plugin-pack/src/main.rs").is_file():
     parser.error("The SDK must contain plugin-pack.")
-# Check complete signatures. A name match cannot prove the account-bound contract.
-wit = "".join((sdk / "wit/discord.wit").read_text().split())
-required = (
-    "resource activity-suppression;",
-    "resource game-session;",
-    "suppress-game-activity-for: async func(expected-account: snowflake) -> result<activity-suppression, string>;",
-    "start-game-session-protected: async func(application: snowflake, protection: borrow<activity-suppression>) -> result<game-session, string>;",
-    "start-game-session: async func(application: snowflake) -> result<game-session, string>;",
-)
-if any("".join(signature.split()) not in wit for signature in required):
-    parser.error("The SDK lacks the required account-bound suppression and protected session signatures.")
+pinned = (root / "sunbird.rev").read_text().strip()
+revision = git("rev-parse", "HEAD")
+if revision != pinned:
+    parser.error(f"The host is at revision {revision}. sunbird.rev requires {pinned}.")
+if git("status", "--porcelain"):
+    parser.error("The host checkout has local changes. Use a clean checkout.")
+wasm_opt = shutil.which(os.environ.get("WASM_OPT", "wasm-opt"))
+if not wasm_opt:
+    parser.error(f"Binaryen {BINARYEN} is required. Put wasm-opt on PATH or set WASM_OPT.")
+version = subprocess.run([wasm_opt, "--version"], capture_output=True, text=True).stdout
+if not re.search(rf"version {BINARYEN}\b", version):
+    parser.error(f"Binaryen {BINARYEN} is required. {wasm_opt} reports: {version.strip() or 'nothing'}")
+
 workspace.mkdir(parents=True, exist_ok=True)
 sdk_path = (sdk / "crates/sdk").as_posix().replace('"', '\\"')
 (workspace / "Cargo.toml").write_text(
@@ -35,24 +51,25 @@ sdk_path = (sdk / "crates/sdk").as_posix().replace('"', '\\"')
 )
 shutil.copytree(sdk / "plugins/.cargo", workspace / ".cargo", dirs_exist_ok=True)
 shutil.copy2(sdk / "plugins/rust-toolchain.toml", workspace / "rust-toolchain.toml")
-shutil.copytree(root / "plugin", plugin, dirs_exist_ok=True)
+shutil.rmtree(plugin, ignore_errors=True)
+shutil.copytree(root / "plugin", plugin)
 lock = workspace / "Cargo.lock"
-shutil.copy2(sdk / "plugins/Cargo.lock", lock)
-with lock.open("a") as output:
-    output.write('\n[[package]]\nname = "phoenix-quests"\nversion = "0.3.6"\ndependencies = ["sunbird-sdk"]\n')
-# Resolve this smaller workspace without upgrading the SDK's locked packages.
-subprocess.run([os.environ.get("CARGO", "cargo"), "+nightly-2026-11-20", "metadata", "--offline", "--format-version", "1"], cwd=workspace, stdout=subprocess.DEVNULL, check=True)
-pack = sdk / "crates/plugin-pack/src/main.rs"
-original = pack.read_text()
-modified = original
-start = modified.find('   let optimized = target.join(format!("{name}.opt.wasm"));')
-if start >= 0:
-    end = modified.index("   let listed = manifest(&module)", start)
-    modified = modified[:start] + '   let module = std::fs::read(&module_path).with_context(|| module_path.display().to_string())?;\n' + modified[end:]
-    modified = modified.replace("fn finish(name: &str, target: &Path, out: &Path, build: Build)", "fn finish(name: &str, target: &Path, out: &Path, _build: Build)")
-modified = modified.replace('.arg("build")\n', '.arg("build")\n      .arg("--locked")\n') if '.arg("--locked")' not in modified else modified
-pack.write_text(modified)
-try:
-    subprocess.run([os.environ.get("CARGO", "cargo"), "+nightly-2026-11-20", "run", "--locked", "--profile", "dev-fast", "-p", "plugin-pack", "--", str(plugin), "--out", str(root / "dist")], cwd=sdk, check=True)
-finally:
-    pack.write_text(original)
+committed = root / "Cargo.lock"
+cargo = os.environ.get("CARGO", "cargo")
+resolve = [cargo, TOOLCHAIN, "metadata", "--format-version", "1"]
+if args.update_lock:
+    # Start from the host's lockfile, so shared packages keep the host's versions.
+    shutil.copy2(sdk / "plugins/Cargo.lock", lock)
+    subprocess.run(resolve, cwd=workspace, stdout=subprocess.DEVNULL, check=True)
+    shutil.copyfile(lock, committed)
+shutil.copyfile(committed, lock)
+subprocess.run([*resolve, "--locked"], cwd=workspace, stdout=subprocess.DEVNULL, check=True)
+
+subprocess.run(
+    [cargo, TOOLCHAIN, "run", "--locked", "--profile", "dev-fast", "-p", "plugin-pack", "--",
+     str(plugin), "--out", str(root / "dist")],
+    cwd=sdk, env={**os.environ, "WASM_OPT": wasm_opt}, check=True,
+)
+# The packager runs cargo without --locked.
+if lock.read_bytes() != committed.read_bytes():
+    raise SystemExit("The build changed Cargo.lock. Run build.py with --update-lock and review the diff.")

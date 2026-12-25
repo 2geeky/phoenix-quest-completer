@@ -4,7 +4,7 @@ Build a Wasm component from this repository and a separate Sunbird checkout. The
 
 ## Host requirements
 
-Use [2geeky/sunbird](https://github.com/2geeky/sunbird). The previous baseline `1016652` cannot load this version. Use the account-bound API from [Sunbird fork PR #7](https://github.com/2geeky/sunbird/pull/7). The verified immutable build revision is recorded in the repair evidence. It includes these extensions:
+Use [2geeky/sunbird](https://github.com/2geeky/sunbird) at the revision in [`sunbird.rev`](../sunbird.rev). The build rejects another revision, a modified checkout and untracked files. The pinned revision includes these extensions:
 
 | Interface | Required addition |
 | --- | --- |
@@ -18,35 +18,49 @@ Building the plugin does not build, install, or update Sunbird. Use the host rep
 
 ## Prerequisites
 
-- Python 3.
+- Python 3 and Git.
 - Rust `nightly-2026-11-20` with the `rust-src` component.
 - The `wasm32-unknown-unknown` target.
 - A C compiler and the native build tools needed by Sunbird's packager.
-- Cached Cargo dependencies for the host workspace and its plugin workspace.
-
-The script resolves plugin metadata in offline mode. It cannot start from an empty dependency cache. Prepare dependencies using the host's build instructions before running it. Set `CARGO_NET_OFFLINE=true` to prevent network access during the complete build.
+- [Binaryen 134](https://github.com/WebAssembly/binaryen/releases). Put `wasm-opt` on `PATH`, or set `WASM_OPT` to its path. The build rejects another version.
 
 ## Build the component
 
-Keep the two checkouts separate. For example, place `phoenix-quest-completer` and `sunbird` beside each other. Run this command from the Phoenix Quests source checkout:
+Keep the two checkouts separate. For example, place `phoenix-quest-completer` and `sunbird` beside each other. Check out the pinned host revision:
 
 ```sh
-CARGO_NET_OFFLINE=true python3 build.py ../sunbird
+git -C ../sunbird checkout "$(cat sunbird.rev)"
 ```
 
-The script checks for the host packager and the session API. It then:
+Then build from the Phoenix Quests source checkout:
 
-1. Creates a workspace under `cache/build/`.
-2. Copies the plugin source and the host's plugin toolchain configuration.
-3. Copies the host's plugin lockfile and resolves the smaller workspace offline.
-4. Invokes the host packager with locked dependencies.
+```sh
+python3 build.py ../sunbird
+```
+
+Set `CARGO_NET_OFFLINE=true` to prevent network access. The Cargo cache must then already contain the dependencies.
+
+The script:
+
+1. Checks the host revision, that the host checkout is clean, and the Binaryen version.
+2. Creates a workspace under `cache/build/`.
+3. Copies the plugin source, the host's plugin toolchain configuration and this repository's [`Cargo.lock`](../Cargo.lock).
+4. Runs the host packager, which optimizes the module with `wasm-opt`, wraps it as a component and validates it.
 5. Writes the component to `dist/phoenix-quests.wasm`.
+6. Fails if the build changed the lockfile.
 
-The build currently skips the packager's Binaryen optimization stage. It retains component creation and validation. See [build boundaries](ARCHITECTURE.md#build-boundaries).
-
-The script temporarily edits `crates/plugin-pack/src/main.rs` in the host checkout. It restores the original text in a `finally` block. Use a dedicated checkout with no edits to that file. Do not run another build or edit that file at the same time. A forced process termination can prevent restoration. Check the host's Git diff after an interrupted build.
+The script does not edit the host checkout. Cargo writes the packager's own build output to the host's ignored `target/` directory.
 
 `CARGO` can select the Cargo executable. The script still selects the pinned nightly toolchain. Generated files stay in the ignored `cache/` and `dist/` directories.
+
+## Update the pinned host or the lockfile
+
+1. Write the new full commit hash to `sunbird.rev`.
+2. Check out that revision in the host.
+3. Run `python3 build.py ../sunbird --update-lock`. This starts from the host's plugin lockfile and rewrites `Cargo.lock`.
+4. Review the diff of `Cargo.lock` and run the suites.
+
+A change of the plugin version also needs `--update-lock`.
 
 ## Install the result
 
@@ -86,7 +100,7 @@ rustup run nightly-2026-11-20 python3 tests/build_regression.py
 | Suspension, 4 tests | No quest requests after Discord restricts the account, including queued writes. |
 | Achievement, 3 tests | Achievement request handling. |
 | Achievement fallback, 2 tests | Retry state of the OAuth fallback. |
-| Build | Rejection of incompatible SDK signatures. |
+| Build | Rejection of a wrong revision, a modified host checkout and a missing Binaryen. |
 
 The Python runners extract production functions into small native Rust test programs. They replace host services with fixtures. The tests do not load the complete Wasm plugin. They do not cover the full JSON parser, complete video and activity flows, OAuth fallback, or reward claims.
 
@@ -97,14 +111,16 @@ Host runtime tests, platform builds, and live client checks are separate. Report
 | Symptom | Action |
 | --- | --- |
 | `The SDK must contain plugin-pack` | Pass the Sunbird repository root, not its `plugins/` or `crates/sdk/` directory. |
-| Missing desktop session extensions | Use the compatible host baseline. Stock Sunbird is insufficient. |
-| Offline package resolution fails | Prepare the host's locked dependencies. Do not update lockfiles merely to hide the failure. |
+| Wrong host revision | Check out the revision in `sunbird.rev`. |
+| Host checkout has local changes | Use a separate clean checkout or worktree. |
+| Binaryen is required | Install the version that the message names, or set `WASM_OPT`. |
+| `--locked` fails | The lockfile does not match the workspace. See [the update steps](#update-the-pinned-host-or-the-lockfile). |
+| Offline package resolution fails | Unset `CARGO_NET_OFFLINE` for one build. |
 | Rust source or target is missing | Check the pinned toolchain's installed components and targets. |
-| Host packager changed after an interrupted build | Inspect its diff and restore only the temporary build-script edits. Preserve unrelated work. |
 
 ## Account-bound presence repair
 
-This version requires the additive `suppress-game-activity-for(expected-account)` and `start-game-session-protected(application, protection)` imports. A host version number alone cannot establish compatibility. The build checks their full WIT signatures. Rust compilation checks the SDK-generated bindings. Old hosts reject the component before activation because these imports are absent.
+This version requires the additive `suppress-game-activity-for(expected-account)` and `start-game-session-protected(application, protection)` imports. A host version number alone cannot establish compatibility. The pinned host revision contains them. Rust compilation checks the SDK-generated bindings. Old hosts reject the component before activation because these imports are absent.
 
 Hide Activity uses the host's account-bound native acquisition. The plugin no longer reads a cached settings snapshot or guesses a default visibility. The host currently supports safe acquisition only on recognized arm64 desktop layouts. Unknown layouts and other architectures return an error. When hiding is requested but unavailable, local presence stays off. REST quest behavior remains unchanged. The plugin never retries through legacy suppression or visible presence.
 
@@ -135,4 +151,4 @@ Automatic reward claims stayed off during the bounded runs. Unload and reload su
 
 The live privacy test is documented in the [host review evidence](https://github.com/sunbird-tools/sunbird/pull/787#discussion_r4972927549). The host guide owns the [API security boundary](https://github.com/2geeky/sunbird/blob/main/docs/desktop-plugin-sessions.md). Local RPC publication, an acknowledged RPC clear, full quest completion from start to finish and audible playback remain unverified. Other platforms, native layouts and client builds were not tested live. Earlier mutation and synthetic production-session Wasm checks were not repeated after the final callback repairs.
 
-Verified build SDK: [1075d629](https://github.com/2geeky/sunbird/commit/1075d629e7407683896007310f3c3ac5d99f04fd). The timestamp minimum is `2026.12.19.2012`; the new imports provide the actual capability gate. Run `python3 tests/build_regression.py` to check rejection of incompatible SDK signatures.
+Verified build SDK: [1075d629](https://github.com/2geeky/sunbird/commit/1075d629e7407683896007310f3c3ac5d99f04fd). The timestamp minimum is `2026.12.19.2012`; the new imports provide the actual capability gate. The current build pins the host revision in `sunbird.rev`.
