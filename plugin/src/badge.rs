@@ -329,3 +329,192 @@ pub fn snapshot() -> Option<Snapshot> {
       })
    })
 }
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::{host::{self, run}, progress};
+   use std::{cell::RefCell, task::Poll};
+
+   thread_local! {
+      static CATALOG: RefCell<String> = const { RefCell::new(String::new()) };
+   }
+
+   fn setup() {
+      host::with(|h| {
+         h.user = Some(7);
+         h.clock = 10_000_000;
+         h.settings.insert("playSound".into(), crate::sunbird::plugin::settings::Value::Switch(true));
+      });
+   }
+
+   fn title(id: u64, os: &str) -> String {
+      format!(r#"{{"id":"{id}","name":"Game \"{id}\"","executables":[{{"os":"{os}","name":"bin/{id}.exe"}}]}}"#)
+   }
+   fn catalog_of(entries: &[String]) { CATALOG.set(format!("[{}]", entries.join(","))); }
+   fn catalog(count: u64) { catalog_of(&(1..=count).map(|id| title(id, "win32")).collect::<Vec<_>>()); }
+
+   /// Queues the token and catalog answers, then starts a run.
+   fn begin(requested: usize) -> impl std::future::Future<Output = Result<(), String>> {
+      host::with(|h| {
+         h.replies = [(200, r#"{"analytics_token":"token"}"#.to_owned()),
+            (200, CATALOG.with_borrow(Clone::clone))].into();
+      });
+      start(requested)
+   }
+   /// Statuses for the writes that follow the two loading answers.
+   fn answer(codes: &[u16]) {
+      host::with(|h| h.replies.extend(codes.iter().map(|code| (*code, String::new()))));
+   }
+   fn hold(on: bool) { host::with(|h| h.held = on); }
+   fn bodies() -> Vec<String> {
+      host::with(|h| h.events.iter()
+         .filter_map(|e| e.strip_prefix("WriteMethod::Post /science ")).map(str::to_owned).collect())
+   }
+   fn sent() -> usize { bodies().len() }
+   fn view() -> Snapshot { snapshot().unwrap() }
+   fn cues() -> usize { host::with(|h| h.events.iter().filter(|e| e.starts_with("sound")).count()) }
+
+   #[test]
+   fn requested_count_is_bounded() {
+      setup();
+      assert_eq!(requested_games(500), Ok(500));
+      assert!(requested_games(0).is_err() && requested_games(501).is_err() && requested_games(-1).is_err());
+   }
+
+   #[test]
+   fn a_run_skips_saved_duplicate_and_non_windows_titles_and_sends_batches_of_fifty() {
+      setup();
+      let mut entries = vec![title(1, "win32"), title(2, "darwin"), title(3, "win32"), title(3, "win32")];
+      entries.extend((4..=70).map(|id| title(id, "win32")));
+      catalog_of(&entries);
+      progress::save(7, &[1]).unwrap();
+      run(begin(60)).unwrap();
+      answer(&[204, 204]);
+      run(tick());
+      assert_eq!((view().number, view().state), (50, State::Running));
+      run(tick());
+      assert_eq!((view().number, view().state), (60, State::Completed));
+      let saved = progress::load(7);
+      assert_eq!(saved.len(), 61);
+      assert!(!saved.contains(&2));
+      assert_eq!(cues(), 1);
+      // The request body is built by hand, so prove that it is valid JSON.
+      let bodies: Vec<serde_json::Value> = bodies().iter().map(|body| serde_json::from_str(body).unwrap()).collect();
+      let sizes: Vec<usize> = bodies.iter().map(|body| body["events"].as_array().unwrap().len()).collect();
+      assert_eq!(sizes, [150, 30]);
+      let events = &bodies[0]["events"];
+      assert_eq!(events[0]["type"], "running_game_heartbeat");
+      assert_eq!(events[1]["type"], "launch_game");
+      assert_eq!(events[2]["type"], "running_game_heartbeat");
+      assert_eq!(events[0]["properties"]["game_name"], "Game \"3\"");
+      assert_eq!(events[1]["properties"]["executable_path"], "bin/3.exe");
+      assert_eq!(events[2]["properties"]["duration_tracked_ms"], 3_600_000);
+   }
+
+   #[test]
+   fn a_short_catalog_starts_no_run() {
+      setup();
+      catalog(2);
+      assert_eq!(run(begin(3)).unwrap_err(), "catalog has only 2 new titles");
+      assert!(!present());
+   }
+
+   #[test]
+   fn rate_limits_resend_the_batch_and_then_give_up() {
+      setup();
+      catalog(1);
+      run(begin(1)).unwrap();
+      answer(&[429, 204]);
+      run(tick());
+      assert_eq!((view().state, view().number), (State::Running, 0));
+      run(tick());
+      assert_eq!(view().state, State::Completed);
+      host::with(|h| h.storage.clear());
+      run(begin(1)).unwrap();
+      answer(&[429, 429, 429, 429]);
+      for _ in 0..4 { run(tick()); }
+      assert_eq!((view().state, view().failed), (State::Failed, 1));
+      assert!(progress::load(7).is_empty());
+   }
+
+   #[test]
+   fn a_batch_accepted_after_pause_still_counts() {
+      setup();
+      catalog(60);
+      run(begin(60)).unwrap();
+      answer(&[204, 204]);
+      hold(true);
+      let mut task = Box::pin(tick());
+      assert!(host::poll(task.as_mut()).is_pending());
+      pause();
+      hold(false);
+      assert!(host::poll(task.as_mut()).is_ready());
+      assert_eq!((view().state, view().number), (State::Paused, 50));
+      run(tick());
+      assert_eq!(sent(), 1);
+      resume();
+      run(tick());
+      assert_eq!(view().state, State::Completed);
+   }
+
+   #[test]
+   fn a_late_response_cannot_touch_the_next_run() {
+      setup();
+      catalog(60);
+      run(begin(10)).unwrap();
+      answer(&[204, 204]);
+      hold(true);
+      let mut task = Box::pin(tick());
+      assert!(host::poll(task.as_mut()).is_pending());
+      clear();
+      hold(false);
+      run(begin(20)).unwrap();
+      answer(&[204]);
+      assert!(host::poll(task.as_mut()).is_ready());
+      assert_eq!((view().number, view().total), (0, 20));
+   }
+
+   #[test]
+   fn stop_while_loading_cancels_the_run() {
+      setup();
+      catalog(1);
+      hold(true);
+      let mut task = Box::pin(begin(1));
+      assert!(host::poll(task.as_mut()).is_pending());
+      assert_eq!(view().state, State::Loading);
+      clear();
+      hold(false);
+      assert!(matches!(host::poll(task.as_mut()), Poll::Ready(Err(_))));
+      assert!(!present());
+   }
+
+   #[test]
+   fn pause_while_loading_holds_the_first_batch() {
+      setup();
+      catalog(1);
+      hold(true);
+      let mut task = Box::pin(begin(1));
+      assert!(host::poll(task.as_mut()).is_pending());
+      pause();
+      hold(false);
+      assert!(matches!(host::poll(task.as_mut()), Poll::Ready(Ok(()))));
+      run(tick());
+      assert_eq!((view().state, sent()), (State::Paused, 0));
+      resume();
+      run(tick());
+      assert_eq!(sent(), 1);
+   }
+
+   #[test]
+   fn an_account_switch_sends_nothing() {
+      setup();
+      catalog(1);
+      run(begin(1)).unwrap();
+      answer(&[204, 204]);
+      host::with(|h| h.user = Some(8));
+      run(tick());
+      assert!(!present());
+      assert_eq!(sent(), 0);
+   }
+}
