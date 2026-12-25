@@ -39,7 +39,7 @@ shutil.copytree(root / "plugin", plugin, dirs_exist_ok=True)
 lock = workspace / "Cargo.lock"
 shutil.copy2(sdk / "plugins/Cargo.lock", lock)
 with lock.open("a") as output:
-    output.write('\n[[package]]\nname = "phoenix-quests"\nversion = "1.2.1"\ndependencies = ["sunbird-sdk"]\n')
+    output.write('\n[[package]]\nname = "phoenix-quests"\nversion = "0.3.0"\ndependencies = ["sunbird-sdk"]\n')
 # Resolve this smaller workspace without upgrading the SDK's locked packages.
 subprocess.run([os.environ.get("CARGO", "cargo"), "+nightly-2026-11-20", "metadata", "--offline", "--format-version", "1"], cwd=workspace, stdout=subprocess.DEVNULL, check=True)
 pack = sdk / "crates/plugin-pack/src/main.rs"
