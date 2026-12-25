@@ -176,3 +176,43 @@ fn global(response: &Response) -> bool {
       .and_then(|value| value.boolean())
       == Some(true)
 }
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::host;
+
+   /// Milliseconds a write to `next` waits after `first` is rejected for an hour.
+   fn waited(first: &str, next: &str, global: bool) -> u64 {
+      host::with(|host| {
+         host.user = Some(7);
+         host.replies = [
+            (429, format!(r#"{{"retry_after":3600,"global":{global}}}"#)),
+            (200, String::new()),
+         ]
+         .into();
+      });
+      host::run(send_once(7, WriteMethod::Post, first, None, || true)).unwrap();
+      let before = now();
+      host::run(send_json(WriteMethod::Post, next, None)).unwrap();
+      now() - before
+   }
+
+   #[test]
+   fn enrollment_limit_does_not_hold_claims_or_progress() {
+      for next in ["/quests/b/claim-reward", "/quests/b/heartbeat", "/quests/b/video-progress"] {
+         let wait = waited("/quests/a/enroll", next, false);
+         assert!(wait < 3_000, "{next} waited {wait} ms");
+      }
+   }
+
+   #[test]
+   fn global_limit_on_enrollment_holds_every_write() {
+      assert!(waited("/quests/a/enroll", "/quests/b/heartbeat", true) >= 3_500_000);
+   }
+
+   #[test]
+   fn progress_limit_still_holds_the_next_write() {
+      assert!(waited("/quests/a/heartbeat", "/quests/b/heartbeat", false) >= 3_500_000);
+   }
+}
