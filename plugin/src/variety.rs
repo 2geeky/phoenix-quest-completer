@@ -172,6 +172,7 @@ impl Run {
 
    fn settle_with_credit(&mut self, stamp: u64, credit: bool) {
       self.release(stamp);
+      if !credit { crate::sessions::variety_failed(); }
       if credit {
          if let Some(id) = self.games.get(self.index).map(|game| game.id)
             && !self.completed.contains(&id)
@@ -188,6 +189,7 @@ impl Run {
       self.remaining = self.duration;
       if self.index == self.games.len() {
          self.state = State::Completed;
+         crate::sessions::variety_finished();
       } else {
          self.phase = if self.gap == 0 { Phase::Ready }
             else { Phase::Gap(stamp.saturating_add(self.gap)) };

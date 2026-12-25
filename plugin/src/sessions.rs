@@ -203,6 +203,17 @@ pub fn failed() {
    cue(Sound::Complete);
 }
 
+/// Soft cue for a failed Variety title. It follows the same Play Sound setting
+/// as ordinary quest failures.
+pub fn variety_failed() {
+   cue(Sound::Complete);
+}
+
+/// Terminal cue after the Variety run reaches its final selected title.
+pub fn variety_finished() {
+   cue(Sound::QueueComplete);
+}
+
 fn has_game() -> bool {
    PLAYING.with_borrow(|items| !items.is_empty()) || ACTIVE.with_borrow(|items|
       items.iter().any(|item| item.kind == quest::Kind::Game && item.started && !item.done && !paused(&item.id, &item.name)))

@@ -146,6 +146,15 @@ fn failed_quest_uses_the_optional_soft_sound() {
  sessions::failed(); assert_eq!(events(), ["tone"]);
 }
 #[test]
+fn variety_failed_and_finished_use_the_optional_cues() {
+ setup(); EVENTS.with_borrow_mut(Vec::clear);
+ sessions::variety_failed(); sessions::variety_finished();
+ assert_eq!(events(), ["tone", "queue"]);
+ OPTIONS.with_borrow_mut(|o| o.play_sound = false);
+ sessions::variety_failed(); sessions::variety_finished();
+ assert_eq!(events(), ["tone", "queue"]);
+}
+#[test]
 fn account_switch_after_settings_read_never_starts_presence() {
  setup(); USER.set(Some(22)); run(sessions::prepare("q", 123, 11));
  assert!(events().is_empty());
