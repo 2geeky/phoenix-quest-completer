@@ -69,7 +69,7 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-Select **Details** for one row per occupied slot. Select **Less** to collapse the quest card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. Variety shows the current title and its remaining active seconds, and its **Settings** button opens the plugin settings page.
+Select **Details** for one row per occupied slot. Select **Less** to collapse the quest card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. Variety shows the current title and its remaining active seconds. **Settings** shows where to open the plugin settings without launching another Desktop client.
 
 While stopped, `/phoenix preview` shows the card for 15 seconds. **Close** dismisses it. The preview does not start the engine.
 

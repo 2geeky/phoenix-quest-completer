@@ -48,7 +48,6 @@ use sunbird::plugin::{
       PanelProgress,
       UserPanel,
       add_user_panel,
-      open_url,
       toast,
    },
 };
@@ -519,7 +518,20 @@ fn task_line(active: &Active, stamp: u64, name: &str) -> String {
 }
 
 fn slot_line(active: &Active, stamp: u64) -> String {
-   task_line(active, stamp, &short_name_dots(&active.name, 40))
+   let suffix = if running() {
+      remaining(active, stamp).map(|seconds| format!(" · ⌛ {seconds}s")).unwrap_or_default()
+   } else { String::new() };
+   let prefix = format!("{} {} · ", task_label(active.kind), task_progress(active));
+   let limit = 40usize.saturating_sub(prefix.chars().count() + suffix.chars().count());
+   let name = short_name_dots(&active.name, limit.max(4));
+   format!("{prefix}{name}{suffix}")
+}
+
+fn task_progress(active: &Active) -> String {
+   if active.target > 0 {
+      let value = i128::from(active.progress.clamp(0, active.target));
+      format!("{}%", value * 100 / i128::from(active.target))
+   } else { "?".to_owned() }
 }
 
 fn short_name(name: &str, limit: usize) -> String {
@@ -770,8 +782,9 @@ fn variety_panel(run: &variety::Snapshot) -> Panel {
    let state_line = format!("variety · {}", run.state.label().to_lowercase());
    let detail = run.waiting_seconds.map(|seconds| format!("⌛ Waiting · {seconds}s"))
       .or_else(|| run.name.as_ref().map(|name| {
-         let game = format!("🎮 {}", short_name_dots(name, 40));
-         run.game_seconds.map_or(game.clone(), |seconds| format!("{game} · ⌛ {seconds}s"))
+         let suffix = run.game_seconds.map(|seconds| format!(" · ⌛ {seconds}s")).unwrap_or_default();
+         let limit = 40usize.saturating_sub(4 + suffix.chars().count());
+         format!("🎮 {}{suffix}", short_name_dots(name, limit.max(4)))
       }))
       .unwrap_or_default();
    Panel {
@@ -1649,7 +1662,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.2",
+   version: "0.3.1",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1896,9 +1909,7 @@ impl Plugin for PhoenixQuests {
       }
       match tag {
          Hook::Settings => {
-            if open_url("discord://app/settings").is_err() {
-               toast("Could not open plugin settings");
-            }
+            toast("Open Plugins and select Phoenix Quests settings");
          },
          Hook::Details => {
             DETAILS.set(!DETAILS.get());
@@ -2205,11 +2216,12 @@ mod regression_tests {
       let mut task = pending("Sample", quest::Kind::Game, 120, true);
       for name in ["i".repeat(60), "W".repeat(60), "界".repeat(256)] {
          task.name = name;
-         let shown: String = task.name.chars().take(37).collect();
-         assert_eq!(slot_line(&task, now()), format!("🎮 0% · {shown}... · ⌛ 120s"));
+         let line = slot_line(&task, now());
+         assert!(line.starts_with("🎮 0% · ") && line.ends_with(" · ⌛ 120s"));
+         assert!(line.chars().count() <= 40);
       }
       task.name.push('尾');
-      assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}... · ⌛ 120s", "界".repeat(37)));
+      assert!(slot_line(&task, now()).ends_with(" · ⌛ 120s"));
       ACTIVE.set(vec![task]);
       assert!(status_text().contains("界尾"));
    }
