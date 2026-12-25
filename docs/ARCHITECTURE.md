@@ -129,7 +129,7 @@ All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-
 
 `send_json` makes up to four attempts. It retries transport failures and HTTP 408, 429, 500, 502, 503, and 504. It prefers a valid `retry_after` in seconds. Otherwise it uses one-, two-, and four-second backoff, with extra jitter. A global 429 adds another delay. Parsed delays are bounded, and long sleeps are split into host-sized chunks.
 
-Enrollment and desktop play use `send_once`. It waits for pacing, then checks the account and a caller-supplied active predicate before sending. Enrollment returns a 429 to the scan instead of sleeping through the entire cooldown. The scan records a deadline for that account. Already enrolled tasks can continue.
+Enrollment and desktop play use `send_once`. It waits for pacing, then checks the account and a caller-supplied active predicate before sending. Enrollment returns a 429 to the scan instead of sleeping through the entire cooldown. The scan records a deadline for that account. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue.
 
 The generic retry path checks queue cancellation after pacing each attempt. Grant removal can still run during cleanup.
 

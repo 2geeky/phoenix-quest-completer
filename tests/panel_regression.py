@@ -39,6 +39,8 @@ mod sunbird { pub mod plugin { pub mod storage {
    pub fn set(key: &str, value: &str) -> Result<(), ()> { DATA.with_borrow_mut(|d| d.insert(key.into(), value.into())); Ok(()) }
 }}}
 fn now() -> u64 { CLOCK.get() }
+enum Level { Warn }
+fn log(_: Level, _: &str) {}
 mod quest {
    #[derive(Clone, Copy, PartialEq, Eq)]
    pub enum Kind { Video, Activity, Achievement, Game, Stream, Unsupported }

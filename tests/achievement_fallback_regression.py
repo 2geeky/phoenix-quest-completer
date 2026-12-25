@@ -25,6 +25,8 @@ thread_local! {
 }
 const BYPASS_HINT_MS: u64 = 120_000;
 fn now() -> u64 { CLOCK.get() }
+enum Level { Warn }
+fn log(_: Level, _: &str) {}
 fn tick_active() -> bool { RUNNING.get() }
 fn current_user() -> Option<u64> { Some(11) }
 fn toast(_: &str) {}

@@ -381,7 +381,8 @@ fn store(active: Active) {
          // A stale response must not reclaim a slot released by a quest filter.
          let started = slot.started;
          let completed = (active.completed && !slot.completed).then(|| active.id.clone());
-         let failed = (active.done && !active.completed && !slot.done).then(|| active.id.clone());
+         let failed = (active.done && !active.completed && !slot.done)
+            .then(|| format!("{} failed: {}", active.name, active.note));
          *slot = active;
          slot.started = started;
          return (completed, failed);
@@ -389,12 +390,17 @@ fn store(active: Active) {
       (None, None)
    });
    if let Some(id) = completed { sessions::completed(&id); }
-   if failed.is_some() { sessions::failed(); }
+   if let Some(reason) = failed {
+      // The panel only counts failures, so the log is where the reason lives.
+      log(Level::Warn, &reason);
+      sessions::failed();
+   }
 }
 
 fn done(id: &str, note: &str, completed: bool) {
    if !tick_active() { return; }
    let mut newly_failed = false;
+   let mut failed_name = String::new();
    let newly_completed = ACTIVE.with_borrow_mut(|active_list| {
       if let Some(active) = active_list.iter_mut().find(|item| item.id == id) {
          let newly_completed = completed && !active.completed;
@@ -402,12 +408,14 @@ fn done(id: &str, note: &str, completed: bool) {
          active.done = true;
          active.completed |= completed;
          active.note = note.to_owned();
+         if newly_failed { failed_name = active.name.clone(); }
          return newly_completed;
       }
       false
    });
    if newly_completed { sessions::completed(id); }
    if newly_failed {
+      log(Level::Warn, &format!("{failed_name} failed: {note}"));
       if note.contains("turn off achievement bypass") {
          BYPASS_HINT_UNTIL.set(now().saturating_add(BYPASS_HINT_MS));
       }
@@ -1762,7 +1770,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.2",
+   version: "0.3.3",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",

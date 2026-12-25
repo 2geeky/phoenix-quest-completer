@@ -35,6 +35,8 @@ const MAX_FAILURES: u32 = 5;
 const BYPASS_HINT_MS: u64 = 120_000;
 fn current_user() -> Option<u64> { TEST_USER.get() }
 fn now() -> u64 { 1_000 }
+enum Level { Warn }
+fn log(_: Level, _: &str) {}
 fn tick_active() -> bool { RUNNING.get() }
 fn jitter(_: u64) -> u64 { 0 }
 fn toast(_: &str) {}
@@ -216,7 +218,7 @@ output = root / "cache/play-tests"
 output.mkdir(parents=True, exist_ok=True)
 rs = output / "play.rs"
 rs.write_text(fixture + active + state + paused + play + fail + send_once
-              + "fn remember_cooldown(_: &Response) {}\n"
+              + "fn remember_cooldown(_: &str, _: &Response) {}\n"
               + "mod quest {" + quest_stub + types + blocked + selection + quoted + request + "}" + tests)
 subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024", "--test", str(rs), "-o", str(output / "play-tests")], check=True)
 raise SystemExit(subprocess.run([str(output / "play-tests"), "--nocapture"]).returncode)
