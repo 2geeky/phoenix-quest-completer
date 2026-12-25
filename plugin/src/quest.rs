@@ -699,3 +699,105 @@ pub async fn stream_key() -> Result<String, String> {
    }
    Err("no DM or voice channel to build a stream key from".to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+   use crate::{Engine, ACTIVE, CANCELLED, ENGINE, fixtures::item, host::{self, run}, quest, traffic};
+   use std::pin::pin;
+
+   const CLEAR: &str = r#"{"quests":[],"quest_enrollment_blocked_until":null}"#;
+   const SUSPENDED: &str = r#"{"quests":[],"quest_access_suspended_until":"2099-01-01T00:00:00+00:00"}"#;
+   const BLOCKED: &str = r#"{"quests":[],"quest_enrollment_blocked_until":"2099-01-01T00:00:00.123000+00:00"}"#;
+   const UNREADABLE: &str = r#"{"quests":[],"quest_access_suspended_until":"later"}"#;
+   const BRIEF: &str = r#"{"quests":[],"quest_access_suspended_until":"1970-01-01T00:01:00+00:00"}"#;
+
+   fn account(id: u64) { host::with(|h| h.user = Some(id)); }
+
+   /// Answers every later call with `body`.
+   fn answer(body: &str) {
+      host::with(|h| h.replies = std::iter::repeat_n((200, body.to_owned()), 16).collect());
+   }
+
+   fn sent() -> Vec<String> {
+      host::with(|h| h.events.iter()
+         .filter(|e| e.starts_with("GET ") || e.starts_with("WriteMethod::"))
+         .cloned()
+         .collect())
+   }
+
+   /// Every entry point that can reach a quest route.
+   fn drive_every_quest_call(id: u64) {
+      // Desktop play only sends for a queued game while the queue runs.
+      let mut active = item("q", quest::Kind::Game);
+      active.started = true;
+      ACTIVE.set(vec![active]);
+      CANCELLED.set(false);
+      let quest = quest::Quest { id: "q".into(), name: "Quest".into(), enrolled: true, completed: true,
+         claimed: false, orbs: quest::Orbs::default(), tasks: Vec::new(), progress: Vec::new(), sealed: None };
+      let _ = run(quest::fetch());
+      let _ = run(quest::snapshot());
+      let _ = run(quest::enroll(&quest, false, id));
+      let _ = run(quest::video("q", "WATCH_VIDEO", 1.0));
+      let _ = run(quest::heartbeat("q", "PLAY_ACTIVITY", "call:1:7", None, false));
+      let _ = run(quest::play("q", "PLAY_ON_DESKTOP", "1", id, false));
+      let _ = run(quest::claim(&quest));
+   }
+
+   #[test]
+   fn a_suspension_response_is_followed_by_no_quest_requests() {
+      for (id, body) in [(8, SUSPENDED), (9, BLOCKED), (10, UNREADABLE)] {
+         account(id);
+         answer(body);
+         host::with(|h| { h.events.clear(); h.toasts.clear(); });
+         ENGINE.set(Engine::Running);
+         assert!(run(quest::fetch()).is_err(), "{body}: the scan must report the restriction");
+         assert!(ENGINE.get() == Engine::Stopped, "{body}: the queue must stop");
+         assert!(host::with(|h| h.toasts.iter().any(|t| t.contains("suspended"))), "{body}");
+         host::with(|h| h.clock += 3_600_000);
+         ENGINE.set(Engine::Running);
+         drive_every_quest_call(id);
+         assert_eq!(sent(), ["GET /quests/@me"], "{body}");
+      }
+   }
+
+   #[test]
+   fn a_write_queued_before_the_suspension_response_is_dropped() {
+      account(7);
+      answer(CLEAR);
+      run(quest::video("q", "WATCH_VIDEO", 1.0)).unwrap();
+      host::with(|h| { h.events.clear(); h.sleep_held = true; });
+      let mut queued = pin!(quest::video("q", "WATCH_VIDEO", 2.0));
+      assert!(host::poll(queued.as_mut()).is_pending());
+      answer(SUSPENDED);
+      assert!(run(quest::fetch()).is_err());
+      host::with(|h| h.sleep_held = false);
+      assert!(matches!(host::poll(queued.as_mut()), std::task::Poll::Ready(Err(_))));
+      assert_eq!(sent(), ["GET /quests/@me"]);
+   }
+
+   #[test]
+   fn requests_resume_after_the_suspension_ends_and_other_accounts_are_unaffected() {
+      account(7);
+      answer(BRIEF);
+      assert!(run(quest::fetch()).is_err());
+      account(8);
+      answer(CLEAR);
+      assert!(run(quest::fetch()).is_ok());
+      account(7);
+      assert!(run(quest::fetch()).is_err());
+      host::with(|h| h.clock = 61_000);
+      assert!(run(quest::fetch()).is_ok());
+      assert!(!traffic::suspended());
+   }
+
+   #[test]
+   fn a_null_restriction_changes_nothing() {
+      account(7);
+      answer(CLEAR);
+      ENGINE.set(Engine::Running);
+      assert!(run(quest::fetch()).is_ok());
+      drive_every_quest_call(7);
+      assert!(sent().len() > 7, "sent: {:?}", sent());
+      assert!(ENGINE.get() == Engine::Running);
+   }
+}
