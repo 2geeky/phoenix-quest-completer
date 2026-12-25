@@ -25,7 +25,7 @@ These are local Sunbird commands. The examples below show the command and its te
 | `/orion status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
 | `/orion preview` | Shows the status panel for 15 seconds while stopped. Does not start quest work. |
 | `/orion variety` | Starts a fresh `0/101` run with distinct games selected from Discord's detectable-games catalog. |
-| `/orion variety` with `resume: resume` | Resumes the saved account progress and runs the remaining distinct games. |
+| `/orion variety` with `quest: resume` | Resumes the saved account progress and runs the remaining distinct games. |
 | `/orion types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/orion debug` | Fetches a read-only summary and a sample configuration shape. |
 | `/orion pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
@@ -35,7 +35,7 @@ A broad pause filter can match several quests. Pause filters are held in memory.
 
 Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
 
-`/orion variety` requires a confirmed account and a catalog with enough usable titles to reach 101 games. It clears saved game IDs and starts from the `varietyKnownGames` credited count, which is `0/101` by default. Set the `resume` option to `resume` to keep the saved completed IDs and count, skip those games, and use `varietyKnownGames` when Discord's badge count has not refreshed yet. Set that value to 15 to run the remaining 86 titles. Each title opens for the configured time, closes, and waits briefly before the next title. The panel shows the current title and count. It stays on `Completed` with `Close` after the run. Stop or an account change ends the run.
+`/orion variety` requires a confirmed account and a catalog with enough usable titles to reach 101 games. It clears saved game IDs and starts from the `varietyKnownGames` credited count, which is `0/101` by default. Set the `quest` option to `resume` to keep the saved completed IDs and count, skip those games, and use `varietyKnownGames` when Discord's badge count has not refreshed yet. Set that value to 15 to run the remaining 86 titles. Each title opens for the configured time, closes, and waits briefly before the next title. The panel shows the current title and count. It stays on `Completed` with `Close` after the run. Stop or an account change ends the run.
 
 After a terminal Variety run, `/orion start` also starts a fresh `0/101` Variety run. Active and paused Variety runs keep their existing Resume behavior.
 

@@ -1688,8 +1688,8 @@ impl Plugin for PhoenixQuests {
             ..Default::default()
          },
          CommandOption {
-            name:        "resume".to_owned(),
-            description: "Resume Variety progress, or quest ID/name for pause and resume".to_owned(),
+            name:        "quest".to_owned(),
+            description: "Quest ID or name for pause and resume; enter resume for Variety".to_owned(),
             kind:        OptionKind::Text,
             required:    false,
             autocomplete: true,
@@ -1859,7 +1859,7 @@ impl Plugin for PhoenixQuests {
       typed: String,
       _place: Place,
    ) -> Vec<Suggestion> {
-      if option != "resume" || !invocation.arguments.iter().any(|argument|
+      if option != "quest" || !invocation.arguments.iter().any(|argument|
          argument.name == "action"
             && matches!(&argument.value, OptionValue::Text(value) if value.eq_ignore_ascii_case("variety")))
       {
