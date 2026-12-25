@@ -29,6 +29,7 @@ use sunbird::plugin::{
       Value as CommandValue,
       ChoiceValue,
       declare_command,
+      Suggestion,
    },
    host::{
       current_user,
@@ -511,8 +512,8 @@ fn task_line(active: &Active, stamp: u64, name: &str) -> String {
       "?".to_owned()
    };
    let mut line = format!("{label} {progress} · {name}");
-   if running() && active.kind != quest::Kind::Video && let Some(seconds) = remaining(active, stamp) {
-      line.push_str(&format!(" · {}", estimate(seconds)));
+   if running() && let Some(seconds) = remaining(active, stamp) {
+      line.push_str(&format!(" · ⌛ {seconds}s"));
    }
    line
 }
@@ -1657,7 +1658,7 @@ struct PhoenixQuests;
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
       ACCOUNT.set(current_user());
-      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "variety", "variety-resume", "pause", "resume"]
+      let action_choices = ["start", "stop", "status", "preview", "types", "debug", "variety", "pause", "resume"]
          .into_iter()
          .map(|name| OptionChoice {
             name:  name.to_owned(),
@@ -1678,6 +1679,7 @@ impl Plugin for PhoenixQuests {
             description: "Quest ID or name for pause and resume".to_owned(),
             kind:        OptionKind::Text,
             required:    false,
+            autocomplete: true,
             ..Default::default()
          },
       ]);
@@ -1764,10 +1766,8 @@ impl Plugin for PhoenixQuests {
             stop();
             Outcome::Reply("Phoenix Quests stopped".to_owned())
          },
-         "variety" | "variety-resume" => {
-            let mode = if action.trim().eq_ignore_ascii_case("variety-resume") {
-               variety::StartMode::Resume
-            } else if target.trim().eq_ignore_ascii_case("resume") {
+         "variety" => {
+            let mode = if target.trim().eq_ignore_ascii_case("resume") {
                variety::StartMode::Resume
             } else {
                variety::StartMode::Fresh
@@ -1833,9 +1833,30 @@ impl Plugin for PhoenixQuests {
             Outcome::Reply(format!("Resumed {}", target.trim()))
          },
          _ => Outcome::Reply(
-            "usage: /orion or /phoenix start | stop | status | preview | types | debug | variety [resume] | variety-resume | pause [quest] | resume [quest]"
+            "usage: /orion or /phoenix start | stop | status | preview | types | debug | variety [resume] | pause [quest] | resume [quest]"
                .to_owned(),
          ),
+      }
+   }
+
+   async fn option_suggestions(
+      _tag: Hook,
+      invocation: Invocation,
+      option: String,
+      typed: String,
+      _place: Place,
+   ) -> Vec<Suggestion> {
+      if option != "quest" || !invocation.arguments.iter().any(|argument|
+         argument.name == "action"
+            && matches!(&argument.value, OptionValue::Text(value) if value.eq_ignore_ascii_case("variety")))
+      {
+         return Vec::new();
+      }
+      let typed = typed.trim().to_lowercase();
+      if "resume".starts_with(&typed) {
+         vec![Suggestion { label: "Resume".to_owned(), value: "resume".to_owned() }]
+      } else {
+         Vec::new()
       }
    }
 
@@ -1992,15 +2013,15 @@ mod regression_tests {
       LAST_SCAN.set(now());
       ACTIVE.set(tasks.to_vec());
       let status = status_text();
-      assert!(status.contains("ACTIVE\n🍿 0% · First\n🍿 50% · Second\n🎮 0% · Third · ~3m"));
+      assert!(status.contains("ACTIVE\n🍿 0% · First · ⌛ 120s\n🍿 50% · Second · ⌛ 60s\n🎮 0% · Third · ⌛ 180s"));
       assert!(status.contains("QUEUED\n🍿 Waiting\nActivity Fourth"));
       assert!(!status.contains("FAILED"));
       let panel = panel_view(&tasks);
       assert_eq!(panel.title, "Running · 🍿 2/2 · 🎮 1/1");
       assert_eq!(panel.subtitle, concat!(
-         "🎮 0% · Third · ~3m\n",
-         "🍿 0% · First\n",
-         "🍿 50% · Second"
+         "🎮 0% · Third · ⌛ 180s\n",
+         "🍿 0% · First · ⌛ 120s\n",
+         "🍿 50% · Second · ⌛ 60s"
       ));
       assert_eq!(panel.buttons[1].label, "Pause");
       let videos = panel_view(&tasks[..3]);
@@ -2151,7 +2172,7 @@ mod regression_tests {
       SCAN.set(Scan::Busy);
       let panel = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
       assert_eq!(panel.title, "Running · 🍿 1/2 · 🎮 0/1");
-      assert_eq!(panel.subtitle, "🍿 0% · Clip\n🔒 Signups in 14:31");
+      assert_eq!(panel.subtitle, "🍿 0% · Clip · ⌛ 120s\n🔒 Signups in 14:31");
       DETAILS.set(false);
       let compact = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
       assert_eq!(compact.title, "");
@@ -2185,10 +2206,10 @@ mod regression_tests {
       for name in ["i".repeat(60), "W".repeat(60), "界".repeat(256)] {
          task.name = name;
          let shown: String = task.name.chars().take(37).collect();
-         assert_eq!(slot_line(&task, now()), format!("🎮 0% · {shown}... · ~2m"));
+         assert_eq!(slot_line(&task, now()), format!("🎮 0% · {shown}... · ⌛ 120s"));
       }
       task.name.push('尾');
-      assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}... · ~2m", "界".repeat(37)));
+      assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}... · ⌛ 120s", "界".repeat(37)));
       ACTIVE.set(vec![task]);
       assert!(status_text().contains("界尾"));
    }
