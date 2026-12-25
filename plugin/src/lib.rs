@@ -103,6 +103,8 @@ mod process;
 mod scan;
 mod scheduler;
 mod state;
+#[cfg(test)]
+mod request_tests;
 
 // The split files and the older modules reach these items through the crate root.
 use {
@@ -235,6 +237,17 @@ pub(crate) fn log_info(text: &str) {
    log(Level::Info, text);
 }
 
+/// One pass of the run loop.
+async fn turn() {
+   if badge::present() {
+      badge::tick().await;
+   } else if running() {
+      CANCELLED.set(false);
+      tick().await;
+   }
+   draw_panel();
+}
+
 fn on_account_switched(user: u64) {
    // A delayed startup notification can name the account we already use.
    let previous = ACCOUNT.replace(Some(user));
@@ -351,13 +364,7 @@ impl Plugin for PhoenixQuests {
       }
       loop {
          sleep(1_000).await;
-         if badge::present() {
-            badge::tick().await;
-         } else if running() {
-            CANCELLED.set(false);
-            tick().await;
-         }
-         draw_panel();
+         turn().await;
       }
    }
 
