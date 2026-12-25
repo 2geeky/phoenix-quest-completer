@@ -702,7 +702,7 @@ pub async fn stream_key() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-   use crate::{Engine, ACTIVE, CANCELLED, ENGINE, fixtures::item, host::{self, run}, quest, traffic};
+   use crate::{Engine, run_state, fixtures::item, host::{self, run}, quest, traffic};
    use std::pin::pin;
 
    const CLEAR: &str = r#"{"quests":[],"quest_enrollment_blocked_until":null}"#;
@@ -730,8 +730,8 @@ mod tests {
       // Desktop play only sends for a queued game while the queue runs.
       let mut active = item("q", quest::Kind::Game);
       active.started = true;
-      ACTIVE.set(vec![active]);
-      CANCELLED.set(false);
+      run_state().set_queue(vec![active]);
+      run_state().begin_tick();
       let quest = quest::Quest { id: "q".into(), name: "Quest".into(), enrolled: true, completed: true,
          claimed: false, orbs: quest::Orbs::default(), tasks: Vec::new(), progress: Vec::new(), sealed: None };
       let _ = run(quest::fetch());
@@ -749,12 +749,12 @@ mod tests {
          account(id);
          answer(body);
          host::with(|h| { h.events.clear(); h.toasts.clear(); });
-         ENGINE.set(Engine::Running);
+         run_state().engine.set(Engine::Running);
          assert!(run(quest::fetch()).is_err(), "{body}: the scan must report the restriction");
-         assert!(ENGINE.get() == Engine::Stopped, "{body}: the queue must stop");
+         assert!(run_state().engine.get() == Engine::Stopped, "{body}: the queue must stop");
          assert!(host::with(|h| h.toasts.iter().any(|t| t.contains("suspended"))), "{body}");
          host::with(|h| h.clock += 3_600_000);
-         ENGINE.set(Engine::Running);
+         run_state().engine.set(Engine::Running);
          drive_every_quest_call(id);
          assert_eq!(sent(), ["GET /quests/@me"], "{body}");
       }
@@ -794,10 +794,10 @@ mod tests {
    fn a_null_restriction_changes_nothing() {
       account(7);
       answer(CLEAR);
-      ENGINE.set(Engine::Running);
+      run_state().engine.set(Engine::Running);
       assert!(run(quest::fetch()).is_ok());
       drive_every_quest_call(7);
       assert!(sent().len() > 7, "sent: {:?}", sent());
-      assert!(ENGINE.get() == Engine::Running);
+      assert!(run_state().engine.get() == Engine::Running);
    }
 }

@@ -73,26 +73,26 @@ pub(crate) fn record_initial_start(lane: &mut (usize, u64), limit: usize, stamp:
 pub(crate) async fn tick() {
    let stamp = now();
    let mut settled_scan = false;
-   if stamp.saturating_sub(LAST_SCAN.get()) >= SCAN_MS {
-      SCAN.set(Scan::Busy);
+   if stamp.saturating_sub(run_state().last_scan.get()) >= SCAN_MS {
+      run_state().scan.set(Scan::Busy);
       draw_panel();
       let result = refresh().await;
       if !tick_active() { return; }
       match result {
          Err(err) => {
-            SCAN.set(Scan::Failed);
+            run_state().scan.set(Scan::Failed);
             log(Level::Warn, &format!("scan: {err}"));
-            LAST_SCAN.set(stamp);
+            run_state().last_scan.set(stamp);
          },
-         Ok(settled) => { SCAN.set(Scan::Idle); settled_scan = settled; },
+         Ok(settled) => { run_state().scan.set(Scan::Idle); settled_scan = settled; },
       }
    }
    claim_done().await;
    if !tick_active() { return; }
    let stamp = now();
    let options = Options::load();
-   if settled_scan && ACTIVE.with_borrow(|items| queue_finished(items)) {
-      ENGINE.set(Engine::Finished);
+   if settled_scan && run_state().queue(|items| queue_finished(items)) {
+      run_state().engine.set(Engine::Finished);
       sessions::clear();
       draw_panel();
       return;
@@ -101,8 +101,8 @@ pub(crate) async fn tick() {
    let game_limit = lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY);
    let mut jobs: Vec<Job> = Vec::new();
    let mut starts = 0;
-   let mut initial = INITIAL_STARTS.get();
-   ACTIVE.with_borrow_mut(|active_list| {
+   let mut initial = run_state().initial_starts.get();
+   run_state().queue_mut(|active_list| {
       // A quest holds its lane slot until it settles, as upstream's lanes do,
       // so the limit is the number of quests in flight, not the number of
       // writes one tick starts.
@@ -156,13 +156,13 @@ pub(crate) async fn tick() {
          jobs.push(Box::pin(process(index, stamp)));
       }
    });
-   INITIAL_STARTS.set(initial);
+   run_state().initial_starts.set(initial);
    for _ in 0..starts { sessions::started(); }
    if jobs.is_empty() { return; }
    draw_panel();
    join_all(jobs).await;
    // The last quest just settled: confirm on the next tick, not the next scan.
-   if tick_active() && ACTIVE.with_borrow(|items| queue_finished(items)) { LAST_SCAN.set(0); }
+   if tick_active() && run_state().queue(|items| queue_finished(items)) { run_state().last_scan.set(0); }
 }
 
 #[cfg(test)]
@@ -175,13 +175,13 @@ mod engine_tests {
    };
 
    fn first() -> Active {
-      ACTIVE.with_borrow(|items| items[0].clone())
+      run_state().queue(|items| items[0].clone())
    }
 
    fn run_engine() {
       host::with(|host| host.user = Some(11));
-      ENGINE.set(Engine::Running);
-      CANCELLED.set(false);
+      run_state().engine.set(Engine::Running);
+      run_state().begin_tick();
    }
 
    fn failing_achievement() -> Active {
@@ -189,7 +189,7 @@ mod engine_tests {
       let mut active = item("werewolf", quest::Kind::Achievement);
       active.started = true;
       active.failures = 5;
-      ACTIVE.set(vec![active.clone()]);
+      run_state().set_queue(vec![active.clone()]);
       active
    }
 
@@ -228,7 +228,7 @@ mod engine_tests {
       run_engine();
       let mut active = item("q", quest::Kind::Video);
       active.started = true;
-      ACTIVE.set(vec![active]);
+      run_state().set_queue(vec![active]);
       host::with(|host| {
          host.held = true;
          host.replies = [(200, "{}".to_owned())].into();
@@ -236,11 +236,11 @@ mod engine_tests {
       let mut response = pin!(process(0, 6_000));
       let mut context = Context::from_waker(Waker::noop());
       assert!(response.as_mut().poll(&mut context).is_pending());
-      ACTIVE.with_borrow_mut(|items| items[0].pause_slot(6_000));
+      run_state().queue_mut(|items| items[0].pause_slot(6_000));
       host::with(|host| host.held = false);
       assert!(response.as_mut().poll(&mut context).is_ready());
       assert_eq!(first().progress, 0, "the late response was stored");
-      ACTIVE.with_borrow_mut(|items| {
+      run_state().queue_mut(|items| {
          assert!(!items[0].started);
          items[0].start_slot(126_000);
          assert_eq!(items[0].video_timestamp(126_000), 5.0);
@@ -267,7 +267,7 @@ mod engine_tests {
          host.read_ms = 40_000;
          host.settings.insert("randomDelay".into(), sunbird::plugin::settings::Value::Number(0.0));
       });
-      ACTIVE.set((0..2).map(|id| item(&id.to_string(), quest::Kind::Video)).collect());
+      run_state().set_queue((0..2).map(|id| item(&id.to_string(), quest::Kind::Video)).collect());
       let listed = [0, 1].map(|id| format!(r#"{{"id":"{id}"}}"#)).join(",");
       host::with(|host| host.replies = [(200, format!(r#"{{"quests":[{listed}]}}"#))].into());
       host::run(tick());

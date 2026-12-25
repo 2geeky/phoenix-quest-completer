@@ -3,6 +3,8 @@
 //! (MIT, Copyright (c) 2026 Gabriel Bertolassi, Copyright (c) 2026 nyxxbit).
 
 // A native build leaves out the `Plugin` impl, so what only it calls looks unused.
+// Run state stays in `RefCell`s; a borrow held across an await would panic.
+#![deny(clippy::await_holding_refcell_ref)]
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
 
 use std::{
@@ -236,10 +238,8 @@ pub(crate) fn log_info(text: &str) {
 }
 
 fn on_account_switched(user: u64) {
-   // A delayed startup notification can name the account we already use.
-   let previous = ACCOUNT.replace(Some(user));
-   if previous.is_none() || previous == Some(user) { return; }
-   let had_queue = !matches!(ENGINE.get(), Engine::Stopped) || badge::present();
+   if !run_state().account_switched(user) { return; }
+   let had_queue = !matches!(run_state().engine.get(), Engine::Stopped) || badge::present();
    stop();
    if had_queue {
       toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
@@ -270,7 +270,7 @@ struct PhoenixQuests;
 )]
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
-      ACCOUNT.set(current_user());
+      run_state().account.set(current_user());
       let action_choices = ["start", "stop", "status", "preview", "types", "debug", "badge", "pause", "resume"]
          .into_iter()
          .map(|name| OptionChoice {
@@ -354,7 +354,7 @@ impl Plugin for PhoenixQuests {
          if badge::present() {
             badge::tick().await;
          } else if running() {
-            CANCELLED.set(false);
+            run_state().begin_tick();
             tick().await;
          }
          draw_panel();
@@ -423,9 +423,9 @@ impl Plugin for PhoenixQuests {
                return Outcome::Reply(title());
             }
             let needle = target.trim().to_owned();
-            PAUSED.with_borrow_mut(|paused| paused.push(needle.clone()));
+            run_state().paused_mut(|paused| paused.push(needle.clone()));
             let stamp = pause_slot_stamp();
-            ACTIVE.with_borrow_mut(|active_list| {
+            run_state().queue_mut(|active_list| {
                for active in active_list {
                   if !active.done
                      && (active.id == needle
@@ -444,10 +444,10 @@ impl Plugin for PhoenixQuests {
          },
          "resume" => {
             if target.trim().is_empty() {
-               if matches!(ENGINE.get(), Engine::Paused(_)) || badge::present() { start(); }
+               if matches!(run_state().engine.get(), Engine::Paused(_)) || badge::present() { start(); }
                return Outcome::Reply(title());
             }
-            PAUSED.with_borrow_mut(|paused| {
+            run_state().paused_mut(|paused| {
                paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
             });
             draw_panel();

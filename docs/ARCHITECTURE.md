@@ -26,7 +26,7 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | --- | --- | --- |
 | [lib.rs](../plugin/src/lib.rs) | Plugin manifest, settings, lifecycle, and command handler. | All local modules and the SDK. |
 | [commands.rs](../plugin/src/commands.rs) | Start, pause, resume, stop, badge start, and panel button events. | `state`, `badge`, `quest`, and `panel`. |
-| [state.rs](../plugin/src/state.rs) | Engine and queue state. | `quest`. |
+| [state.rs](../plugin/src/state.rs) | `RunState`: the engine, queue, filters, account and scan state, and their transitions. | `quest`. |
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
 | [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement fallback. | `quest`, `traffic`, and `achievement`. |
@@ -51,6 +51,8 @@ Each callback runs its own one-second loop:
 - The session loop releases expired or inactive presence handles, maintains activity suppression, and detects the end of a queue for sound cues.
 
 A long request can delay an engine iteration. The separate session loop can still expire a tail while the engine waits. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if a deferred loop traps.
+
+`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped. Badge runs and presence sessions keep their own state.
 
 The queue is an in-memory vector of `Active` entries. Each entry holds the selected task, application ID, target, progress, next due time, failure count, lane state, completion state, claim state, and a status note.
 
