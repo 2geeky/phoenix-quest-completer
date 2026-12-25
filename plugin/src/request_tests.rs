@@ -672,3 +672,18 @@ fn an_expired_quest_gets_no_more_progress() {
    elapse(19);
    assert_eq!(sent_to("/video-progress"), Vec::<String>::new());
 }
+
+#[test]
+fn stopping_a_loading_badge_run_fetches_no_catalog() {
+   begin(|call| {
+      if call.starts_with("GET /users/@me?") {
+         stop();
+         return (200, r#"{"analytics_token":"t"}"#.to_owned());
+      }
+      (200, "[]".to_owned())
+   });
+   stop();
+   sent();
+   host::run(start_badge(20));
+   assert_eq!(sent_to("games.json"), Vec::<String>::new());
+}
