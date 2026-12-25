@@ -32,6 +32,27 @@ thread_local! {
    static NEXT: Cell<u64> = const { Cell::new(0) };
    /// A 429 pauses requests that already reserved a slot as well as new ones.
    static BLOCKED_UNTIL: Cell<u64> = const { Cell::new(0) };
+   /// The account Discord restricted from quests, and until when.
+   static SUSPENDED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+}
+
+/// Ends quest traffic for `account` until the `until` epoch millisecond.
+pub fn suspend(account: u64, until: u64) {
+   SUSPENDED.set(Some((account, until)));
+}
+
+/// Whether the signed-in account is still restricted from quests.
+pub fn suspended() -> bool {
+   let current = crate::sunbird::plugin::host::current_user();
+   SUSPENDED.get().is_some_and(|(account, until)| current == Some(account) && now() < until)
+}
+
+/// Checked after pacing, so a write queued before the restriction never leaves.
+fn permit(path: &str) -> Result<(), String> {
+   if path.starts_with("/quests/") && suspended() {
+      return Err("Discord has suspended quests on this account".to_owned());
+   }
+   Ok(())
 }
 
 /// `base` plus 0 to `span` milliseconds, derived from the clock so pacing never
@@ -91,6 +112,7 @@ pub async fn send_json(
    body: Option<String>,
 ) -> Result<Response, String> {
    pace().await;
+   permit(path)?;
    let response = send(Write {
       method,
       path: path.to_owned(),
@@ -119,6 +141,7 @@ pub async fn send_once(
    if !active() {
       return Err("task stopped while the request was queued".to_owned());
    }
+   permit(path)?;
    let response = send(Write {
       method,
       path:   path.to_owned(),
