@@ -1649,7 +1649,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.1",
+   version: "0.3.2",
    min_sunbird: "2026.12.17.1900",
    author: "2geeky (Rust fork)",
    source: "https://github.com/2geeky/phoenix-quest-completer",
@@ -1675,8 +1675,8 @@ impl Plugin for PhoenixQuests {
             ..Default::default()
          },
          CommandOption {
-            name:        "quest".to_owned(),
-            description: "Quest ID or name for pause and resume".to_owned(),
+            name:        "resume".to_owned(),
+            description: "Resume Variety progress, or quest ID/name for pause and resume".to_owned(),
             kind:        OptionKind::Text,
             required:    false,
             autocomplete: true,
@@ -1748,7 +1748,7 @@ impl Plugin for PhoenixQuests {
       for argument in arguments {
          match (argument.name.as_str(), argument.value) {
             ("action", CommandValue::Text(text)) => action = text,
-            ("quest", CommandValue::Text(text)) => target = text,
+            ("resume" | "quest", CommandValue::Text(text)) => target = text,
             _ => {},
          }
       }
@@ -1846,7 +1846,7 @@ impl Plugin for PhoenixQuests {
       typed: String,
       _place: Place,
    ) -> Vec<Suggestion> {
-      if option != "quest" || !invocation.arguments.iter().any(|argument|
+      if option != "resume" || !invocation.arguments.iter().any(|argument|
          argument.name == "action"
             && matches!(&argument.value, OptionValue::Text(value) if value.eq_ignore_ascii_case("variety")))
       {
