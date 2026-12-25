@@ -35,6 +35,7 @@ fn game_active(id: &str, account: u64) -> bool {
  a.iter().any(|a| a.id == id && a.started && !a.done && !PAUSED.get()))
 }
 fn log(_: sunbird::plugin::log::Level, _: &str) {}
+mod host { pub use super::sunbird::plugin::*; pub use super::sunbird::plugin::host as runtime; }
 mod sunbird { pub mod plugin {
  pub mod log { pub enum Level { Warn } }
  pub mod host { pub async fn sleep(_: u32) { crate::gate(&crate::WAIT_SLEEP).await; } }

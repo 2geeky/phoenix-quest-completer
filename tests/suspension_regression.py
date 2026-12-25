@@ -95,6 +95,7 @@ fn sent() -> Vec<String> { REQUESTS.with_borrow(Clone::clone) }
 '''
 
 tests = r'''
+mod host { pub use super::sunbird::plugin::*; pub use super::sunbird::plugin::host as runtime; }
 /// Every entry point that can reach a quest route.
 fn drive_every_quest_call() {
  let quest = quest::Quest { id: "q".into(), name: "Quest".into(), enrolled: true, completed: true,

@@ -101,6 +101,7 @@ quest_stub = r'''
     }
 '''
 tests = r'''
+mod host { pub use super::sunbird::plugin::*; pub use super::sunbird::plugin::host as runtime; }
 #[test]
 fn desktop_play_sends_only_the_selected_application_without_a_channel() {
     let active = setup();

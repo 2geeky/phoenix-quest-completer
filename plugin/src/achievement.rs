@@ -2,10 +2,10 @@
 //! discordsays POSTs, with the grant cleanup the upstream plugin performs.
 
 use crate::{
-   sunbird::plugin::{
+   host::{
       discord::get,
       discord_write::WriteMethod,
-      host::current_user,
+      runtime::current_user,
       http::{
          Method as HttpMethod,
          Request as HttpRequest,

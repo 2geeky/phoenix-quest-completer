@@ -2,6 +2,9 @@
 //! task types, and claims rewards. Ported from nyxxbit/discord-quest-completer
 //! (MIT, Copyright (c) 2026 Gabriel Bertolassi, Copyright (c) 2026 nyxxbit).
 
+// A native build leaves out the `Plugin` impl, so what only it calls looks unused.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
+
 use std::{
    cell::{
       Cell,
@@ -15,7 +18,7 @@ use std::{
 
 use exports::sunbird::plugin::ui_handler;
 
-use sunbird::plugin::{
+use host::{
    commands::{
       Argument,
       Choice as OptionChoice,
@@ -31,7 +34,7 @@ use sunbird::plugin::{
       declare_command,
       Suggestion,
    },
-   host::{
+   runtime::{
       current_user,
       defer,
       now,
@@ -55,6 +58,25 @@ use sunbird::plugin::{
 mod achievement;
 mod badge;
 mod cooldown;
+mod host;
+
+// The `plugin` attribute installs a wasm allocator and a wasm section, so a
+// native build generates the same bindings without it. Keep `include` in step
+// with `grants` on the attribute below.
+#[cfg(not(target_arch = "wasm32"))]
+sunbird_sdk::wit_bindgen::generate!({
+   runtime_path: "::sunbird_sdk::wit_bindgen::rt",
+   inline: "package sunbird:guest; world plugin {
+      include sunbird:plugin/base@0.1.0;
+      include sunbird:plugin/with-discord-write@0.1.0;
+      include sunbird:plugin/with-http@0.1.0;
+      include sunbird:plugin/with-gateway@0.1.0;
+      export sunbird:plugin/ui-handler@0.1.0;
+   }",
+   path: "../wit",
+   world: "sunbird:guest/plugin",
+   generate_all,
+});
 mod progress;
 mod quest;
 mod traffic;
@@ -1718,8 +1740,10 @@ async fn tick() {
    if tick_active() && ACTIVE.with_borrow(|items| queue_finished(items)) { LAST_SCAN.set(0); }
 }
 
+#[cfg(target_arch = "wasm32")]
 struct PhoenixQuests;
 
+#[cfg(target_arch = "wasm32")]
 #[sunbird_sdk::plugin(
    tags: Hook,
    settings: Options,
@@ -2392,7 +2416,7 @@ mod regression_tests {
 
    #[test]
    fn legacy_global_cooldown_does_not_block_any_account() {
-      sunbird::plugin::storage::set("enroll-after", "999999").unwrap();
+      host::storage::set("enroll-after", "999999").unwrap();
       assert_eq!(cooldown::until(Some(33)), 0);
    }
 

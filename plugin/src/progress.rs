@@ -1,6 +1,6 @@
 //! Account-scoped badge progress: the game IDs already sent.
 
-use crate::sunbird::plugin::{json::Value, storage};
+use crate::host::{json::Value, storage};
 
 /// The key predates the badge command and stays, so earlier progress counts.
 const KEY_PREFIX: &str = "variety-progress:";

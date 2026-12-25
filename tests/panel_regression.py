@@ -32,6 +32,7 @@ impl UserPanel { fn update(&self, _: Option<&Panel>) {} }
 fn toast(message: &str) { TOASTS.with_borrow_mut(|items| items.push(message.to_owned())); }
 fn open_url(_: &str) -> Result<(), ()> { Ok(()) }
 fn current_user() -> Option<u64> { TEST_USER.get() }
+mod host { pub use super::sunbird::plugin::*; }
 mod sunbird { pub mod plugin { pub mod storage {
    use std::{cell::RefCell, collections::BTreeMap};
    thread_local! { static DATA: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::new()); }

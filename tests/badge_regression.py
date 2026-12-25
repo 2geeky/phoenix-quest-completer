@@ -86,6 +86,7 @@ fn ready<T>(future: impl Future<Output = T>) -> T {
 '''
 
 tests = r'''
+mod host { pub use super::sunbird::plugin::*; }
 fn title(id: u64, os: &str) -> Value {
     Value::Map(vec![
         ("id", Value::Text(id.to_string())), ("name", Value::Text(format!("Game \"{id}\""))),

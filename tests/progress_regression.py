@@ -29,6 +29,7 @@ mod sunbird { pub mod plugin { pub mod json { pub use super::super::super::Value
 }}
 '''
 tests = r'''
+mod host { pub use super::sunbird::plugin::*; }
 #[test]
 fn saved_progress_uses_the_account_key() {
     production::save(7, &[11, 12]).unwrap();

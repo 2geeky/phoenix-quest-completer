@@ -50,6 +50,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 }
 '''
 tests = r'''
+mod host { pub use super::sunbird::plugin::*; pub use super::sunbird::plugin::host as runtime; }
 use sunbird::plugin::discord_write::WriteMethod;
 
 /// Milliseconds a write to `next` waits after `first` is rejected for an hour.

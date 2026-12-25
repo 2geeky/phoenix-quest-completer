@@ -2,7 +2,7 @@
 
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, rc::Rc};
 use crate::{Options, ACTIVE, running, current_user, game_active, jitter, log, now, paused, quest};
-use crate::sunbird::plugin::{
+use crate::host::{
    discord_write::{ActivitySuppression, GameSession, start_game_session,
       start_game_session_protected, suppress_game_activity_for},
    log::Level,
@@ -247,7 +247,7 @@ pub async fn sync() {
    let finished = ACTIVE.with_borrow(|items| !items.is_empty() && items.iter().all(|item|
       item.done || matches!(item.kind, quest::Kind::Stream | quest::Kind::Unsupported)));
    if finished && COMPLETED.get() && !QUEUE_NOTIFIED.replace(true) {
-      crate::sunbird::plugin::host::sleep(200).await;
+      crate::host::runtime::sleep(200).await;
       if current(&ctx) { cue(Sound::QueueComplete); }
    }
 }

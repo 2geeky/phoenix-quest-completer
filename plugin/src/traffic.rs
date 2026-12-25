@@ -2,14 +2,14 @@
 
 use std::cell::Cell;
 
-use crate::sunbird::plugin::{
+use crate::host::{
    discord::Response,
    discord_write::{
       Write,
       WriteMethod,
       send,
    },
-   host::{
+   runtime::{
       now,
       sleep,
    },
@@ -43,7 +43,7 @@ pub fn suspend(account: u64, until: u64) {
 
 /// Whether the signed-in account is still restricted from quests.
 pub fn suspended() -> bool {
-   let current = crate::sunbird::plugin::host::current_user();
+   let current = crate::host::runtime::current_user();
    SUSPENDED.get().is_some_and(|(account, until)| current == Some(account) && now() < until)
 }
 
@@ -131,7 +131,7 @@ pub async fn send_once(
    active: impl Fn() -> bool,
 ) -> Result<Response, String> {
    pace().await;
-   if crate::sunbird::plugin::host::current_user() != Some(account) {
+   if crate::host::runtime::current_user() != Some(account) {
       return Err("account changed while the request was queued".to_owned());
    }
    if !active() {

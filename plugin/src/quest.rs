@@ -3,13 +3,13 @@
 
 use std::cell::RefCell;
 
-use crate::sunbird::plugin::{
+use crate::host::{
    discord::{
       get,
       Response,
    },
    discord_write::WriteMethod,
-   host::current_user,
+   runtime::current_user,
    json::{
       Kind as JsonKind,
       Value,
@@ -242,7 +242,7 @@ fn parse_quest(value: &Value) -> Option<Quest> {
       .and_then(|config| either(config, "expires_at", "expiresAt"))
       .and_then(|expires| expires.text())
       .and_then(|expires| expiry_ms(&expires))
-      .is_some_and(|expires| expires <= crate::sunbird::plugin::host::now());
+      .is_some_and(|expires| expires <= crate::host::runtime::now());
    if expired && !completed {
       return None;
    }
@@ -337,7 +337,7 @@ fn restricted_until(root: &Value) -> Option<u64> {
       .filter_map(|key| root.get(key).filter(non_null))
       .map(|at| at.text().and_then(|at| expiry_ms(&at)).unwrap_or(u64::MAX))
       .max()
-      .filter(|until| *until > crate::sunbird::plugin::host::now())
+      .filter(|until| *until > crate::host::runtime::now())
 }
 
 fn halt() -> String {

@@ -1,0 +1,268 @@
+//! An in-memory host for native tests. Types come from the real WIT bindings.
+//! Only the functions and the resources, which trap off wasm, are replaced.
+
+use std::{
+   cell::RefCell,
+   collections::{BTreeMap, VecDeque},
+};
+
+/// What the fake host holds and what the plugin did to it.
+#[derive(Default)]
+pub struct State {
+   pub clock:   u64,
+   pub user:    Option<u64>,
+   pub storage: BTreeMap<String, String>,
+   pub toasts:  Vec<String>,
+   pub events:  Vec<String>,
+   /// Answers for Discord and HTTP calls, in call order.
+   pub replies: VecDeque<(u16, String)>,
+}
+
+thread_local! {
+   static STATE: RefCell<State> = RefCell::default();
+}
+
+/// Reads or changes the fake host of this test thread.
+pub fn with<R>(change: impl FnOnce(&mut State) -> R) -> R {
+   STATE.with_borrow_mut(change)
+}
+
+fn event(text: impl Into<String>) {
+   with(|state| state.events.push(text.into()));
+}
+
+/// The same conversions the `plugin` attribute adds, so `?` works natively.
+macro_rules! into_string {
+   ($($error:ty),*) => {
+      $(
+         impl From<$error> for String {
+            fn from(err: $error) -> Self {
+               err.name().to_owned()
+            }
+         }
+      )*
+   };
+}
+
+into_string!(
+   crate::sunbird::plugin::ui::UiError,
+   crate::sunbird::plugin::storage::StorageError,
+   crate::sunbird::plugin::commands::CommandError,
+   crate::sunbird::plugin::discord::RequestError,
+   crate::sunbird::plugin::gateway::GatewayError
+);
+
+impl From<crate::sunbird::plugin::http::FetchError> for String {
+   fn from(err: crate::sunbird::plugin::http::FetchError) -> Self {
+      format!("{err:?}")
+   }
+}
+
+fn reply(call: String) -> Option<(u16, String)> {
+   event(call);
+   with(|state| state.replies.pop_front())
+}
+
+pub mod discord {
+   pub use crate::sunbird::plugin::discord::{RequestError, Response};
+
+   pub async fn get(path: String) -> Result<Response, RequestError> {
+      super::reply(format!("GET {path}"))
+         .map(|(status, body)| Response { status, body })
+         .ok_or(RequestError::Network)
+   }
+}
+
+pub mod discord_write {
+   pub use crate::sunbird::plugin::discord_write::{Write, WriteMethod};
+   use super::{discord::{RequestError, Response}, event};
+
+   pub struct ActivitySuppression;
+   pub struct GameSession;
+
+   pub async fn send(request: Write) -> Result<Response, RequestError> {
+      let body = request.body.unwrap_or_default();
+      super::reply(format!("{:?} {} {body}", request.method, request.path))
+         .map(|(status, body)| Response { status, body })
+         .ok_or(RequestError::Network)
+   }
+
+   pub async fn suppress_game_activity_for(account: u64) -> Result<ActivitySuppression, String> {
+      event(format!("suppress {account}"));
+      Ok(ActivitySuppression)
+   }
+
+   pub async fn start_game_session(application: u64) -> Result<GameSession, String> {
+      event(format!("game session {application}"));
+      Ok(GameSession)
+   }
+
+   pub async fn start_game_session_protected(
+      application: u64,
+      _protection: &ActivitySuppression,
+   ) -> Result<GameSession, String> {
+      event(format!("protected game session {application}"));
+      Ok(GameSession)
+   }
+}
+
+pub mod http {
+   pub use crate::sunbird::plugin::http::{FetchError, Method, Request, Response};
+
+   pub async fn fetch(request: Request) -> Result<Response, FetchError> {
+      super::reply(format!("{:?} {}", request.method, request.url))
+         .map(|(status, body)| Response { status, headers: Vec::new(), body: body.into_bytes() })
+         .ok_or(FetchError::Timeout)
+   }
+}
+
+pub mod commands {
+   pub use crate::sunbird::plugin::commands::*;
+   use crate::sunbird::plugin::types::Icon;
+
+   pub struct Command;
+
+   pub fn declare_command(
+      _tag: u32,
+      name: &str,
+      _description: &str,
+      _icon: Option<Icon>,
+      _shape: &CommandShape,
+   ) -> Result<Command, DeclareError> {
+      super::event(format!("declare {name}"));
+      Ok(Command)
+   }
+}
+
+pub mod types {
+   pub use crate::sunbird::plugin::types::*;
+}
+
+pub mod ui {
+   pub use crate::sunbird::plugin::ui::*;
+   use super::{event, with};
+
+   pub struct UserPanel;
+
+   impl UserPanel {
+      pub fn update(&self, panel: Option<&Panel>) {
+         event(format!("panel {}", panel.map_or("none", |panel| &panel.title)));
+      }
+   }
+
+   pub fn add_user_panel(_panel: Option<&Panel>) -> Result<UserPanel, UiError> {
+      Ok(UserPanel)
+   }
+
+   pub fn toast(text: &str) {
+      with(|state| state.toasts.push(text.to_owned()));
+   }
+
+   pub fn play_sound(cue: Sound) -> Result<(), UiError> {
+      event(format!("sound {cue:?}"));
+      Ok(())
+   }
+}
+
+pub mod runtime {
+   use super::{event, with};
+
+   pub fn current_user() -> Option<u64> {
+      with(|state| state.user)
+   }
+
+   pub fn now() -> u64 {
+      with(|state| state.clock)
+   }
+
+   pub async fn sleep(ms: u32) {
+      with(|state| state.clock += u64::from(ms));
+   }
+
+   pub fn defer(tag: u32, id: u64) {
+      event(format!("defer {tag} {id}"));
+   }
+}
+
+pub mod log {
+   pub use crate::sunbird::plugin::log::Level;
+
+   pub fn write(_level: Level, text: &str) {
+      super::event(format!("log {text}"));
+   }
+}
+
+pub mod storage {
+   pub use crate::sunbird::plugin::storage::StorageError;
+   use super::with;
+
+   pub fn get(key: &str) -> Option<String> {
+      with(|state| state.storage.get(key).cloned())
+   }
+
+   pub fn set(key: &str, json: &str) -> Result<(), StorageError> {
+      with(|state| state.storage.insert(key.to_owned(), json.to_owned()));
+      Ok(())
+   }
+}
+
+pub mod json {
+   pub use crate::sunbird::plugin::json::Kind;
+   use serde_json::Value as Json;
+
+   pub struct Value(Json);
+
+   impl Value {
+      pub fn parse(text: &str) -> Option<Self> {
+         serde_json::from_str(text).ok().map(Self)
+      }
+
+      pub fn kind(&self) -> Kind {
+         match self.0 {
+            Json::Null => Kind::Null,
+            Json::Bool(_) => Kind::Boolean,
+            Json::Number(_) => Kind::Number,
+            Json::String(_) => Kind::Text,
+            Json::Array(_) => Kind::Array,
+            Json::Object(_) => Kind::Object,
+         }
+      }
+
+      pub fn get(&self, key: &str) -> Option<Self> {
+         self.0.get(key).cloned().map(Self)
+      }
+
+      pub fn items(&self) -> Vec<Self> {
+         self.0.as_array().into_iter().flatten().cloned().map(Self).collect()
+      }
+
+      pub fn entries(&self) -> Vec<(String, Self)> {
+         self.0
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.clone(), Self(value.clone())))
+            .collect()
+      }
+
+      pub fn boolean(&self) -> Option<bool> {
+         self.0.as_bool()
+      }
+
+      pub fn number(&self) -> Option<f64> {
+         self.0.as_f64()
+      }
+
+      pub fn integer(&self) -> Option<i64> {
+         self.0.as_i64().or_else(|| self.0.as_str()?.parse().ok())
+      }
+
+      pub fn unsigned(&self) -> Option<u64> {
+         self.0.as_u64().or_else(|| self.0.as_str()?.parse().ok())
+      }
+
+      pub fn text(&self) -> Option<String> {
+         self.0.as_str().map(str::to_owned)
+      }
+   }
+}
