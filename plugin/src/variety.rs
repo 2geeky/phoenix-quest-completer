@@ -155,6 +155,40 @@ pub fn gap_ms(seconds: f64) -> u64 {
 }
 
 impl Run {
+   fn eta_ms(&self, stamp: u64) -> u64 {
+      let mut latest = 0u64;
+      let mut slots: Vec<_> = self.slots.iter().map(|slot| {
+         let available = if slot.game.is_some() {
+            let left = slot.left(stamp);
+            latest = latest.max(left);
+            left.saturating_add(self.gap)
+         } else {
+            match slot.phase { Phase::Idle(until) => until.saturating_sub(stamp), _ => 0 }
+         };
+         (available, slot.ever_started)
+      }).collect();
+      let mut initial = self.initial_started;
+      let mut next_initial = self.next_initial.saturating_sub(stamp);
+      for _ in self.next..self.games.len() {
+         let filling = initial < slots.len();
+         let Some(index) = slots.iter().enumerate()
+            .filter(|(_, (_, started))| !filling || !started)
+            .min_by_key(|(_, (available, _))| *available)
+            .map(|(index, _)| index) else { break; };
+         let mut start = slots[index].0;
+         if filling {
+            if initial > 0 { start = start.max(next_initial); }
+            initial += 1;
+            next_initial = start.saturating_add(45_000);
+            slots[index].1 = true;
+         }
+         let finish = start.saturating_add(self.duration);
+         latest = latest.max(finish);
+         slots[index].0 = finish.saturating_add(self.gap);
+      }
+      latest
+   }
+
    fn settle(&mut self, index: usize, stamp: u64, credit: bool) {
       let slot = &mut self.slots[index];
       slot.release(stamp);
@@ -350,11 +384,8 @@ pub fn snapshot() -> Option<Snapshot> {
       let waiting_seconds = if item.is_none() && run.state == State::Running {
          run.slots.iter().filter_map(|item| match item.phase { Phase::Idle(until) => Some(until.saturating_sub(stamp).div_ceil(1_000)), _ => None }).min()
       } else { None };
-      let remaining = run.games.len().saturating_sub(run.next) as u64;
-      let active = run.slots.iter().filter(|item| item.game.is_some()).count() as u64;
-      let rounds = (remaining + active).div_ceil(run.slots.len().max(1) as u64);
       let eta_seconds = match run.state { State::Loading | State::Failed => None, State::Completed => Some(0),
-         _ => Some((rounds.saturating_mul(run.duration + run.gap)).div_ceil(1_000)) };
+         _ => Some(run.eta_ms(stamp).div_ceil(1_000)) };
       Some(Snapshot { state: run.state, name, number, total: run.target, failed: run.failed,
          advice: run.advice, error: run.error.clone(), eta_seconds,
          progress: if run.target == 0 { 0.0 } else { (number as f32 / run.target as f32).clamp(0.0, 1.0) },

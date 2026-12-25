@@ -66,7 +66,7 @@ fn setup() -> Active {
     let item = Active {
         id: "werewolf".into(), name: "Werewolf".into(), key: "ACHIEVEMENT_IN_ACTIVITY".into(),
         target: 1, app_id: Some("123".into()), kind: quest::Kind::Achievement,
-        started: true, progress: 0, next_due: 0, last_post: 0, failures: 5,
+        started: true, progress: 0, next_due: 0, last_post: 0, video_suspended_at: None, failures: 5,
         done: false, completed: false, claimed: false, orbs: Default::default(), sealed: None,
         claim_attempted: false,
         bypass_tried: false, note: String::new(),

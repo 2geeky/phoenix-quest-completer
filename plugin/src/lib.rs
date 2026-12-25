@@ -239,6 +239,7 @@ struct Active {
    progress:    i64,
    next_due:    u64,
    last_post:   u64,
+   video_suspended_at: Option<u64>,
    failures:    u32,
    done:        bool,
    completed:   bool,
@@ -249,6 +250,36 @@ struct Active {
    sealed:      Option<String>,
    bypass_tried: bool,
    note:        String,
+}
+
+impl Active {
+   fn video_timestamp(&self, stamp: u64) -> f64 {
+      (self.progress as f64 + (stamp.saturating_sub(self.last_post) as f64) / 1000.0)
+         .min(self.target as f64)
+   }
+
+   fn start_slot(&mut self, stamp: u64) {
+      if self.kind == quest::Kind::Video {
+         self.last_post = match self.video_suspended_at.take() {
+            Some(since) => self.last_post.saturating_add(stamp.saturating_sub(since)),
+            None => stamp,
+         };
+      }
+      self.started = true;
+   }
+
+   fn pause_slot(&mut self, stamp: u64) {
+      if self.started && self.kind == quest::Kind::Video {
+         self.video_suspended_at = Some(stamp);
+      }
+      self.started = false;
+   }
+
+   fn preserve_slot_state(&mut self, current: &Self) {
+      self.started = current.started;
+      self.video_suspended_at = current.video_suspended_at;
+      if current.video_suspended_at.is_some() { self.last_post = current.last_post; }
+   }
 }
 
 thread_local! {
@@ -313,6 +344,10 @@ fn paused(id: &str, name: &str) -> bool {
          item == id || name.to_lowercase().contains(&item.to_lowercase())
       })
    })
+}
+
+fn pause_slot_stamp() -> u64 {
+   match ENGINE.get() { Engine::Paused(since) => since, _ => now() }
 }
 
 fn skipped(id: &str) -> bool {
@@ -892,7 +927,9 @@ fn start() {
          ACTIVE.with_borrow_mut(|items| {
             for item in items {
                // Paused time earns no video progress.
-               item.last_post = item.last_post.saturating_add(elapsed);
+               if item.video_suspended_at.is_none() {
+                  item.last_post = item.last_post.saturating_add(elapsed);
+               }
                item.next_due = item.next_due.saturating_add(elapsed);
             }
          });
@@ -1060,6 +1097,7 @@ async fn refresh() -> Result<bool, String> {
                progress: 0,
                next_due: u64::MAX,
                last_post: stamp,
+               video_suspended_at: None,
                failures: 0,
                done: false,
                completed: quest.completed,
@@ -1152,6 +1190,7 @@ async fn refresh() -> Result<bool, String> {
             progress,
             next_due: stamp + 1_500 + (index as u64 % 3) * 1_200,
             last_post: stamp,
+            video_suspended_at: None,
             failures: 0,
             done: quest.completed,
             completed: quest.completed,
@@ -1169,6 +1208,13 @@ async fn refresh() -> Result<bool, String> {
       }
    }
    LAST_SCAN.set(stamp);
+   ACTIVE.with_borrow(|current| {
+      for item in &mut active_list {
+         if let Some(latest) = current.iter().find(|latest| latest.id == item.id) {
+            item.preserve_slot_state(latest);
+         }
+      }
+   });
    ACTIVE.set(active_list);
    for id in newly_completed { sessions::completed(&id); }
    let queued = ACTIVE.with_borrow(Vec::len);
@@ -1372,14 +1418,14 @@ async fn process(index: usize, stamp: u64) {
    match active.kind {
       quest::Kind::Game => play_game(active, stamp).await,
       quest::Kind::Video => {
-         let timestamp = (active.progress as f64
-            + (stamp.saturating_sub(active.last_post) as f64) / 1000.0)
-            .min(active.target as f64);
+         let timestamp = active.video_timestamp(stamp);
          if options.verbose {
             log(Level::Info, &format!("video {} at {timestamp:.1}s", active.name));
          }
          let result = quest::video(&active.id, &active.key, timestamp).await;
-         if !tick_active() { return; }
+         if !tick_active() || paused(&active.id, &active.name)
+            || !ACTIVE.with_borrow(|items| items.iter().any(|item| item.id == active.id && item.started))
+         { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
@@ -1636,6 +1682,7 @@ async fn tick() {
    }
    claim_done().await;
    if !tick_active() { return; }
+   let stamp = now();
    let options = Options::load();
    if settled_scan && ACTIVE.with_borrow(|items| queue_finished(items)) {
       ENGINE.set(Engine::Finished);
@@ -1696,7 +1743,7 @@ async fn tick() {
             if !initial_start_allowed(initial[lane], limit, stamp) { continue; }
             record_initial_start(&mut initial[lane], limit, stamp, random_delay_ms(options.random_delay));
             *free -= 1;
-            active.started = true;
+            active.start_slot(stamp);
             starts += 1;
          }
          jobs.push(Box::pin(process(index, stamp)));
@@ -1870,6 +1917,7 @@ impl Plugin for PhoenixQuests {
             }
             let needle = target.trim().to_owned();
             PAUSED.with_borrow_mut(|paused| paused.push(needle.clone()));
+            let stamp = pause_slot_stamp();
             ACTIVE.with_borrow_mut(|active_list| {
                for active in active_list {
                   if !active.done
@@ -1879,7 +1927,7 @@ impl Plugin for PhoenixQuests {
                            .to_lowercase()
                            .contains(&needle.to_lowercase()))
                   {
-                     active.started = false;
+                     active.pause_slot(stamp);
                   }
                }
             });
@@ -1999,6 +2047,65 @@ impl Plugin for PhoenixQuests {
 #[cfg(test)]
 mod regression_tests {
    #[test]
+   fn video_clock_excludes_queue_and_single_quest_pause() {
+      let mut video = pending("Video", quest::Kind::Video, 300, false);
+      video.last_post = 1_000;
+      video.start_slot(46_000);
+      assert_eq!(video.video_timestamp(46_000), 0.0);
+      video.progress = 30;
+      video.last_post = 76_000;
+      video.pause_slot(81_000);
+      video.start_slot(201_000);
+      assert_eq!(video.video_timestamp(201_000), 35.0);
+   }
+
+   #[test]
+   fn pausing_one_video_during_queue_pause_does_not_count_queue_pause_time() {
+      let mut video = pending("Video", quest::Kind::Video, 300, true);
+      video.progress = 30;
+      video.last_post = 1_000;
+      ENGINE.set(Engine::Paused(6_000));
+      CLOCK.set(30_000);
+      video.pause_slot(pause_slot_stamp());
+      ACTIVE.set(vec![video]);
+      CLOCK.set(120_000);
+      start();
+      ACTIVE.with_borrow_mut(|items| {
+         items[0].start_slot(126_000);
+         assert_eq!(items[0].video_timestamp(126_000), 35.0);
+      });
+   }
+
+   #[test]
+   fn scan_keeps_a_pause_requested_while_enrollment_is_pending() {
+      let mut current = pending("Video", quest::Kind::Video, 300, true);
+      current.last_post = 1_000;
+      let mut scanned = current.clone();
+      current.pause_slot(6_000);
+      scanned.preserve_slot_state(&current);
+      assert!(!scanned.started);
+      assert_eq!(scanned.video_suspended_at, Some(6_000));
+      scanned.start_slot(126_000);
+      assert_eq!(scanned.video_timestamp(126_000), 5.0);
+   }
+
+   #[test]
+   fn queue_pause_does_not_double_count_a_single_quest_pause() {
+      let mut video = pending("Video", quest::Kind::Video, 300, true);
+      video.progress = 30;
+      video.last_post = 1_000;
+      video.pause_slot(6_000);
+      ACTIVE.set(vec![video]);
+      ENGINE.set(Engine::Paused(20_000));
+      CLOCK.set(120_000);
+      start();
+      ACTIVE.with_borrow_mut(|items| {
+         items[0].start_slot(126_000);
+         assert_eq!(items[0].video_timestamp(126_000), 35.0);
+      });
+   }
+
+   #[test]
    fn random_delay_stays_bounded_and_can_vary() {
       RANDOM_STATE.set(1);
       assert_eq!(random_delay_ms(0.0), 0);
@@ -2028,7 +2135,7 @@ mod regression_tests {
       Active {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, progress: 0,
-         next_due: 0, last_post: 0, failures: 0, done: true, completed,
+         next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
          claimed: false, orbs: quest::Orbs::default(), sealed: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
          claim_attempted: false,
       }

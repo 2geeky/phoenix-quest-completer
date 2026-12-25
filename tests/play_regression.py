@@ -78,7 +78,7 @@ fn setup() -> Active {
     let item = Active {
         id: "quest".into(), name: "game".into(), key: "PLAY_ON_DESKTOP".into(),
         target: 120, app_id: Some("123".into()), kind: quest::Kind::Game,
-        started: true, progress: 0, next_due: 0, last_post: 0, failures: 0,
+        started: true, progress: 0, next_due: 0, last_post: 0, video_suspended_at: None, failures: 0,
         done: false, completed: false, claimed: false, orbs: quest::Orbs::default(), sealed: None,
         claim_attempted: false,
         bypass_tried: false, note: String::new(),
@@ -203,7 +203,7 @@ fn task_selection_keeps_its_own_application_and_blocks_console_tasks() {
 '''
 active = section(lib, "#[derive(Clone)]\nstruct Active", "thread_local! {")
 state = section(lib, "fn store(", "fn status_text(")
-paused = section(lib, "fn paused(", "fn skipped(")
+paused = section(lib, "fn paused(", "fn pause_slot_stamp(")
 play = section(lib, "fn short_name(", "fn scan_line(") + section(lib, "fn game_active(", "async fn process(")
 types = section(quest, "#[derive(Clone, Debug)]\npub struct Task", "#[derive(Clone, Debug)]\npub struct Claim")
 blocked = section(quest, "const BLOCKED:", "fn non_null(")

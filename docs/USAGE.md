@@ -63,7 +63,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Play Sound | `playSound` | `false` | Requests soft sound cues when activities start, complete, or fail, plus the queue-finished cue, from the host. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims. |
 
-The settings UI does not define numeric slider bounds in this plugin. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus Random Delay. Later replacements start when their slot is available.
+The settings UI does not define numeric slider bounds in this plugin. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus Random Delay. Later replacements start when their slot is available. Variety ETA is an estimate and excludes random delays that have not yet been drawn.
 
 Hide Activity restores the value supplied when the host acquired its first suppression handle. A whole-process crash can prevent restoration. A manual setting change during suppression does not replace that saved value. See [session resources](ARCHITECTURE.md#session-resources).
 

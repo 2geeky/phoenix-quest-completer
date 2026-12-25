@@ -60,6 +60,8 @@ Run these commands from the repository root. They use the installed toolchain an
 
 ```sh
 rustup run nightly-2026-11-20 python3 tests/panel_regression.py
+rustup run nightly-2026-11-20 python3 tests/scheduler_regression.py
+rustup run nightly-2026-11-20 python3 tests/video_regression.py
 rustup run nightly-2026-11-20 python3 tests/play_regression.py
 rustup run nightly-2026-11-20 python3 tests/session_regression.py
 rustup run nightly-2026-11-20 python3 tests/variety_regression.py
@@ -68,13 +70,15 @@ rustup run nightly-2026-11-20 python3 tests/progress_regression.py
 
 | Suite | Coverage |
 | --- | --- |
-| Panel, 33 tests | Base Orb totals, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, Variety layout states and UTC expiry. |
+| Panel, 37 tests | Base Orb totals, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, Variety layout states and UTC expiry. |
+| Scheduler, 1 test | Initial start timing after a delayed scan. |
+| Video, 1 test | Pending response after a single-quest pause and resume. |
 | Desktop play, 8 tests | Request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
 | Sessions, 37 tests | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
-| Variety, 7 tests | Bounded duration, parallel slot timing and release, pause, account changes, and saved progress. |
+| Variety, 13 tests | Bounded duration, parallel slot timing and release, pause, account changes, and saved progress. |
 | Variety progress, 2 tests | Account-scoped saved game IDs, delayed-count setting, and bounded 101-game target. |
 
-The Python runners extract production functions into small native Rust test programs. They replace host services with fixtures. The tests do not load the complete Wasm plugin. They do not cover the full JSON parser, video and activity flows, OAuth fallback, or reward claims.
+The Python runners extract production functions into small native Rust test programs. They replace host services with fixtures. The tests do not load the complete Wasm plugin. They do not cover the full JSON parser, complete video and activity flows, OAuth fallback, or reward claims.
 
 Host runtime tests, platform builds, and live client checks are separate. Report them separately in a contribution. A successful local test run does not establish full quest completion.
 
