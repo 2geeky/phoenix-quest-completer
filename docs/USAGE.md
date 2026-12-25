@@ -49,6 +49,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Play Session Tail | `playSessionTail` | `2.0` minutes | Keeps local RPC presence after desktop play completes. Duration is 40-100% of the value. Values are clamped to 0-8 minutes. Zero disables tails. |
 | Variety Seconds per Game | `varietySecondsPerGame` | `60` seconds | Active seconds for each title in `/orion variety`. Values are clamped to 1-3600. The next run reads the setting. |
 | Variety Games Already Credited | `varietyKnownGames` | `0` games | Account progress to use while Discord's badge count is delayed. Values are clamped to 0-101. Completed game IDs are stored per account. |
+| Variety Wait Between Games | `varietyGapSeconds` | `20` seconds | Wait between completed Variety games. Values are clamped to 0-3600. The panel shows an hourglass countdown and includes the wait in ETA. |
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |

@@ -54,7 +54,7 @@ mod variety {
    pub struct Snapshot {
       pub state: State, pub name: Option<String>, pub number: usize, pub total: usize,
       pub failed: usize, pub advice: Option<&'static str>, pub error: Option<String>,
-      pub eta_seconds: Option<u64>, pub progress: f32,
+      pub eta_seconds: Option<u64>, pub progress: f32, pub waiting_seconds: Option<u64>,
    }
    pub fn snapshot() -> Option<Snapshot> { None }
    pub fn present() -> bool { false }

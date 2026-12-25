@@ -5,7 +5,7 @@ import subprocess
 
 root = Path(__file__).resolve().parents[1]
 source = (root / "plugin/src/variety.rs").read_text()
-core = source[source.index("const GAP_MS:"):source.index("pub fn present()")]
+core = source[source.index("#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum State"):source.index("pub fn present()")]
 
 fixture = r'''
 #![allow(dead_code, unused_imports)]
@@ -26,7 +26,7 @@ fn run() -> Run {
     Run {
         owner: Rc::new(()), operation: Rc::new(()), account: 7,
         games: vec![Game { id: 1, name: "One".into() }, Game { id: 2, name: "Two".into() }],
-        completed: vec![], credited: 0, target: 101,
+        completed: vec![], credited: 0, target: 101, gap: 1_000,
         index: 0, duration: 60_000, remaining: 60_000, state: State::Running,
         phase: Phase::Playing(1_000), session: Some(GameSession),
         protection: Some(ActivitySuppression), failed: 0, advice: None, error: None,
@@ -61,6 +61,9 @@ fn duration_is_bounded_and_defaults_safely() {
     assert_eq!(duration_ms(0.0), 1_000);
     assert_eq!(duration_ms(9_000.0), 3_600_000);
     assert_eq!(duration_ms(f64::NAN), 60_000);
+    assert_eq!(gap_ms(20.9), 20_000);
+    assert_eq!(gap_ms(-1.0), 0);
+    assert_eq!(gap_ms(f64::NAN), 20_000);
 }
 '''
 

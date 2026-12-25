@@ -69,8 +69,6 @@ pub fn shuffle(games: &mut [Game], mut seed: u64) {
 }
 
 
-const GAP_MS: u64 = 1_000;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State { Loading, Running, Paused, Completed, Failed }
 
@@ -97,6 +95,7 @@ struct Run {
    completed: Vec<u64>,
    credited: usize,
    target: usize,
+   gap: u64,
    index: usize,
    duration: u64,
    remaining: u64,
@@ -123,6 +122,7 @@ pub struct Snapshot {
    pub error: Option<String>,
    pub eta_seconds: Option<u64>,
    pub progress: f32,
+   pub waiting_seconds: Option<u64>,
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
@@ -130,6 +130,13 @@ pub struct Snapshot {
 pub fn duration_ms(seconds: f64) -> u64 {
    if !seconds.is_finite() { return 60_000; }
    seconds.floor().clamp(1.0, 3_600.0) as u64 * 1_000
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+   reason = "finite seconds are floored and clamped to 0..=3600")]
+pub fn gap_ms(seconds: f64) -> u64 {
+   if !seconds.is_finite() { return 20_000; }
+   seconds.floor().clamp(0.0, 3_600.0) as u64 * 1_000
 }
 
 impl Run {
@@ -172,7 +179,8 @@ impl Run {
       if self.index == self.games.len() {
          self.state = State::Completed;
       } else {
-         self.phase = Phase::Gap(stamp.saturating_add(GAP_MS));
+         self.phase = if self.gap == 0 { Phase::Ready }
+            else { Phase::Gap(stamp.saturating_add(self.gap)) };
       }
    }
 }
@@ -211,11 +219,12 @@ pub fn hiding_changed() {
    });
 }
 
-pub async fn start(seconds: f64) -> Result<(), String> {
+pub async fn start(seconds: f64, gap_seconds: f64) -> Result<(), String> {
    if present() { return Err("A Variety run is already open. Close or stop it first.".into()); }
    let account = current_user().ok_or("Variety needs a confirmed Discord account")?;
    let owner = Rc::new(());
    let duration = duration_ms(seconds);
+   let gap = gap_ms(gap_seconds);
    let saved = progress::load(account);
    let configured = progress::count_setting(Options::load().variety_known_games);
    let credited = saved.count.max(configured).min(progress::TARGET);
@@ -223,7 +232,7 @@ pub async fn start(seconds: f64) -> Result<(), String> {
    if credited == target {
       RUN.set(Some(Run {
          owner, operation: Rc::new(()), account, games: Vec::new(), completed: saved.games,
-         credited, target, index: 0, duration, remaining: duration, state: State::Completed,
+         credited, target, gap, index: 0, duration, remaining: duration, state: State::Completed,
          phase: Phase::Ready, session: None, protection: None, failed: 0, advice: None, error: None,
       }));
       crate::draw_panel();
@@ -231,7 +240,7 @@ pub async fn start(seconds: f64) -> Result<(), String> {
    }
    RUN.set(Some(Run {
       owner: Rc::clone(&owner), operation: Rc::new(()), account,
-      games: Vec::new(), completed: saved.games, credited, target, index: 0, duration, remaining: duration,
+      games: Vec::new(), completed: saved.games, credited, target, gap, index: 0, duration, remaining: duration,
       state: State::Loading, phase: Phase::Loading,
       session: None, protection: None, failed: 0, advice: None, error: None,
    }));
@@ -352,8 +361,12 @@ pub fn snapshot() -> Option<Snapshot> {
          else {
             let after = run.games.len().saturating_sub(run.index + 1) as u64;
             let gap = match run.phase { Phase::Gap(until) => until.saturating_sub(stamp), _ => 0 };
-            Some(run.left(stamp) + after * (run.duration + GAP_MS) + gap)
+            Some(run.left(stamp) + after * (run.duration + run.gap) + gap)
          };
+      let waiting_seconds = match run.phase {
+         Phase::Gap(until) => Some(until.saturating_sub(stamp).div_ceil(1_000)),
+         _ => None,
+      };
       let name = match (run.state, run.phase) {
          (State::Completed | State::Loading | State::Failed, _) | (_, Phase::Loading) => None,
          _ => run.games.get(run.index).map(|game| game.name.clone()),
@@ -364,6 +377,7 @@ pub fn snapshot() -> Option<Snapshot> {
          failed: run.failed, advice: run.advice, error: run.error.clone(),
          eta_seconds: eta_ms.map(|ms| ms.div_ceil(1_000)),
          progress: if total == 0 { 0.0 } else { (fraction / total as f32).clamp(0.0, 1.0) },
+         waiting_seconds,
       })
    })
 }

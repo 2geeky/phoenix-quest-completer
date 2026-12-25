@@ -140,7 +140,7 @@ closes it, and waits one second before the next title.
 
 ```text
 +--------------------------------------+
-| Variety · Loading                   |
+| variety · loading                   |
 |                                      |
 | [Details]                    [Pause] |
 | [ 0/101 ]                 [ETA: --]  |
@@ -151,7 +151,7 @@ closes it, and waits one second before the next title.
 
 ```text
 +--------------------------------------+
-| Variety · Running                   |
+| variety · running                   |
 | 🎮 Werewolf                          |
 |                                      |
 | [ 37/101 ]                [~1h 03m]  |
@@ -162,11 +162,24 @@ closes it, and waits one second before the next title.
 When `Details` is active, the current game row stays visible and the left
 button changes to `Less`.
 
+During the inter-game wait, the current game row changes to an hourglass
+countdown. The configured wait is included in ETA.
+
+```text
++--------------------------------------+
+| variety · running                   |
+| ⌛ Waiting · 20s                     |
+|                                      |
+| [ 37/101 ]                [~1h 03m]  |
+| [Details]                    [Pause] |
++--------------------------------------+
+```
+
 ### Variety completed
 
 ```text
 +--------------------------------------+
-| Variety · Completed                 |
+| variety · completed                 |
 |                                      |
 |                                      |
 | [ 101/101 ]                   [<1m] |
@@ -179,7 +192,7 @@ adds the count:
 
 ```text
 +--------------------------------------+
-| Variety · Completed                 |
+| variety · completed                 |
 |                                      |
 |                                      |
 | [ 101/101 · 2 failed ]         [<1m] |
@@ -195,7 +208,7 @@ not reduce the remaining time or the total ETA.
 
 ```text
 +--------------------------------------+
-| Variety · Paused                    |
+| variety · paused                    |
 | 🎮 Werewolf                          |
 |                                      |
 | [ 37/101 ]                           |

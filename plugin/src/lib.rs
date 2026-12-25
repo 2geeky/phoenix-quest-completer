@@ -152,6 +152,13 @@ struct Options {
    )]
    variety_known_games:    f64,
    #[setting(
+      key = "varietyGapSeconds",
+      title = "Variety Wait Between Games",
+      description = "Seconds to wait between Variety games (0-3600). Default 20",
+      default = 20.0
+   )]
+   variety_gap_seconds:    f64,
+   #[setting(
       key = "gameConcurrency",
       title = "Game Concurrency",
       description = "How many game, activity and achievement quests run at once (1-3)",
@@ -509,7 +516,7 @@ fn task_line(active: &Active, stamp: u64, name: &str) -> String {
 }
 
 fn slot_line(active: &Active, stamp: u64) -> String {
-   task_line(active, stamp, &short_name(&active.name, 256))
+   task_line(active, stamp, &short_name_dots(&active.name, 40))
 }
 
 fn short_name(name: &str, limit: usize) -> String {
@@ -519,6 +526,13 @@ fn short_name(name: &str, limit: usize) -> String {
       short.push('…');
    }
    short
+}
+
+fn short_name_dots(name: &str, limit: usize) -> String {
+   let clean = name.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>();
+   if clean.chars().count() <= limit { return clean; }
+   let keep = limit.saturating_sub(3);
+   format!("{}...", clean.chars().take(keep).collect::<String>())
 }
 
 fn scan_line(stamp: u64) -> String {
@@ -670,10 +684,25 @@ fn panel_view(active_list: &[Active]) -> Panel {
       }
    }
    let buttons = panel_buttons(ENGINE.get(), expanded);
+   let compact_state = match ENGINE.get() {
+      Engine::Running if matches!(SCAN.get(), Scan::Failed) => "scan failed · retry pending",
+      Engine::Running if total > 0 && left == 0 => "completed",
+      Engine::Running => "running",
+      Engine::Paused(_) => "paused",
+      Engine::Finished if failed == 0 => "completed",
+      Engine::Finished => "queue ended",
+      Engine::Stopped => "stopped",
+   };
+   let compact_line = if wait > 0 && matches!(ENGINE.get(), Engine::Running) {
+      format!("{compact_state} · 🔒 Signups in {}:{:02}", wait / 60, wait % 60)
+   } else {
+      compact_state.to_owned()
+   };
+   let compact_running = matches!(ENGINE.get(), Engine::Running);
    Panel {
       image: None,
-      title: short_name(&title, PANEL_TITLE_LIMIT),
-      subtitle: lines.join("\n"),
+      title: if expanded || !compact_running { short_name(&title, PANEL_TITLE_LIMIT) } else { String::new() },
+      subtitle: if expanded { lines.join("\n") } else { compact_line },
       progress: (total > 0).then(|| PanelProgress {
          value,
          start: if failed > 0 {
@@ -715,16 +744,15 @@ fn variety_panel(run: &variety::Snapshot) -> Panel {
    let mut footer = format!("{}/{}", run.number, run.total);
    if run.failed > 0 { footer.push_str(&format!(" · {} failed", run.failed)); }
    if let Some(advice) = run.advice { footer.push_str(&format!(" · {advice}")); }
+   footer = short_name_dots(&footer, if expanded { 72 } else { 34 });
+   let state_line = format!("variety · {}", run.state.label().to_lowercase());
+   let detail = run.waiting_seconds.map(|seconds| format!("⌛ Waiting · {seconds}s"))
+      .or_else(|| run.name.as_ref().map(|name| format!("🎮 {}", short_name_dots(name, 40))))
+      .unwrap_or_default();
    Panel {
       image: None,
-      title: format!("Variety · {}", run.state.label()),
-      subtitle: if expanded {
-         run.name.as_ref()
-            .map(|name| format!("🎮 {}", short_name(name, 256)))
-            .unwrap_or_default()
-      } else {
-         String::new()
-      },
+      title: if expanded { state_line.clone() } else { String::new() },
+      subtitle: if expanded { detail } else { run.waiting_seconds.map_or(state_line, |seconds| format!("⌛ Waiting · {seconds}s")) },
       progress: Some(PanelProgress {
          value: run.progress,
          start: footer,
@@ -1690,7 +1718,8 @@ impl Plugin for PhoenixQuests {
             stop();
             ACCOUNT.set(current_user());
             DETAILS.set(true);
-            let result = variety::start(Options::load().variety_seconds_per_game).await;
+            let options = Options::load();
+            let result = variety::start(options.variety_seconds_per_game, options.variety_gap_seconds).await;
             draw_panel();
             Outcome::Reply(match result {
                Ok(()) => "Variety started with the remaining distinct games".to_owned(),
@@ -1883,7 +1912,7 @@ mod regression_tests {
       for expanded in [false, true] {
          DETAILS.set(expanded);
          let panel = panel_view(&tasks);
-         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 …" } else { "Running" });
+         assert_eq!(panel.title, if expanded { "Running · 🍿 1/2 · 🎮 0/1 · 🔮 350 …" } else { "" });
          assert!(!panel.subtitle.contains("boosted"));
       }
       ACTIVE.set(tasks);
@@ -1925,7 +1954,7 @@ mod regression_tests {
       assert_eq!(videos.progress.unwrap().end, "~4m");
       DETAILS.set(false);
       let compact = panel_view(&tasks);
-      assert_eq!(compact.subtitle, "");
+      assert_eq!(compact.subtitle, "running");
       assert_eq!(compact.progress.unwrap().end, "~5m");
       assert_eq!(compact.buttons[0].label, "Details");
       assert_eq!(compact.buttons[1].label, "Pause");
@@ -1963,11 +1992,12 @@ mod regression_tests {
       PAUSED.set(vec!["paused".to_owned()]);
       ENGINE.set(Engine::Running);
       let panel = panel_view(&tasks);
-      assert_eq!(panel.title, "Running");
+      assert_eq!(panel.title, "");
       let bar = panel.progress.unwrap();
       assert_eq!(bar.start, "1/3 · 1 failed");
       assert_eq!(bar.end, "");
-      assert_eq!(panel_view(&tasks[1..]).title, "Completed");
+      assert_eq!(panel_view(&tasks[1..]).title, "");
+      assert_eq!(panel_view(&tasks[1..]).subtitle, "completed");
    }
 
    #[test]
@@ -2001,7 +2031,7 @@ mod regression_tests {
       assert!(!running() && PANEL_SHOWN.get() && !tick_active());
       let compact = ACTIVE.with_borrow(|items| panel_view(items));
       assert_eq!(compact.title, "Paused");
-      assert_eq!(compact.subtitle, "");
+      assert_eq!(compact.subtitle, "paused");
       assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
          ["Details", "Stop", "Resume"]);
       press(Hook::Details);
@@ -2071,13 +2101,14 @@ mod regression_tests {
       assert_eq!(panel.subtitle, "🍿 0% · Clip\n🔒 Signups in 14:31");
       DETAILS.set(false);
       let compact = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
-      assert_eq!(compact.title, "Running · 🔒 Signups in 14:31");
-      assert!(compact.subtitle.is_empty());
+      assert_eq!(compact.title, "");
+      assert_eq!(compact.subtitle, "running · 🔒 Signups in 14:31");
       assert!(!panel.subtitle.contains("Enrolled quests"));
       SCAN.set(Scan::Failed);
       LAST_SCAN.set(now());
       cooldown::record(7, now()).unwrap();
-      assert_eq!(panel_view(&[]).title, "Scan failed · Retry pending");
+      assert_eq!(panel_view(&[]).title, "");
+      assert_eq!(panel_view(&[]).subtitle, "scan failed · retry pending");
    }
 
    #[test]
@@ -2100,10 +2131,11 @@ mod regression_tests {
       let mut task = pending("Sample", quest::Kind::Game, 120, true);
       for name in ["i".repeat(60), "W".repeat(60), "界".repeat(256)] {
          task.name = name;
-         assert_eq!(slot_line(&task, now()), format!("🎮 0% · {} · ~2m", task.name));
+         let shown: String = task.name.chars().take(37).collect();
+         assert_eq!(slot_line(&task, now()), format!("🎮 0% · {shown}... · ~2m"));
       }
       task.name.push('尾');
-      assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}… · ~2m", "界".repeat(256)));
+      assert_eq!(slot_line(&task, now()), format!("🎮 0% · {}... · ~2m", "界".repeat(37)));
       ACTIVE.set(vec![task]);
       assert!(status_text().contains("界尾"));
    }
@@ -2243,7 +2275,7 @@ mod regression_tests {
       TEST_USER.set(Some(44));
       cooldown::record(44, 61_000).unwrap();
       ENGINE.set(Engine::Running);
-      assert!(panel_view(&[]).title.contains("🔒 Signups in 1:00"));
+      assert_eq!(panel_view(&[]).subtitle, "running · 🔒 Signups in 1:00");
       TEST_USER.set(None);
    }
 
@@ -2296,6 +2328,7 @@ mod regression_tests {
       variety::Snapshot {
          state, name: Some("Game 3".to_owned()), number: 3, total: 101,
          failed: 0, advice: None, error: None, eta_seconds: Some(5_900), progress: 0.02,
+         waiting_seconds: None,
       }
    }
 
@@ -2304,14 +2337,15 @@ mod regression_tests {
       let run = variety_view(variety::State::Running);
       DETAILS.set(true);
       let panel = variety_panel(&run);
-      assert_eq!(panel.title, "Variety · Running");
+      assert_eq!(panel.title, "variety · running");
       assert_eq!(panel.subtitle, "🎮 Game 3");
       assert_eq!(panel.progress.as_ref().unwrap().start, "3/101");
       assert_eq!(panel.progress.as_ref().unwrap().end, "~1h 39m");
       assert_eq!(panel.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Pause"]);
       DETAILS.set(false);
       let compact = variety_panel(&run);
-      assert_eq!(compact.subtitle, "");
+      assert_eq!(compact.title, "");
+      assert_eq!(compact.subtitle, "variety · running");
       assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Details", "Pause"]);
    }
 
@@ -2319,14 +2353,14 @@ mod regression_tests {
    fn variety_pause_and_terminal_controls_match_quests() {
       DETAILS.set(true);
       let paused = variety_panel(&variety_view(variety::State::Paused));
-      assert_eq!(paused.title, "Variety · Paused");
+      assert_eq!(paused.title, "variety · paused");
       assert!(paused.progress.unwrap().end.is_empty());
       assert_eq!(paused.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Stop", "Resume"]);
       let mut view = variety_view(variety::State::Completed);
       view.number = 101;
       view.eta_seconds = Some(0);
       let completed = variety_panel(&view);
-      assert_eq!(completed.title, "Variety · Completed");
+      assert_eq!(completed.title, "variety · completed");
       assert_eq!(completed.progress.unwrap().start, "101/101");
       assert_eq!(completed.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Close"]);
    }
@@ -2337,7 +2371,7 @@ mod regression_tests {
       view.failed = 1;
       view.advice = Some("Check Discord connection; retry failed games");
       let panel = variety_panel(&view);
-      assert_eq!(panel.progress.unwrap().start, "3/101 · 1 failed · Check Discord connection; retry failed games");
+      assert_eq!(panel.progress.unwrap().start, "3/101 · 1 failed · Check Discor...");
    }
 
    #[test]
