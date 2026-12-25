@@ -110,6 +110,7 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | Symptom | Meaning and next step |
 | --- | --- |
 | Nothing is queued | Check `/orion debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
+| Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue stops and sends no more quest requests until the end time. Without a readable end time, restart Sunbird to check again. |
 | New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. |
 | Local game session unavailable | RPC IPC failed or its identity checks failed. Desktop REST reporting can continue without local presence. |
 | Activity could not be hidden | The plugin could not obtain the setting or suppression resource. It leaves local presence off. REST reporting can continue. |

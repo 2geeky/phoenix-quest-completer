@@ -327,13 +327,39 @@ pub struct Snapshot {
    pub sample:     Option<String>,
 }
 
+/// When the quest list says this account is restricted, the time it ends. An
+/// end Discord names in an unknown format never passes.
+fn restricted_until(root: &Value) -> Option<u64> {
+   // Only the enrollment field is documented. The suspension field follows the
+   // name Discord's own client store uses.
+   ["quest_access_suspended_until", "quest_enrollment_blocked_until"]
+      .into_iter()
+      .filter_map(|key| root.get(key).filter(non_null))
+      .map(|at| at.text().and_then(|at| expiry_ms(&at)).unwrap_or(u64::MAX))
+      .max()
+      .filter(|until| *until > crate::sunbird::plugin::host::now())
+}
+
+fn halt() -> String {
+   crate::halt_suspended();
+   "Discord has suspended quests on this account".to_owned()
+}
+
 async fn list() -> Result<Vec<Quest>, String> {
+   if crate::traffic::suspended() {
+      return Err(halt());
+   }
+   let account = current_user();
    let response = get("/quests/@me".to_owned()).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!("GET /quests/@me returned HTTP {}", response.status));
    }
    let root = Value::parse(&response.body)
       .ok_or_else(|| "GET /quests/@me returned a body that is not JSON".to_owned())?;
+   if let Some(account) = account && let Some(until) = restricted_until(&root) {
+      crate::traffic::suspend(account, until);
+      return Err(halt());
+   }
    FIRST_CONFIG.with_borrow_mut(|sample| *sample = None);
    // `{ "quests": [...] }` is the documented shape; a bare array is accepted
    // in case the endpoint is ever served that way.

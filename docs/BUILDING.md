@@ -67,6 +67,7 @@ rustup run nightly-2026-11-20 python3 tests/session_regression.py
 rustup run nightly-2026-11-20 python3 tests/badge_regression.py
 rustup run nightly-2026-11-20 python3 tests/progress_regression.py
 rustup run nightly-2026-11-20 python3 tests/traffic_regression.py
+rustup run nightly-2026-11-20 python3 tests/suspension_regression.py
 rustup run nightly-2026-11-20 python3 tests/achievement_regression.py
 rustup run nightly-2026-11-20 python3 tests/achievement_fallback_regression.py
 rustup run nightly-2026-11-20 python3 tests/build_regression.py
@@ -82,6 +83,7 @@ rustup run nightly-2026-11-20 python3 tests/build_regression.py
 | Badge, 9 tests | Title selection, batching, request JSON, rate limits, pause, stop, late responses and account changes. |
 | Badge progress, 1 test | Account-scoped saved game IDs. |
 | Traffic, 3 tests | Write pacing and rate limit cooldowns. |
+| Suspension, 4 tests | No quest requests after Discord restricts the account, including queued writes. |
 | Achievement, 3 tests | Achievement request handling. |
 | Achievement fallback, 2 tests | Retry state of the OAuth fallback. |
 | Build | Rejection of incompatible SDK signatures. |

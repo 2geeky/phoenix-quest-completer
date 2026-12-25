@@ -948,6 +948,14 @@ fn stop() {
    draw_panel();
 }
 
+/// Discord restricted this account's quests: end the queue instead of rescanning.
+pub(crate) fn halt_suspended() {
+   if !matches!(ENGINE.get(), Engine::Stopped) { stop(); }
+   let text = "Discord has suspended quests on this account. Phoenix Quests stopped.";
+   log(Level::Warn, text);
+   toast(text);
+}
+
 async fn quest_types() -> Result<String, String> {
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
    let quests = quest::fetch().await?;
