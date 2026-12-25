@@ -68,43 +68,36 @@ Open Plugins in the compatible Sunbird client. Select **+ File** and choose the 
 
 The repository provides no prebuilt Wasm downloads. Do not install a raw `cdylib` from an intermediate Cargo output directory. Install the component produced in `dist/`.
 
-## Run the regression suites
+## Run the tests
 
-Run these commands from the repository root. They use the installed toolchain and local stubs. They do not require a running Discord client.
+Run these commands from the repository root. They do not require a running Discord client.
 
 ```sh
-rustup run nightly-2026-11-20 python3 tests/panel_regression.py
-rustup run nightly-2026-11-20 python3 tests/scheduler_regression.py
-rustup run nightly-2026-11-20 python3 tests/video_regression.py
-rustup run nightly-2026-11-20 python3 tests/play_regression.py
-rustup run nightly-2026-11-20 python3 tests/session_regression.py
-rustup run nightly-2026-11-20 python3 tests/badge_regression.py
-rustup run nightly-2026-11-20 python3 tests/progress_regression.py
-rustup run nightly-2026-11-20 python3 tests/traffic_regression.py
-rustup run nightly-2026-11-20 python3 tests/suspension_regression.py
-rustup run nightly-2026-11-20 python3 tests/achievement_regression.py
-rustup run nightly-2026-11-20 python3 tests/achievement_fallback_regression.py
-rustup run nightly-2026-11-20 python3 tests/build_regression.py
+python3 build.py ../sunbird --test
 ```
 
-| Suite | Coverage |
+```sh
+python3 tests/build_regression.py
+```
+
+The first command needs the same clean host checkout as a build, but not Binaryen. It runs `cargo test` on the plugin crate. A native build takes its host calls from an in-memory fake in [`plugin/src/host/fake.rs`](../plugin/src/host/fake.rs); a Wasm build takes them from the SDK. The second command tests `build.py` itself.
+
+| Module | Coverage |
 | --- | --- |
-| Panel, 38 tests | Base Orb totals, per-run counts, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, badge card states and UTC expiry. |
-| Scheduler, 1 test | Initial start timing after a delayed scan. |
-| Video, 1 test | Pending response after a single-quest pause and resume. |
-| Desktop play, 9 tests | Opening heartbeat, request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
-| Sessions, 37 tests | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
-| Badge, 9 tests | Title selection, batching, request JSON, rate limits, pause, stop, late responses and account changes. |
-| Badge progress, 1 test | Account-scoped saved game IDs. |
-| Traffic, 3 tests | Write pacing and rate limit cooldowns. |
-| Suspension, 4 tests | No quest requests after Discord restricts the account, including queued writes. |
-| Achievement, 3 tests | Achievement request handling. |
-| Achievement fallback, 2 tests | Retry state of the OAuth fallback. |
+| Panel, `regression_tests` | Base Orb totals, per-run counts, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, badge card states and UTC expiry. |
+| Engine, `engine_tests` | Achievement fallback retry state, a late video response after pause and resume, and initial start timing after a delayed scan. |
+| Desktop play, `play_tests` | Opening heartbeat, request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
+| `sessions` | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
+| `badge` | Title selection, batching, request JSON, rate limits, pause, stop, late responses and account changes. |
+| `progress` | Account-scoped saved game IDs. |
+| `traffic` | Write pacing and rate limit cooldowns. |
+| `quest` | No quest requests after Discord restricts the account, including queued writes. |
+| `achievement` | Achievement request handling. |
 | Build | Rejection of a wrong revision, a modified host checkout and a missing Binaryen. |
 
-The Python runners extract production functions into small native Rust test programs. They replace host services with fixtures. The tests do not load the complete Wasm plugin. They do not cover the full JSON parser, complete video and activity flows, OAuth fallback, or reward claims.
+The tests do not load the Wasm component. The fake host parses JSON with `serde_json`, not with the host's parser. The tests do not cover complete video and activity flows, OAuth fallback, or reward claims.
 
-[CI](../.github/workflows/check.yml) runs these suites, the component build and Wasm Clippy on Linux and macOS, and uploads the component.
+[CI](../.github/workflows/check.yml) runs these tests, the component build and Wasm Clippy on Linux and macOS, and uploads the component.
 
 Host runtime tests and live client checks are separate. Report them separately in a contribution. A successful local test run does not establish full quest completion.
 
