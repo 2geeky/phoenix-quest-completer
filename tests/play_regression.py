@@ -27,10 +27,6 @@ thread_local! {
     static BYPASS_HINT_UNTIL: Cell<u64> = const { Cell::new(0) };
     static FAILURE_CUES: Cell<u32> = const { Cell::new(0) };
 }
-mod variety {
-    #[derive(Clone)]
-    pub struct Game { pub id: u64, pub name: String }
-}
 const MAX_FAILURES: u32 = 5;
 const BYPASS_HINT_MS: u64 = 120_000;
 fn current_user() -> Option<u64> { TEST_USER.get() }
@@ -80,8 +76,8 @@ fn setup() -> Active {
     let item = Active {
         id: "quest".into(), name: "game".into(), key: "PLAY_ON_DESKTOP".into(),
         target: 120, app_id: Some("123".into()), kind: quest::Kind::Game,
-        started: true, progress: 0, next_due: 0, last_post: 0, video_suspended_at: None, failures: 0,
-        done: false, completed: false, claimed: false, orbs: quest::Orbs::default(), sealed: None,
+        started: true, opened: false, progress: 0, next_due: 0, last_post: 0, video_suspended_at: None, failures: 0,
+        done: false, completed: false, earlier: false, claimed: false, orbs: quest::Orbs::default(), sealed: None,
         claim_attempted: false,
         bypass_tried: false, note: String::new(),
     };
@@ -119,6 +115,25 @@ fn desktop_play_sends_only_the_selected_application_without_a_channel() {
     assert_eq!(next.progress, 30);
     assert_eq!(next.next_due, 61_000);
     assert!(!next.completed);
+}
+#[test]
+fn opening_heartbeat_without_credit_is_not_a_failure() {
+    let active = setup();
+    reply(0, false, 200);
+    run(play_game(active, 1_000));
+    assert_eq!(queued().failures, 0);
+    reply(0, false, 200);
+    run(play_game(queued(), 61_000));
+    assert_eq!(queued().failures, 1);
+    // A released slot opens a new session, so its first beat is free again.
+    let mut released = queued();
+    released.failures = 0;
+    released.pause_slot(61_000);
+    released.start_slot(121_000);
+    ACTIVE.set(vec![released.clone()]);
+    reply(0, false, 200);
+    run(play_game(released, 121_000));
+    assert_eq!(queued().failures, 0);
 }
 #[test]
 fn target_without_server_completion_does_not_complete_or_run_forever() {

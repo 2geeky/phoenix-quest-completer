@@ -11,7 +11,7 @@ extern crate self as sunbird_sdk;
 use std::cell::{Cell, RefCell};
 #[derive(Clone)]
 struct Options { hide_activity: bool, play_session_tail: f64, play_sound: bool, random_delay: f64 }
-impl Options { fn load() -> Self { OPTIONS.with_borrow(Clone::clone) } }
+impl Options { fn load() -> Self { OPTIONS.with_borrow(Clone::clone) } fn current() -> Self { Self::load() } }
 struct Active { id: String, name: String, kind: quest::Kind, started: bool, done: bool }
 mod quest { #[derive(PartialEq)] pub enum Kind { Game, Stream, Unsupported } }
 thread_local! {
@@ -34,8 +34,6 @@ fn game_active(id: &str, account: u64) -> bool {
  RUNNING.get() && USER.get() == Some(account) && ACTIVE.with_borrow(|a|
  a.iter().any(|a| a.id == id && a.started && !a.done && !PAUSED.get()))
 }
-fn variety_active() -> bool { true }
-mod variety { pub fn hiding_changed() {} }
 fn log(_: sunbird::plugin::log::Level, _: &str) {}
 mod sunbird { pub mod plugin {
  pub mod log { pub enum Level { Warn } }
@@ -147,12 +145,12 @@ fn failed_quest_uses_the_optional_soft_sound() {
  sessions::failed(); assert_eq!(events(), ["tone"]);
 }
 #[test]
-fn variety_failed_and_finished_use_the_optional_cues() {
+fn badge_failed_and_finished_use_the_optional_cues() {
  setup(); EVENTS.with_borrow_mut(Vec::clear);
- sessions::variety_failed(); sessions::variety_finished();
+ sessions::badge_failed(); sessions::badge_finished();
  assert_eq!(events(), ["tone", "queue"]);
  OPTIONS.with_borrow_mut(|o| o.play_sound = false);
- sessions::variety_failed(); sessions::variety_finished();
+ sessions::badge_failed(); sessions::badge_finished();
  assert_eq!(events(), ["tone", "queue"]);
 }
 #[test]
@@ -407,6 +405,6 @@ build.mkdir(parents=True, exist_ok=True)
 lib = (root / "plugin/src/lib.rs").read_text()
 callback = lib[lib.index("   async fn setting_changed("):lib.index("   async fn ui_event(")]
 (build / "test.rs").write_text(fixture + '\nmod sessions;\n' +
-    '#[derive(PartialEq)] enum OptionsKey { HideActivity }\nstruct Callback; impl Callback {\n' + callback + '}\n')
+    '#[derive(PartialEq)] enum OptionsKey { HideActivity, RandomDelayOn, SessionTailOn }\nfn define_settings() {}\nstruct Callback; impl Callback {\n' + callback + '}\n')
 subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024", "--test", str(build / "test.rs"), "-o", str(build / "tests")], check=True, timeout=60)
 subprocess.run([str(build / "tests")], check=True, timeout=60)

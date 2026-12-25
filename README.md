@@ -1,52 +1,66 @@
 # Phoenix Quest Completer
 
-A Rust/WebAssembly quest plugin for Sunbird Desktop and Discord Phoenix. It reads the signed-in account's quests, reports progress for supported tasks, and shows a status panel with local controls.
+A quest plugin for Sunbird Desktop and Discord Phoenix, written in Rust and built as a WebAssembly component. It works through the quests on the account you are signed in to and shows its progress on a small card next to your account controls.
 
-This repository contains source code and build instructions. It does not publish prebuilt plugins or include a Discord client.
+The repository holds source code only. There are no prebuilt downloads and no Discord client.
 
-## Compatibility
+## What it does
 
-Use [the compatible Sunbird fork](https://github.com/2geeky/sunbird). The plugin imports desktop session and sound APIs that stock Sunbird does not yet provide. A matching version number alone does not establish compatibility. See [host requirements](docs/BUILDING.md#host-requirements).
-
-| Task | Current behavior |
+| Task | How the plugin handles it |
 | --- | --- |
-| Desktop play | Reports progress through Discord REST heartbeats. Attempts a separate local RPC presence session. |
-| Video | Reports video timestamps through Discord REST. |
-| Activity | Sends activity heartbeats using a channel-derived stream key. |
-| Activity achievement | Tries heartbeats first. An optional OAuth fallback is off by default. |
-| Streaming, console play, in-game achievement | Does not run these tasks. The panel lists recognized unsupported tasks separately. |
+| Video | Reports watched time to Discord. |
+| Desktop game | Sends play heartbeats, with an optional local game presence. |
+| Activity | Sends heartbeats with a stream key taken from one of your channels. |
+| Activity achievement | Tries heartbeats. An OAuth fallback exists and is off by default. |
+| Streaming, console, in-game achievement | Skipped. The status list shows them separately. |
 
-Task selection follows the server's task keys. Generic video and activity keys can also match. See [task selection](docs/ARCHITECTURE.md#task-selection) for the exact order.
+It also has:
 
-Local RPC presence and quest progress are separate. The plugin does not inject native game-detection records. A successful heartbeat or RPC connection does not guarantee quest completion or a reward.
+- **Parallel slots.** Up to 4 videos and 3 games run at the same time.
+- **A live card.** Running quests, time left, Orbs still to earn, and pause, resume and stop.
+- **Rate limit handling.** When Discord refuses new signups, the card counts down and accepted quests keep running.
+- **Badge run.** `/phoenix badge games:<1-500>` sends play telemetry for titles this account has not sent before. No game starts. The events are forged, Discord's terms forbid this, and Discord does not confirm that they count toward a badge. [Details](docs/USAGE.md#badge-command).
+
+A sent heartbeat does not guarantee a finished quest or a reward.
 
 ## Get started
 
-1. [Build the plugin](docs/BUILDING.md) with a compatible Sunbird source checkout.
-2. In Sunbird, open Plugins and select **+ File**. Choose the generated `phoenix-quests.wasm` component.
-3. Review the [settings and their defaults](docs/USAGE.md#settings) before starting. Automatic enrollment is enabled by default.
-4. Use `/phoenix preview` to view the panel without starting the engine.
-5. Use `/orion start` to start. Select **Pause** on the panel, then **Resume** to continue or **Stop** to clear the queue.
-6. Use `/orion variety` to start a fresh `0/101` Variety run. Set the `quest` option to `resume` to continue saved account progress.
+1. Install [the compatible Sunbird fork](https://github.com/2geeky/sunbird). Stock Sunbird lacks session and sound APIs that the plugin imports.
+2. [Build the plugin](docs/BUILDING.md). The result is `dist/phoenix-quests.wasm`.
+3. In Sunbird, open Plugins, select **+ File** and choose that file.
+4. Check the [settings](docs/USAGE.md#settings). Automatic enrollment, auto-start and reward claims are off by default.
+5. Run `/phoenix start`.
 
-Both `/orion` and `/phoenix` run the same commands. `/orion` remains available for compatibility. Auto-start and automatic reward claims are off by default.
+## Commands
+
+`/phoenix` and `/orion` are the same command.
+
+| Command | What it does |
+| --- | --- |
+| `/phoenix start` | Starts working through quests. |
+| `/phoenix pause` / `resume` | Holds the queue, then continues it. Add a quest name to pause only that quest. |
+| `/phoenix stop` | Ends the run and clears the queue. |
+| `/phoenix status` | Lists quests by state, with failure reasons. |
+| `/phoenix preview` | Shows the card for 15 seconds without doing any work. |
+| `/phoenix badge games:<1-500>` | Starts a badge run. Stop the quest queue first. |
+
+The [usage guide](docs/USAGE.md) covers the other commands.
 
 ## Documentation
 
-- [Build and test](docs/BUILDING.md): toolchain, host checkout, build output, and regression suites.
-- [Use the plugin](docs/USAGE.md): commands, settings, panel behavior, and troubleshooting.
-- [Glossary](GLOSSARY.md): terms used by Phoenix Quests.
-- [Panel states](docs/PANEL-STATES.md): ASCII layouts for queue and variety states.
-- [Architecture](docs/ARCHITECTURE.md): modules, scheduler, REST traffic, host resources, and failure limits.
-- [Contribute](CONTRIBUTING.md): change scope, validation, and bug reports.
-- [Credits](docs/CREDITS.md): source lineage and the scope of each contribution.
+- [Usage](docs/USAGE.md): commands, settings, the card and troubleshooting.
+- [Building](docs/BUILDING.md): toolchain, host requirements and tests.
+- [Panel states](docs/PANEL-STATES.md): what the card shows in each state.
+- [Architecture](docs/ARCHITECTURE.md): modules, scheduling, requests and limits.
+- [Glossary](GLOSSARY.md)
+- [Contributing](CONTRIBUTING.md)
 
-## Status and limits
+## Limits and risk
 
-The three regression suites compile selected production Rust functions with host stubs. They do not send Discord requests. They cover panel accounting, desktop play, account changes, and session cleanup. They do not cover every task type or establish live compatibility.
+Automating quests can get a Discord account restricted, and so can the badge run.
 
-Full quest completion and live behavior on Windows and Linux remain unverified. Read the [cancellation limits](docs/ARCHITECTURE.md#stop-and-account-changes) before changing accounts during a run. Automation can lead to Discord account restrictions.
+The tests compile parts of the plugin against stubs and never contact Discord. Behavior on Windows and Linux has not been verified live. Before you switch accounts during a run, read [what Stop cannot undo](docs/ARCHITECTURE.md#stop-and-account-changes).
 
-## License
+## License and credits
 
-[MIT](LICENSE). Original copyright notices remain in place. Phoenix Quests builds on nyxxbit's OrionQuests and alunit3's Sunbird Rust port. 2geeky maintains this fork and its extensions. See [credits and attribution](docs/CREDITS.md).
+[MIT](LICENSE). Phoenix Quests builds on nyxxbit's OrionQuests and alunit3's Sunbird Rust port, and is maintained by 2geeky. See [credits](docs/CREDITS.md).

@@ -12,7 +12,7 @@ Use [2geeky/sunbird](https://github.com/2geeky/sunbird). The previous baseline `
 | `sunbird:plugin/ui` | `play-sound` and the `sound` enum |
 | Plugin metadata | Optional `source` URL support for the plugin page |
 
-The plugin manifest sets `min_sunbird` to `2026.12.17.1900`. This is a version gate. It does not test whether a host contains the extensions. Install a host built from compatible source as well as building against its SDK.
+The plugin manifest sets `min_sunbird` to `2026.12.19.2012`, the first host with the settings sliders and section headers. This is a version gate. It does not test whether a host contains the extensions. Install a host built from compatible source as well as building against its SDK.
 
 Building the plugin does not build, install, or update Sunbird. Use the host repository's own instructions for that separate task.
 
@@ -64,19 +64,27 @@ rustup run nightly-2026-11-20 python3 tests/scheduler_regression.py
 rustup run nightly-2026-11-20 python3 tests/video_regression.py
 rustup run nightly-2026-11-20 python3 tests/play_regression.py
 rustup run nightly-2026-11-20 python3 tests/session_regression.py
-rustup run nightly-2026-11-20 python3 tests/variety_regression.py
+rustup run nightly-2026-11-20 python3 tests/badge_regression.py
 rustup run nightly-2026-11-20 python3 tests/progress_regression.py
+rustup run nightly-2026-11-20 python3 tests/traffic_regression.py
+rustup run nightly-2026-11-20 python3 tests/achievement_regression.py
+rustup run nightly-2026-11-20 python3 tests/achievement_fallback_regression.py
+rustup run nightly-2026-11-20 python3 tests/build_regression.py
 ```
 
 | Suite | Coverage |
 | --- | --- |
-| Panel, 37 tests | Base Orb totals, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, Variety layout states and UTC expiry. |
+| Panel, 38 tests | Base Orb totals, per-run counts, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, badge card states and UTC expiry. |
 | Scheduler, 1 test | Initial start timing after a delayed scan. |
 | Video, 1 test | Pending response after a single-quest pause and resume. |
-| Desktop play, 8 tests | Request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
+| Desktop play, 9 tests | Opening heartbeat, request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
 | Sessions, 37 tests | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
-| Variety, 13 tests | Bounded duration, parallel slot timing and release, pause, account changes, and saved progress. |
-| Variety progress, 2 tests | Account-scoped saved game IDs, delayed-count setting, and bounded 101-game target. |
+| Badge, 9 tests | Title selection, batching, request JSON, rate limits, pause, stop, late responses and account changes. |
+| Badge progress, 1 test | Account-scoped saved game IDs. |
+| Traffic, 3 tests | Write pacing and rate limit cooldowns. |
+| Achievement, 3 tests | Achievement request handling. |
+| Achievement fallback, 2 tests | Retry state of the OAuth fallback. |
+| Build | Rejection of incompatible SDK signatures. |
 
 The Python runners extract production functions into small native Rust test programs. They replace host services with fixtures. The tests do not load the complete Wasm plugin. They do not cover the full JSON parser, complete video and activity flows, OAuth fallback, or reward claims.
 
@@ -125,4 +133,4 @@ Automatic reward claims stayed off during the bounded runs. Unload and reload su
 
 The live privacy test is documented in the [host review evidence](https://github.com/sunbird-tools/sunbird/pull/787#discussion_r4972927549). The host guide owns the [API security boundary](https://github.com/2geeky/sunbird/blob/main/docs/desktop-plugin-sessions.md). Local RPC publication, an acknowledged RPC clear, full quest completion from start to finish and audible playback remain unverified. Other platforms, native layouts and client builds were not tested live. Earlier mutation and synthetic production-session Wasm checks were not repeated after the final callback repairs.
 
-Verified build SDK: [1075d629](https://github.com/2geeky/sunbird/commit/1075d629e7407683896007310f3c3ac5d99f04fd). The timestamp minimum remains `2026.12.17.1900`; the new imports provide the actual capability gate. Run `python3 tests/build_regression.py` to check rejection of incompatible SDK signatures.
+Verified build SDK: [1075d629](https://github.com/2geeky/sunbird/commit/1075d629e7407683896007310f3c3ac5d99f04fd). The timestamp minimum is `2026.12.19.2012`; the new imports provide the actual capability gate. Run `python3 tests/build_regression.py` to check rejection of incompatible SDK signatures.

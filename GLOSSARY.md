@@ -1,8 +1,8 @@
 # Phoenix Quests
 
-Phoenix Quests runs supported Discord quests and Variety sessions.
+Phoenix Quests runs supported Discord quests and badge runs.
 
 ## Language
 
-**Variety**:
-A run of distinct detectable games for Discord's Variety badge. A run can resume saved progress for the same account.
+**Badge run**:
+One `badge` command: game telemetry for a requested number of titles that the account has not sent before. It starts no game session.

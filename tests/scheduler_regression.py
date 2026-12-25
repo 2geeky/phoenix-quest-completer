@@ -15,7 +15,7 @@ mod quest { #[derive(Clone, Copy, PartialEq, Eq)] pub enum Kind { Video, Game, S
 struct Active { id: String, name: String, kind: quest::Kind, started: bool, done: bool, next_due: u64 }
 impl Active { fn start_slot(&mut self, _: u64) { self.started = true; } }
 struct Options { video_concurrency: f64, game_concurrency: f64, random_delay: f64 }
-impl Options { fn load() -> Self { Self { video_concurrency: 2.0, game_concurrency: 1.0, random_delay: 0.0 } } }
+impl Options { fn load() -> Self { Self { video_concurrency: 2.0, game_concurrency: 1.0, random_delay: 0.0 } } fn current() -> Self { Self::load() } }
 const SCAN_MS: u64 = 60_000;
 const MAX_VIDEO_CONCURRENCY: usize = 4;
 const MAX_GAME_CONCURRENCY: usize = 3;

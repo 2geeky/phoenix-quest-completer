@@ -1,0 +1,331 @@
+//! BadgeMaxxer-compatible telemetry for the badge command.
+//!
+//! This path sends Discord science events. It never starts a local game session.
+
+use std::{cell::{Cell, RefCell}, collections::HashSet};
+
+use crate::{current_user, now, progress, sessions, traffic};
+use crate::sunbird::plugin::{
+   discord::get,
+   discord_write::WriteMethod,
+   http::{fetch, Method, Request},
+   json::Value,
+};
+
+pub const CATALOG_URL: &str = "https://cdn.discordapp.com/detectables/games.json";
+pub const MAX_REQUESTED_GAMES: usize = 500;
+const BATCH_SIZE: usize = 50;
+/// The slowest spacing `traffic` puts between two writes, for the estimate.
+const BATCH_PACE_MS: u64 = 1_800;
+/// A 429 rejects the whole batch, so it is safe to send again this many times.
+const MAX_RATE_LIMITS: u32 = 3;
+const HOURS_MS: u64 = 3_600_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Game {
+   pub id: u64,
+   pub name: String,
+   pub executable: String,
+}
+
+fn id(entry: &Value) -> Option<u64> {
+   entry.get("id")
+      .and_then(|value| value.text().or_else(|| value.integer().map(|number| number.to_string())))
+      .and_then(|text| text.parse().ok())
+      .filter(|value| *value != 0)
+}
+
+fn windows_executable(entry: &Value) -> Option<String> {
+   entry.get("executables")?.items().into_iter()
+      .filter(|file| file.get("os").and_then(|os| os.text()).as_deref() == Some("win32"))
+      .find_map(|file| file.get("name").and_then(|name| name.text()).filter(|name| !name.is_empty()))
+}
+
+/// The first `requested` catalog titles that have a Windows executable and are
+/// not in `saved`.
+fn select(body: &str, saved: &[u64], requested: usize) -> Result<Vec<Game>, String> {
+   let root = Value::parse(body).ok_or("game catalog is not valid JSON")?;
+   let mut seen: HashSet<u64> = saved.iter().copied().collect();
+   let mut games = Vec::with_capacity(requested);
+   for entry in root.items() {
+      if games.len() == requested { break; }
+      let Some(id) = id(&entry) else { continue };
+      let Some(executable) = windows_executable(&entry) else { continue };
+      if !seen.insert(id) { continue; }
+      let name = entry.get("name")
+         .and_then(|name| name.text())
+         .filter(|name| !name.is_empty())
+         .unwrap_or_else(|| format!("Game {id}"));
+      games.push(Game { id, name, executable });
+   }
+   if games.len() < requested {
+      return Err(format!("catalog has only {} new titles", games.len()));
+   }
+   Ok(games)
+}
+
+async fn load_catalog() -> Result<String, String> {
+   let response = fetch(Request {
+      method: Method::Get,
+      url: CATALOG_URL.to_owned(),
+      headers: Vec::new(),
+      body: None,
+   }).await.map_err(|error| format!("game catalog request failed: {error:?}"))?;
+   if !(200..300).contains(&response.status) {
+      return Err(format!("game catalog returned HTTP {}", response.status));
+   }
+   Ok(String::from_utf8_lossy(&response.body).into_owned())
+}
+
+async fn analytics_token() -> Result<String, String> {
+   let response = get("/users/@me?with_analytics_token=true".to_owned()).await
+      .map_err(|error| error.name().to_owned())?;
+   if !(200..300).contains(&response.status) {
+      return Err(format!("analytics identity returned HTTP {}", response.status));
+   }
+   Value::parse(&response.body)
+      .and_then(|body| body.get("analytics_token"))
+      .and_then(|value| value.text())
+      .filter(|token| !token.is_empty())
+      .ok_or_else(|| "Discord returned no analytics token".to_owned())
+}
+
+fn json_string(value: &str) -> String {
+   let mut output = String::with_capacity(value.len() + 2);
+   output.push('"');
+   for character in value.chars() {
+      match character {
+         '"' => output.push_str("\\\""),
+         '\\' => output.push_str("\\\\"),
+         character if character.is_control() => output.push_str(&format!("\\u{:04x}", u32::from(character))),
+         character => output.push(character),
+      }
+   }
+   output.push('"');
+   output
+}
+
+/// One running-game heartbeat: the opening one, or the final one that reports
+/// the tracked hour.
+fn heartbeat(game: &Game, session: &str, timestamp: u64, sequence: usize, last: bool) -> String {
+   let session = json_string(session);
+   let name = json_string(&game.name);
+   let executable = json_string(&game.executable);
+   let duration = if last { HOURS_MS } else { 0 };
+   format!(
+      r#"{{"type":"running_game_heartbeat","properties":{{"client_track_timestamp":{timestamp},"client_heartbeat_session_id":{session},"event_sequence_number":{sequence},"game_id":"{}","game_name":{name},"game_metadata":null,"game_executable":{executable},"game_detection_enabled":true,"initial_heartbeat":{},"final_heartbeat":{last},"game_session_id":{session},"duration_tracked_ms":{duration},"rtc_connection_id":null,"media_session_id":null,"launch_signature":null,"client_app_state":"focused","client_send_timestamp":{timestamp}}}}}"#,
+      game.id, !last,
+   )
+}
+
+fn launch(game: &Game, session: &str, timestamp: u64, sequence: usize) -> String {
+   let session = json_string(session);
+   let name = json_string(&game.name);
+   let executable = json_string(&game.executable);
+   format!(
+      r#"{{"type":"launch_game","properties":{{"client_track_timestamp":{timestamp},"client_heartbeat_session_id":{session},"event_sequence_number":{sequence},"game":{name},"game_id":"{}","verified":true,"elevated":false,"is_launcher":false,"game_platform":"desktop","detection_method":"verified_game","executable_path":{executable},"game_detection_enabled":true,"current_user_status":"online","activity_status_enabled":true,"game_metadata":null,"executable_fingerprint":null,"rendered_locale":"en-US","launch_signature":null,"client_app_state":"focused","client_send_timestamp":{timestamp}}}}}"#,
+      game.id,
+   )
+}
+
+fn batch_body(token: &str, games: &[Game], account: u64, timestamp: u64) -> String {
+   let mut events = Vec::with_capacity(games.len() * 3);
+   for (index, game) in games.iter().enumerate() {
+      let session = format!("badge-{account}-{timestamp}-{index}");
+      let sequence = index * 3 + 1;
+      events.push(heartbeat(game, &session, timestamp.saturating_sub(HOURS_MS), sequence, false));
+      events.push(launch(game, &session, timestamp, sequence + 1));
+      events.push(heartbeat(game, &session, timestamp, sequence + 2, true));
+   }
+   format!(r#"{{"token":{},"events":[{}]}}"#, json_string(token), events.join(","))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State { Loading, Running, Paused, Completed, Failed }
+
+impl State {
+   pub fn label(self) -> &'static str {
+      match self {
+         Self::Loading => "Loading",
+         Self::Running => "Running",
+         Self::Paused => "Paused",
+         Self::Completed => "Completed",
+         Self::Failed => "Failed",
+      }
+   }
+}
+
+struct Run {
+   /// Tells a late response apart from the run that replaced its own.
+   serial: u64,
+   account: u64,
+   state: State,
+   token: String,
+   /// Empty until the catalog has loaded.
+   games: Vec<Game>,
+   total: usize,
+   sent: usize,
+   failed: usize,
+   rate_limits: u32,
+   advice: Option<&'static str>,
+   error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+   pub state: State,
+   pub number: usize,
+   pub total: usize,
+   pub failed: usize,
+   pub advice: Option<&'static str>,
+   pub error: Option<String>,
+   pub eta_seconds: Option<u64>,
+   pub progress: f32,
+}
+
+thread_local! {
+   static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
+   static SERIAL: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Applies `change` to the run `serial`, if it is still the open one.
+fn with_run<R>(serial: u64, change: impl FnOnce(&mut Run) -> R) -> Option<R> {
+   RUN.with_borrow_mut(|run| run.as_mut().filter(|run| run.serial == serial).map(change))
+}
+
+pub fn requested_games(value: i64) -> Result<usize, String> {
+   usize::try_from(value)
+      .ok()
+      .filter(|value| (1..=MAX_REQUESTED_GAMES).contains(value))
+      .ok_or_else(|| format!("Choose between 1 and {MAX_REQUESTED_GAMES} games"))
+}
+
+async fn prepare(account: u64, requested: usize) -> Result<(String, Vec<Game>), String> {
+   let token = analytics_token().await?;
+   let catalog = load_catalog().await?;
+   let games = select(&catalog, &progress::load(account), requested)?;
+   Ok((token, games))
+}
+
+/// Replaces any open run. The run shows as loading while the token and catalog
+/// arrive, so Stop and Pause already apply to it.
+pub async fn start(requested: usize) -> Result<(), String> {
+   let account = current_user().ok_or("Badge needs a confirmed Discord account")?;
+   let serial = SERIAL.get() + 1;
+   SERIAL.set(serial);
+   RUN.set(Some(Run {
+      serial, account, state: State::Loading, token: String::new(), games: Vec::new(),
+      total: requested, sent: 0, failed: 0, rate_limits: 0, advice: None, error: None,
+   }));
+   let prepared = prepare(account, requested).await;
+   if current_user() != Some(account) {
+      with_run(serial, |run| run.state = State::Failed);
+      return Err("account changed while the badge run was loading".to_owned());
+   }
+   let (token, games) = match prepared {
+      Ok(prepared) => prepared,
+      Err(error) => {
+         if with_run(serial, |_| ()).is_some() { RUN.set(None); }
+         return Err(error);
+      },
+   };
+   with_run(serial, |run| {
+      run.token = token;
+      run.games = games;
+      if run.state == State::Loading { run.state = State::Running; }
+   }).ok_or_else(|| "badge run was stopped while loading".to_owned())
+}
+
+/// Sends the next batch. `traffic` spaces the writes and holds them after a 429.
+pub async fn tick() {
+   let Some((serial, account, token, batch)) = RUN.with_borrow(|run| {
+      let run = run.as_ref().filter(|run| run.state == State::Running)?;
+      let batch: Vec<Game> = run.games.iter().skip(run.sent).take(BATCH_SIZE).cloned().collect();
+      Some((run.serial, run.account, run.token.clone(), batch))
+   }) else { return; };
+   if current_user() != Some(account) {
+      clear();
+      return;
+   }
+   let body = batch_body(&token, &batch, account, now());
+   let result = traffic::send_once(account, WriteMethod::Post, "/science", Some(body),
+      || with_run(serial, |run| run.state == State::Running) == Some(true)).await;
+   let status = result.map(|response| response.status);
+
+   if status.as_ref().is_ok_and(|status| (200..300).contains(status)) {
+      // Discord has the batch, so it counts even if Pause or Stop arrived meanwhile.
+      let mut ids = progress::load(account);
+      ids.extend(batch.iter().map(|game| game.id));
+      let saved = progress::save(account, &ids);
+      let finished = with_run(serial, |run| {
+         run.sent += batch.len();
+         run.rate_limits = 0;
+         if let Err(error) = saved {
+            run.advice = Some("Badge sent, but local progress could not be saved");
+            run.error = Some(error);
+         }
+         if run.sent >= run.total { run.state = State::Completed; }
+         run.state == State::Completed
+      });
+      if finished == Some(true) { sessions::badge_finished(); }
+      return;
+   }
+
+   let failed = with_run(serial, |run| {
+      // A paused run keeps the batch and sends it again on resume.
+      if run.state != State::Running { return false; }
+      if matches!(status, Ok(429)) && run.rate_limits < MAX_RATE_LIMITS {
+         run.rate_limits += 1;
+         return false;
+      }
+      run.state = State::Failed;
+      run.failed = batch.len();
+      run.advice = Some("Check Discord connection and retry the badge");
+      run.error = Some(match status {
+         Ok(status) => format!("science endpoint returned HTTP {status}"),
+         Err(error) => error,
+      });
+      true
+   });
+   if failed == Some(true) { sessions::badge_failed(); }
+}
+
+pub fn present() -> bool { RUN.with_borrow(Option::is_some) }
+
+/// Whether a run is open and not yet over.
+pub fn active() -> bool {
+   RUN.with_borrow(|run| run.as_ref()
+      .is_some_and(|run| matches!(run.state, State::Loading | State::Running | State::Paused)))
+}
+
+pub fn clear() { RUN.set(None); }
+
+pub fn pause() {
+   RUN.with_borrow_mut(|run| if let Some(run) = run && matches!(run.state, State::Loading | State::Running) {
+      run.state = State::Paused;
+   });
+}
+
+pub fn resume() {
+   RUN.with_borrow_mut(|run| if let Some(run) = run && run.state == State::Paused {
+      run.state = if run.games.is_empty() { State::Loading } else { State::Running };
+   });
+}
+
+#[expect(clippy::cast_precision_loss, reason = "the panel bar takes a fraction of at most 500 games")]
+pub fn snapshot() -> Option<Snapshot> {
+   RUN.with_borrow(|run| {
+      let run = run.as_ref()?;
+      let batches = run.total.saturating_sub(run.sent).div_ceil(BATCH_SIZE) as u64;
+      Some(Snapshot {
+         state: run.state,
+         number: run.sent,
+         total: run.total,
+         failed: run.failed,
+         advice: run.advice,
+         error: run.error.clone(),
+         eta_seconds: (run.state == State::Running).then_some((batches * BATCH_PACE_MS).div_ceil(1_000)),
+         progress: run.sent as f32 / run.total as f32,
+      })
+   })
+}

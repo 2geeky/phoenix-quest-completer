@@ -10,7 +10,7 @@ Use `/phoenix` or `/orion` for the same local commands in Sunbird. Existing `/or
 4. Run `/orion preview` to check the panel. This does not start the engine or send quest progress.
 5. Run `/orion start` when ready. Select **Pause** to reveal **Resume** and **Stop**.
 
-Auto-start is disabled. Starting the engine can enroll available quests with the default settings. The plugin uses the host's signed-in account. It has no separate token setting.
+Auto-start and automatic enrollment are off by default. With enrollment on, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting.
 
 ## Commands
 
@@ -24,8 +24,7 @@ These are local Sunbird commands. The examples below show the command and its te
 | `/orion stop` | Ends the run immediately and clears the local queue and filters. |
 | `/orion status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
 | `/orion preview` | Shows the status panel for 15 seconds while stopped. Does not start quest work. |
-| `/orion variety` | Starts a fresh `0/101` run with distinct games selected from Discord's detectable-games catalog. |
-| `/orion variety` with `quest: resume` | Resumes the saved account progress and runs the remaining distinct games. |
+| `/orion badge games:<count>` | Sends game telemetry for that many distinct games, from 1 to 500. See [the badge command](#badge-command). |
 | `/orion types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/orion debug` | Fetches a read-only summary and a sample configuration shape. |
 | `/orion pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
@@ -35,25 +34,34 @@ A broad pause filter can match several quests. Pause filters are held in memory.
 
 Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
 
-`/orion variety` requires a confirmed account and a catalog with enough usable titles to reach 101 games. It clears saved game IDs and starts from the `varietyKnownGames` credited count, which is `0/101` by default. Set the `quest` option to `resume` to keep the saved completed IDs and count, skip those games, and use `varietyKnownGames` when Discord's badge count has not refreshed yet. Set that value to 15 to run the remaining 86 titles. Each title runs for the configured time. Each slot waits between titles. The panel shows one active title and the count. It stays on `Completed` with `Close` after the run. Stop or an account change ends the run.
+## Badge command
 
-After a terminal Variety run, `/orion start` also starts a fresh `0/101` Variety run. Active and paused Variety runs keep their existing Resume behavior.
+`badge` downloads the public detectable-games catalog, reads the account's
+analytics token, and posts forged game events to Discord's `/science` endpoint.
+It starts no game session and shows no presence. Each title gets an opening
+heartbeat, a launch event and a final heartbeat that reports one hour. One
+request carries 50 titles.
+
+Discord's terms forbid this, so the account can be penalized. Discord does not
+confirm that an accepted event counts toward a badge.
+
+A run takes only titles with a Windows executable that this account has not
+sent before. The plugin saves sent IDs after each accepted batch, so a repeated
+command continues with new titles. A rate-limited batch is sent again up to
+three times. Any other error ends the run. Stop cannot recall a request already
+sent. Stop the quest queue before starting a run.
 
 ## Settings
 
-Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing installations can retain saved values.
+Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing installations keep their saved values.
 
 | Setting | Storage key | Default | Behavior |
 | --- | --- | --- | --- |
 | Start on load | `autoStart` | `false` | Starts the engine when the plugin loads. |
-| Enroll quests | `autoEnroll` | `true` | Accepts eligible quests during a scan. |
+| Enroll quests | `autoEnroll` | `false` | Accepts eligible quests during a scan. |
 | Orb quests only | `orbQuestsOnly` | `false` | Filters out quests without an Orb reward. |
 | Hide Activity | `hideActivity` | `false` | Temporarily hides game activity during desktop play and session tails. |
 | Random Delay | `randomDelay` | `15` seconds | Maximum extra delay added to initial parallel starts and enabled session tails. Values are clamped to 0-3600 seconds. |
-| Variety Wait Between Games | `varietyGapSeconds` | `20` seconds | Wait in each slot after a Variety game ends. Values are clamped to 0-3600. |
-| Variety Seconds per Game | `varietySecondsPerGame` | `60` seconds | Active seconds for each title in `/orion variety`. Values are clamped to 1-3600. The next run reads the setting. |
-| Variety Games Already Credited | `varietyKnownGames` | `0` games | Account progress to use while Discord's badge count is delayed. Values are clamped to 0-101. Completed game IDs are stored per account. |
-| Variety Game Concurrency | `varietyGameConcurrency` | `2` | Maximum concurrent Variety games, clamped to 1-3. The next run reads the setting. |
 | Play Session Tail | `playSessionTail` | `2.0` minutes | Keeps local RPC presence after desktop play completes. Duration is 40-100% of the value plus Random Delay. Values are clamped to 0-8 minutes. Zero disables tails. |
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
@@ -63,22 +71,22 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Play Sound | `playSound` | `false` | Requests soft sound cues when activities start, complete, or fail, plus the queue-finished cue, from the host. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims. |
 
-The settings UI does not define numeric slider bounds in this plugin. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus Random Delay. Later replacements start when their slot is available. Variety ETA is an estimate and excludes random delays that have not yet been drawn.
+Video Concurrency (1-4) and Game Concurrency (1-3) are sliders. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus the random delay. Later replacements start when their slot is available.
 
-Hide Activity restores the value supplied when the host acquired its first suppression handle. A whole-process crash can prevent restoration. A manual setting change during suppression does not replace that saved value. See [session resources](ARCHITECTURE.md#session-resources).
+Hide activity restores the value supplied when the host acquired its first suppression handle. A whole-process crash can prevent restoration. A manual setting change during suppression does not replace that saved value. See [session resources](ARCHITECTURE.md#session-resources).
 
 The achievement fallback uses a separate network path and has narrower cleanup guarantees. Read [achievement authorization](ARCHITECTURE.md#achievement-authorization) before enabling it.
 
 ## Status panel
 
-Select **Details** for one row per occupied slot. Select **Less** to collapse the quest card. **Pause** keeps the queue and the last progress values. **Resume** continues that run. **Stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. Variety shows the current title and its remaining active seconds. **Settings** shows where to open the plugin settings without launching another Desktop client.
+The quest and badge cards share one header. The badge card shows sent and requested titles. On the quest card, select **more** for one row per running quest, with the time it has left. Select **less** to collapse the card. The button is absent while there is no row to show. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
 While stopped, `/phoenix preview` shows the card for 15 seconds. **Close** dismisses it. The preview does not start the engine.
 
 | Label | Meaning |
 | --- | --- |
 | Left | Unfinished supported quests, including paused ones. |
-| ~5m | Estimated time for the queue. Video time counts toward the total. Active timed rows show an hourglass countdown. Unknown estimates stay hidden. |
+| ~5m | Estimated time for the queue. Video time counts toward the total. Active timed rows use the same `~` form. Unknown estimates stay hidden. |
 | Scan in | Time until the next scan is due. A busy engine can start it later. |
 | 🍿 and 🎮 | Used slots and limits for videos and games. Desktop play, activities and achievements share game slots. |
 | 🔮 | Remaining base Orbs for active and waiting quests. Discord determines any bonus. |
@@ -95,7 +103,7 @@ Slot rows send up to 256 characters of each quest name to Sunbird. The host cont
 
 For example, two videos with two and five minutes left can share the next five minutes. A third three-minute video can use the first free slot after two minutes. The estimate for all three is about five minutes. A concurrent seven-minute game brings the estimate to seven minutes.
 
-Estimates assume one second of credit per second for timed tasks. They update from the last recorded progress. Delayed responses, request pacing, final confirmation and new arrivals can change the result. Use `/phoenix status` for full names, unsupported keys and failure notes. Turn off **Notify** if completion messages cover the panel.
+Estimates assume one second of credit per second for timed tasks. They update from the last recorded progress. Delayed responses, request pacing, final confirmation and new arrivals can change the result. Use `/phoenix status` for full names, unsupported keys and failure notes. Turn off **Toast on completion** if messages cover the panel.
 
 ## Troubleshooting
 
@@ -106,7 +114,7 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | Local game session unavailable | RPC IPC failed or its identity checks failed. Desktop REST reporting can continue without local presence. |
 | Activity could not be hidden | The plugin could not obtain the setting or suppression resource. It leaves local presence off. REST reporting can continue. |
 | No channel for a stream key | Activity tasks need a suitable DM or guild voice channel in the account's accessible channel lists. Desktop play does not. |
-| No sound | Enable Play Sound. Check mute and output settings. Linux requires `aplay`. A successful API call does not prove audible playback. |
+| No sound | Enable Sounds. Check mute and output settings. Linux requires `aplay`. A successful API call does not prove audible playback. |
 | Reward needs a CAPTCHA | Complete the claim through Discord. The plugin does not solve CAPTCHAs. |
 | Account changed | The plugin stops and clears its queue. Restart Sunbird before starting again, as the plugin's message instructs. |
 | Loop stops after an error | Reload the plugin. Start and Stop do not recreate deferred loops after a trap. |
