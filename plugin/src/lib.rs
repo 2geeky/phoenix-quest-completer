@@ -2693,3 +2693,151 @@ mod regression_tests {
       assert_eq!(panel.progress.unwrap().value, 1.0);
    }
 }
+
+#[cfg(test)]
+mod engine_tests {
+   use super::*;
+   use std::{
+      future::Future,
+      pin::pin,
+      task::{Context, Waker},
+   };
+
+   fn item(id: &str, kind: quest::Kind) -> Active {
+      Active {
+         id: id.into(),
+         name: id.into(),
+         key: "WATCH_VIDEO".into(),
+         target: 300,
+         app_id: Some("123".into()),
+         kind,
+         started: false,
+         opened: false,
+         progress: 0,
+         next_due: 0,
+         last_post: 1_000,
+         video_suspended_at: None,
+         failures: 0,
+         done: false,
+         completed: false,
+         earlier: false,
+         claimed: false,
+         claim_attempted: false,
+         orbs: Default::default(),
+         sealed: None,
+         bypass_tried: false,
+         note: String::new(),
+      }
+   }
+
+   fn first() -> Active {
+      ACTIVE.with_borrow(|items| items[0].clone())
+   }
+
+   fn run_engine() {
+      host::with(|host| host.user = Some(11));
+      ENGINE.set(Engine::Running);
+      CANCELLED.set(false);
+   }
+
+   fn failing_achievement() -> Active {
+      run_engine();
+      let mut active = item("werewolf", quest::Kind::Achievement);
+      active.started = true;
+      active.failures = 5;
+      ACTIVE.set(vec![active.clone()]);
+      active
+   }
+
+   #[test]
+   fn disabled_bypass_marks_the_achievement_failed_and_shows_the_hint() {
+      let active = failing_achievement();
+      host::with(|host| {
+         host.settings.insert("playSound".into(), sunbird::plugin::settings::Value::Switch(true));
+      });
+      host::run(achievement_fallback(&active, false, "heartbeat credited nothing"));
+      let next = first();
+      assert!(next.done, "the quest must leave the active lane");
+      assert!(!next.completed);
+      assert!(next.note.contains("turn off achievement bypass"), "note: {}", next.note);
+      assert!(!next.note.contains("enable the achievement bypass"));
+      let sounds = host::with(|host| host.events.iter().filter(|event| event.starts_with("sound")).count());
+      assert_eq!(sounds, 1);
+   }
+
+   #[test]
+   fn an_unchanged_numeric_heartbeat_value_consumes_retries() {
+      let active = failing_achievement();
+      let mut next = active.clone();
+      apply_heartbeat_progress(&mut next, &active, Some(0));
+      assert_eq!(next.progress, 0);
+      assert_eq!(next.failures, active.failures + 1);
+
+      let mut progressed = active.clone();
+      apply_heartbeat_progress(&mut progressed, &active, Some(1));
+      assert_eq!(progressed.progress, 1);
+      assert_eq!(progressed.failures, 0);
+   }
+
+   #[test]
+   fn a_late_video_response_cannot_overwrite_a_quick_pause_and_resume() {
+      run_engine();
+      let mut active = item("q", quest::Kind::Video);
+      active.started = true;
+      ACTIVE.set(vec![active]);
+      host::with(|host| {
+         host.held = true;
+         host.replies = [(200, "{}".to_owned())].into();
+      });
+      let mut response = pin!(process(0, 6_000));
+      let mut context = Context::from_waker(Waker::noop());
+      assert!(response.as_mut().poll(&mut context).is_pending());
+      ACTIVE.with_borrow_mut(|items| items[0].pause_slot(6_000));
+      host::with(|host| host.held = false);
+      assert!(response.as_mut().poll(&mut context).is_ready());
+      assert_eq!(first().progress, 0, "the late response was stored");
+      ACTIVE.with_borrow_mut(|items| {
+         assert!(!items[0].started);
+         items[0].start_slot(126_000);
+         assert_eq!(items[0].video_timestamp(126_000), 5.0);
+      });
+   }
+
+   /// Clock times at which the video quest `id` posted its first progress.
+   fn first_posts(seen: &mut Vec<(String, u64)>) {
+      let (events, clock) = host::with(|host| (host.events.clone(), host.clock));
+      for id in ["0", "1"] {
+         let path = format!("/quests/{id}/video-progress");
+         if events.iter().any(|event| event.contains(&path)) && !seen.iter().any(|post| post.0 == id) {
+            seen.push((id.to_owned(), clock));
+         }
+      }
+   }
+
+   #[test]
+   fn slow_scan_does_not_shorten_initial_spacing() {
+      run_engine();
+      let mut seen = Vec::new();
+      host::with(|host| {
+         host.clock = 100_000;
+         host.read_ms = 40_000;
+         host.settings.insert("randomDelay".into(), sunbird::plugin::settings::Value::Number(0.0));
+      });
+      ACTIVE.set((0..2).map(|id| item(&id.to_string(), quest::Kind::Video)).collect());
+      let listed = [0, 1].map(|id| format!(r#"{{"id":"{id}"}}"#)).join(",");
+      host::with(|host| host.replies = [(200, format!(r#"{{"quests":[{listed}]}}"#))].into());
+      host::run(tick());
+      first_posts(&mut seen);
+      assert_eq!(seen.iter().map(|post| post.0.as_str()).collect::<Vec<_>>(), ["0"]);
+      assert!(seen[0].1 >= 140_000);
+      let started = seen[0].1;
+      host::with(|host| host.clock = started + 5_000);
+      host::run(tick());
+      first_posts(&mut seen);
+      assert_eq!(seen.len(), 1);
+      host::with(|host| host.clock = started + 45_000);
+      host::run(tick());
+      first_posts(&mut seen);
+      assert_eq!(seen.len(), 2);
+   }
+}
