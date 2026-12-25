@@ -35,6 +35,7 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [traffic.rs](../plugin/src/traffic.rs) | Shared pacing, retries, rate-limit delay parsing, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
 | [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host account-bound session resources and sound. |
+| [sessions_off.rs](../plugin/src/sessions_off.rs) | Empty replacement for `sessions` in the [stock edition](BUILDING.md#stock-edition). | None. |
 | [badge.rs](../plugin/src/badge.rs) | The `badge` command: catalog selection, forged `/science` batches, and run state. | Host generic HTTP and JSON, Discord reads, and `traffic`. |
 | [progress.rs](../plugin/src/progress.rs) | Badge title IDs already sent, stored by account. | Host plugin storage. |
 | [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |

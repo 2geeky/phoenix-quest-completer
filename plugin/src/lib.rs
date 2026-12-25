@@ -98,6 +98,7 @@ mod sunbird {
 mod progress;
 mod quest;
 mod traffic;
+#[cfg_attr(not(feature = "presence"), path = "sessions_off.rs")]
 mod sessions;
 mod commands;
 mod panel;
@@ -153,6 +154,7 @@ struct Options {
       default = false
    )]
    orb_quests_only:     bool,
+   #[cfg(feature = "presence")]
    #[setting(
       key = "hideActivity",
       title = "Hide Activity",
@@ -167,6 +169,7 @@ struct Options {
       default = 15.0
    )]
    random_delay: f64,
+   #[cfg(feature = "presence")]
    #[setting(
       key = "playSessionTail",
       title = "Play Session Tail",
@@ -215,6 +218,7 @@ struct Options {
       default = false
    )]
    verbose:             bool,
+   #[cfg(feature = "presence")]
    #[setting(
       key = "playSound",
       title = "Play Sound",
@@ -259,7 +263,9 @@ fn on_account_switched(user: u64) {
    }
 }
 
+#[cfg_attr(not(feature = "presence"), allow(unused_variables))]
 async fn on_setting_changed(key: OptionsKey) {
+   #[cfg(feature = "presence")]
    if key == OptionsKey::HideActivity {
       sessions::hiding_changed();
       sessions::sync().await;
@@ -270,16 +276,33 @@ async fn on_setting_changed(key: OptionsKey) {
 struct PhoenixQuests;
 
 #[cfg(target_arch = "wasm32")]
-#[sunbird_sdk::plugin(
-   tags: Hook,
-   settings: Options,
-   grants: [discord_write, http, gateway],
-   description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.6",
-   min_sunbird: "2026.12.19.2012",
-   author: "2geeky (Rust fork)",
-   source: "https://github.com/2geeky/phoenix-quest-completer",
-   platform: "desktop",
+// Upstream Sunbird does not know the `source` field, so the stock edition omits it.
+#[cfg_attr(
+   feature = "presence",
+   sunbird_sdk::plugin(
+      tags: Hook,
+      settings: Options,
+      grants: [discord_write, http, gateway],
+      description: "Desktop play, video and activity quest progress (OrionQuests fork)",
+      version: "0.3.6",
+      min_sunbird: "2026.12.19.2012",
+      author: "2geeky (Rust fork)",
+      source: "https://github.com/2geeky/phoenix-quest-completer",
+      platform: "desktop",
+   )
+)]
+#[cfg_attr(
+   not(feature = "presence"),
+   sunbird_sdk::plugin(
+      tags: Hook,
+      settings: Options,
+      grants: [discord_write, http, gateway],
+      description: "Desktop play, video and activity quest progress (OrionQuests fork)",
+      version: "0.3.6",
+      min_sunbird: "2026.12.19.2012",
+      author: "2geeky (Rust fork)",
+      platform: "desktop",
+   )
 )]
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {

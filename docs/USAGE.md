@@ -55,6 +55,8 @@ sent. Stop the quest queue before starting a run.
 
 Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing installations keep their saved values.
 
+The [stock edition](BUILDING.md#stock-edition) has no Hide Activity, Play Session Tail or Play Sound settings, shows no local game presence and plays no sounds.
+
 | Setting | Storage key | Default | Behavior |
 | --- | --- | --- | --- |
 | Start on load | `autoStart` | `false` | Starts the engine when the plugin loads. |

@@ -51,6 +51,7 @@ pub struct State {
    pub session_calls: Vec<u64>,
    pub publications: Vec<u64>,
    /// Game sessions that live protections share.
+   #[cfg(feature = "presence")]
    protection: Weak<discord_write::Protection>,
 }
 
@@ -80,6 +81,7 @@ impl Default for State {
          hide_calls: Vec::new(),
          session_calls: Vec::new(),
          publications: Vec::new(),
+         #[cfg(feature = "presence")]
          protection: Weak::new(),
       }
    }
@@ -184,25 +186,30 @@ pub mod discord_write {
    use super::{discord::{RequestError, Response}, drop_event, event, gate, with};
    use std::rc::Rc;
 
+   #[cfg(feature = "presence")]
    /// Restores the activity setting when the last owner drops it.
    pub(super) struct Protection {
       account: u64,
    }
 
+   #[cfg(feature = "presence")]
    impl Drop for Protection {
       fn drop(&mut self) {
          drop_event("restore");
       }
    }
 
+   #[cfg(feature = "presence")]
    pub struct ActivitySuppression {
       protection: Rc<Protection>,
    }
 
+   #[cfg(feature = "presence")]
    pub struct GameSession {
       _protection: Option<Rc<Protection>>,
    }
 
+   #[cfg(feature = "presence")]
    impl Drop for GameSession {
       fn drop(&mut self) {
          drop_event("close");
@@ -217,6 +224,7 @@ pub mod discord_write {
          .ok_or(RequestError::Network)
    }
 
+   #[cfg(feature = "presence")]
    pub async fn suppress_game_activity_for(account: u64) -> Result<ActivitySuppression, String> {
       with(|state| state.hide_calls.push(account));
       gate(|state| state.hide_held).await;
@@ -236,6 +244,7 @@ pub mod discord_write {
       })
    }
 
+   #[cfg(feature = "presence")]
    async fn start(account: u64, protection: Option<Rc<Protection>>) -> Result<GameSession, String> {
       with(|state| state.session_calls.push(account));
       event("start");
@@ -250,10 +259,12 @@ pub mod discord_write {
       Ok(GameSession { _protection: protection })
    }
 
+   #[cfg(feature = "presence")]
    pub async fn start_game_session(_application: u64) -> Result<GameSession, String> {
       start(with(|state| state.user).ok_or("missing identity")?, None).await
    }
 
+   #[cfg(feature = "presence")]
    pub async fn start_game_session_protected(
       _application: u64,
       held: &ActivitySuppression,
@@ -326,6 +337,7 @@ pub mod ui {
       with(|state| state.toasts.push(text.to_owned()));
    }
 
+   #[cfg(feature = "presence")]
    pub fn play_sound(cue: Sound) -> Result<(), UiError> {
       event(format!("sound {cue:?}"));
       if with(|state| state.sound_fails) { Err(UiError::Refused) } else { Ok(()) }

@@ -401,7 +401,7 @@ mod tests {
       let saved = progress::load(7);
       assert_eq!(saved.len(), 61);
       assert!(!saved.contains(&2));
-      assert_eq!(cues(), 1);
+      assert_eq!(cues(), usize::from(cfg!(feature = "presence")));
       // The request body is built by hand, so prove that it is valid JSON.
       let bodies: Vec<serde_json::Value> = bodies().iter().map(|body| serde_json::from_str(body).unwrap()).collect();
       let sizes: Vec<usize> = bodies.iter().map(|body| body["events"].as_array().unwrap().len()).collect();

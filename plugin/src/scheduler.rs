@@ -208,7 +208,7 @@ mod engine_tests {
       assert!(next.note.contains("turn off achievement bypass"), "note: {}", next.note);
       assert!(!next.note.contains("enable the achievement bypass"));
       let sounds = host::with(|host| host.events.iter().filter(|event| event.starts_with("sound")).count());
-      assert_eq!(sounds, 1);
+      assert_eq!(sounds, usize::from(cfg!(feature = "presence")));
    }
 
    #[test]

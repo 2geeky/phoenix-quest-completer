@@ -29,14 +29,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read the pinned host revision
+      - name: Read the pinned host revisions
         id: host
-        run: echo "revision=$(cat sunbird.rev)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "revision=$(cat sunbird.rev)" >> "$GITHUB_OUTPUT"
+          echo "stock=$(cat sunbird-stock.rev)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: 2geeky/sunbird
           ref: ${{ steps.host.outputs.revision }}
           path: host
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sunbird-tools/sunbird
+          ref: ${{ steps.host.outputs.stock }}
+          path: host-stock
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component rust-src,clippy --target wasm32-unknown-unknown
@@ -53,6 +61,8 @@ jobs:
           workspaces: |
             host -> target
             cache/build -> target
+            host-stock -> target
+            cache/build-stock -> target
       - name: Native tests
         run: python3 build.py host --test
       - name: Build regression
@@ -62,8 +72,22 @@ jobs:
       - name: Wasm Clippy
         working-directory: cache/build
         run: cargo "+$TOOLCHAIN" clippy --release --locked -- -D warnings
+      - name: Stock edition native tests
+        run: python3 build.py host-stock --stock --test
+      - name: Build the stock component
+        run: python3 build.py host-stock --stock
+      - name: Stock edition Wasm Clippy
+        working-directory: cache/build-stock
+        run: cargo "+$TOOLCHAIN" clippy --release --locked -- -D warnings
+      - name: Link both editions against stock Sunbird
+        run: python3 tests/stock_link.py host-stock
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: phoenix-quests-${{ matrix.os }}
           path: dist/phoenix-quests.wasm
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phoenix-quests-stock-${{ matrix.os }}
+          path: dist/stock/phoenix-quests.wasm
           if-no-files-found: error
