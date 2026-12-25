@@ -120,6 +120,9 @@ pub async fn send_json(
    Ok(response)
 }
 
+/// The error for a write whose run ended before its pacing slot came.
+pub const STOPPED: &str = "task stopped while the request was queued";
+
 /// One try with the same pacing, checked for cancellation after the wait.
 /// Enrollment uses this so a 429 returns to the scan instead of sleeping out
 /// Discord's `retry_after` and stalling every other quest.
@@ -135,7 +138,7 @@ pub async fn send_once(
       return Err("account changed while the request was queued".to_owned());
    }
    if !active() {
-      return Err("task stopped while the request was queued".to_owned());
+      return Err(STOPPED.to_owned());
    }
    permit(path)?;
    let response = send(Write {

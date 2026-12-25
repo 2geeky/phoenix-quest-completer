@@ -16,7 +16,6 @@ use crate::host::{
    },
 };
 use crate::traffic::{
-   send_json,
    send_once,
 };
 
@@ -538,10 +537,13 @@ fn parse_progress(response: &Response, key: &str, fallbacks: &[&str]) -> Progres
 /// Posts video progress. `timestamp` is seconds into the video.
 pub async fn video(id: &str, key: &str, timestamp: f64) -> Result<Progress, String> {
    let body = format!("{{\"timestamp\":{timestamp:.6}}}");
-   let response = send_json(
+   let account = current_user().ok_or("no confirmed account for the video-progress post")?;
+   let response = send_once(
+      account,
       WriteMethod::Post,
       &format!("/quests/{id}/video-progress"),
       Some(body),
+      || crate::game_active(id, account),
    )
    .await?;
    Ok(parse_progress(
@@ -564,10 +566,13 @@ pub async fn heartbeat(
       quoted(stream_key),
       quoted(app_id.unwrap_or(""))
    );
-   let response = send_json(
+   let account = current_user().ok_or("no confirmed account for the heartbeat post")?;
+   let response = send_once(
+      account,
       WriteMethod::Post,
       &format!("/quests/{id}/heartbeat"),
       Some(body),
+      || crate::game_active(id, account),
    )
    .await?;
    Ok(parse_progress(
@@ -635,10 +640,13 @@ pub async fn claim(quest: &Quest) -> Result<Claim, String> {
       "{{\"platform\":0,\"location\":11,\"is_targeted\":false,\"metadata_sealed\":null,\"traffic_metadata_sealed\":{}}}",
       sealed_json(quest.sealed.as_deref())
    );
-   let response = send_json(
+   let account = current_user().ok_or("no confirmed account for the claim")?;
+   let response = send_once(
+      account,
       WriteMethod::Post,
       &format!("/quests/{}/claim-reward", quest.id),
       Some(body),
+      crate::tick_active,
    )
    .await?;
    Ok(parse_claim(&response))
@@ -725,13 +733,18 @@ mod tests {
          .collect())
    }
 
-   /// Every entry point that can reach a quest route.
-   fn drive_every_quest_call(id: u64) {
-      // Desktop play only sends for a queued game while the queue runs.
+   /// Task posts leave only for a started quest while the queue runs.
+   fn running_quest() {
       let mut active = item("q", quest::Kind::Game);
       active.started = true;
       run_state().set_queue(vec![active]);
+      run_state().engine.set(Engine::Running);
       run_state().begin_tick();
+   }
+
+   /// Every entry point that can reach a quest route.
+   fn drive_every_quest_call(id: u64) {
+      running_quest();
       let quest = quest::Quest { id: "q".into(), name: "Quest".into(), enrolled: true, completed: true,
          claimed: false, orbs: quest::Orbs::default(), tasks: Vec::new(), progress: Vec::new(), sealed: None };
       let _ = run(quest::fetch());
@@ -764,6 +777,7 @@ mod tests {
    fn a_write_queued_before_the_suspension_response_is_dropped() {
       account(7);
       answer(CLEAR);
+      running_quest();
       run(quest::video("q", "WATCH_VIDEO", 1.0)).unwrap();
       host::with(|h| { h.events.clear(); h.sleep_held = true; });
       let mut queued = pin!(quest::video("q", "WATCH_VIDEO", 2.0));

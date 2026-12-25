@@ -266,8 +266,8 @@ fn badge_run_fetches_once_and_posts_batches() {
    ]);
 }
 
-/// A write that waits for its pacing slot when the user stops the run. It
-/// still leaves: `send_json` does not check the run again after the wait.
+/// A write that waits for its pacing slot when the user stops the run never
+/// leaves.
 #[test]
 fn write_queued_behind_pacing_when_the_run_stops() {
    set("autoEnroll", true);
@@ -287,9 +287,7 @@ fn write_queued_behind_pacing_when_the_run_stops() {
    host::with(|h| h.sleep_held = false);
    let _ = host::poll(pass.as_mut());
    assert!(pending, "the write was not queued");
-   assert_eq!(sent(), [
-      r#"4: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
-   ]);
+   assert_eq!(sent(), Vec::<String>::new());
 }
 
 /// A desktop heartbeat that waits for its pacing slot across a stop and a new
@@ -316,4 +314,69 @@ fn restart_does_not_revive_a_queued_heartbeat() {
    host::with(|h| h.sleep_held = false);
    assert!(host::poll(pass.as_mut()).is_ready());
    assert_eq!(sent(), Vec::<String>::new());
+}
+
+/// A claim that was still queued when the user paused leaves after the resume,
+/// not during the pause.
+#[test]
+fn claim_queued_across_a_pause_is_sent_after_the_resume() {
+   set("tryToClaimReward", true);
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("v", "WATCH_VIDEO", 20, true).replace(
+            r#"{"enrolled_at":"x"}"#,
+            r#"{"enrolled_at":"x","completed_at":"x"}"#,
+         )]);
+      }
+      (200, r#"{"claimed_at":"x"}"#.to_owned())
+   });
+   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   sent();
+   host::with(|h| h.sleep_held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "the claim was not queued");
+   pause_queue();
+   host::with(|h| h.sleep_held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   assert_eq!(sent(), ["1: GET /quests/@me"]);
+   elapse(60);
+   assert_eq!(sent(), Vec::<String>::new());
+   start();
+   elapse(5);
+   let claims: Vec<_> = sent().into_iter().filter(|line| line.contains("/claim-reward")).collect();
+   assert_eq!(claims.len(), 1, "{claims:?}");
+}
+
+/// A heartbeat that a quest pause catches in the pacing queue is not a failed
+/// heartbeat, so it starts no OAuth fallback.
+#[test]
+fn a_queued_achievement_heartbeat_dropped_by_a_pause_starts_no_fallback() {
+   set("achievementBypass", true);
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("w", "ACHIEVEMENT_IN_ACTIVITY", 1, true)]);
+      }
+      if call == "GET /users/@me/channels" {
+         return (200, r#"[{"id":"7","type":1}]"#.to_owned());
+      }
+      (404, "{}".to_owned())
+   });
+   // The scan, then another write that takes the slot the heartbeat needs.
+   elapse(2);
+   host::with(|h| h.clock += 1_000);
+   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   sent();
+   host::with(|h| h.sleep_held = true);
+   let mut pass = std::pin::pin!(turn());
+   assert!(host::poll(pass.as_mut()).is_pending(), "the heartbeat was not queued");
+   run_state().paused_mut(|paused| paused.push("w".to_owned()));
+   host::with(|h| h.sleep_held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   elapse(60);
+   let writes: Vec<_> = sent().into_iter().filter(|line| line.contains("Post ")).collect();
+   assert_eq!(writes, Vec::<String>::new());
+   assert_eq!(run_state().queue(|items| items[0].failures), 0);
 }

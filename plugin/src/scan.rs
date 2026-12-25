@@ -233,7 +233,17 @@ pub(crate) async fn claim_done() {
          sealed: active.sealed.clone(),
       };
       let result = quest::claim(&quest).await;
-      if !tick_active() { return; }
+      if !tick_active() {
+         // A claim that never left is tried again after a resume.
+         if matches!(&result, Err(err) if err == traffic::STOPPED) {
+            run_state().queue_mut(|active_list| {
+               if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
+                  item.claim_attempted = false;
+               }
+            });
+         }
+         return;
+      }
       match result {
          Ok(claim) if claim.claimed => {
             run_state().queue_mut(|active_list| {
