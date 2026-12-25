@@ -275,7 +275,7 @@ fn write_queued_behind_pacing_when_the_run_stops() {
    elapse(1);
    sent();
    host::with(|h| h.replies.push_back((200, "{}".to_owned())));
-   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(async {
@@ -301,7 +301,7 @@ fn restart_does_not_revive_a_queued_heartbeat() {
       progress("PLAY_ON_DESKTOP", 30, false)
    });
    elapse(2);
-   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(async {
@@ -330,7 +330,7 @@ fn claim_queued_across_a_pause_is_sent_after_the_resume() {
       }
       (200, r#"{"claimed_at":"x"}"#.to_owned())
    });
-   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(async {
@@ -367,7 +367,7 @@ fn a_queued_achievement_heartbeat_dropped_by_a_pause_starts_no_fallback() {
    // The scan, then another write that takes the slot the heartbeat needs.
    elapse(2);
    host::with(|h| h.clock += 1_000);
-   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(turn());

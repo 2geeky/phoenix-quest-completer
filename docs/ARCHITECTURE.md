@@ -128,7 +128,7 @@ Video timestamps advance from credited progress and elapsed time. The UI can use
 
 Desktop play retains the greatest credited value. Repeated successful responses with no new credit count toward the failure limit. Reaching the numeric target without server completion does not mark the quest complete.
 
-Activities and activity achievements use a stream key built from an accessible DM or guild voice channel. The lookup can inspect up to 20 guilds and caches its first successful result. Desktop play does not use this key.
+Activities and activity achievements use a stream key built from an accessible DM or guild voice channel. The lookup can inspect up to 20 guilds. It caches a key, or the finding that no channel exists, until the run stops. Desktop play does not use this key.
 
 Activity achievements have an additional rule: once the target was already credited, a failed terminal request can still end the local entry as completed. The optional OAuth fallback accepts a successful progress response. These paths do not have the same timestamp requirement as desktop play and video.
 
@@ -136,11 +136,9 @@ Activity achievements have an additional rule: once the target was already credi
 
 All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-1,800 ms apart. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
 
-`send_json` makes up to four attempts. It retries transport failures and HTTP 408, 429, 500, 502, 503, and 504. It prefers a valid `retry_after` in seconds. Otherwise it uses one-, two-, and four-second backoff, with extra jitter. A global 429 adds another delay. Parsed delays are bounded, and long sleeps are split into host-sized chunks.
+Every write uses `send_once`: one attempt, with the account and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 holds later requests for `retry_after`, which is bounded, and long sleeps are split into host-sized chunks. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. The scan records its deadline for that account.
 
-Enrollment and desktop play use `send_once`. It waits for pacing, then checks the account and a caller-supplied active predicate before sending. Enrollment returns a 429 to the scan instead of sleeping through the entire cooldown. The scan records a deadline for that account. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue.
-
-The generic retry path checks queue cancellation after pacing each attempt. Grant removal can still run during cleanup.
+Reads that the queue makes on its own (quest scan, OAuth grant listing, channel lookup) wait out the same cooldown and then check that they are still wanted. `/orion types` and `/orion debug` report the cooldown instead of waiting. Grant removal can still run after a stop, but never for another account.
 
 ## Stop and account changes
 

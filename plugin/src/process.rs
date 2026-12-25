@@ -526,7 +526,7 @@ mod play_tests {
             let active = setup();
             // An earlier write takes the current slot, so this one has to wait.
             reply(0, false, 200);
-            host::run(traffic::send_json(WriteMethod::Post, "/science", None)).unwrap();
+            host::run(traffic::send_once(11, WriteMethod::Post, "/science", None, || true)).unwrap();
             host::with(|h| { h.events.clear(); h.sleep_held = true; });
             let mut beat = pin!(play_game(active, 1_000));
             assert!(host::poll(beat.as_mut()).is_pending());
