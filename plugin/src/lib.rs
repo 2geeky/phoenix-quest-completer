@@ -64,19 +64,35 @@ mod host;
 // native build generates the same bindings without it. Keep `include` in step
 // with `grants` on the attribute below.
 #[cfg(not(target_arch = "wasm32"))]
-sunbird_sdk::wit_bindgen::generate!({
-   runtime_path: "::sunbird_sdk::wit_bindgen::rt",
-   inline: "package sunbird:guest; world plugin {
-      include sunbird:plugin/base@0.1.0;
-      include sunbird:plugin/with-discord-write@0.1.0;
-      include sunbird:plugin/with-http@0.1.0;
-      include sunbird:plugin/with-gateway@0.1.0;
-      export sunbird:plugin/ui-handler@0.1.0;
-   }",
-   path: "../wit",
-   world: "sunbird:guest/plugin",
-   generate_all,
-});
+mod bindings {
+   sunbird_sdk::wit_bindgen::generate!({
+      runtime_path: "::sunbird_sdk::wit_bindgen::rt",
+      inline: "package sunbird:guest; world plugin {
+         include sunbird:plugin/base@0.1.0;
+         include sunbird:plugin/with-discord-write@0.1.0;
+         include sunbird:plugin/with-http@0.1.0;
+         include sunbird:plugin/with-gateway@0.1.0;
+         export sunbird:plugin/ui-handler@0.1.0;
+      }",
+      path: "../wit",
+      world: "sunbird:guest/plugin",
+      generate_all,
+   });
+}
+#[cfg(not(target_arch = "wasm32"))]
+use bindings::exports;
+// The `Settings` derive names `crate::sunbird::plugin::settings`, so the native
+// tree swaps its reader there for the fake one.
+#[cfg(not(target_arch = "wasm32"))]
+mod sunbird {
+   pub mod plugin {
+      pub use crate::bindings::sunbird::plugin::*;
+      pub mod settings {
+         pub use crate::bindings::sunbird::plugin::settings::*;
+         pub use crate::host::setting as get;
+      }
+   }
+}
 mod progress;
 mod quest;
 mod traffic;
@@ -1740,6 +1756,43 @@ async fn tick() {
    if tick_active() && ACTIVE.with_borrow(|items| queue_finished(items)) { LAST_SCAN.set(0); }
 }
 
+fn on_account_switched(user: u64) {
+   // A delayed startup notification can name the account we already use.
+   let previous = ACCOUNT.replace(Some(user));
+   if previous.is_none() || previous == Some(user) { return; }
+   let had_queue = !matches!(ENGINE.get(), Engine::Stopped) || badge::present();
+   stop();
+   if had_queue {
+      toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
+   }
+}
+
+fn on_ui_event(tag: Hook, event: ui_handler::Event) {
+   if !matches!(event, ui_handler::Event::Press) {
+      return;
+   }
+   match tag {
+      Hook::Details => {
+         DETAILS.set(!DETAILS.get());
+         draw_panel();
+      },
+      Hook::Close if badge::snapshot().is_some_and(|run|
+         matches!(run.state, badge::State::Completed | badge::State::Failed)) => stop(),
+      Hook::Stop if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => stop(),
+      Hook::Resume if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => start(),
+      Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
+         stop();
+      },
+      Hook::Pause => pause_queue(),
+      Hook::Resume if matches!(ENGINE.get(), Engine::Paused(_)) => start(),
+      Hook::Stop if matches!(ENGINE.get(), Engine::Paused(_)) => {
+         stop();
+         toast("Phoenix Quests stopped");
+      },
+      _ => {},
+   }
+}
+
 #[cfg(target_arch = "wasm32")]
 struct PhoenixQuests;
 
@@ -1971,14 +2024,7 @@ impl Plugin for PhoenixQuests {
    }
 
    async fn account_switched(user: u64) {
-      // A delayed startup notification can name the account we already use.
-      let previous = ACCOUNT.replace(Some(user));
-      if previous.is_none() || previous == Some(user) { return; }
-      let had_queue = !matches!(ENGINE.get(), Engine::Stopped) || badge::present();
-      stop();
-      if had_queue {
-         toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
-      }
+      on_account_switched(user);
    }
 
    async fn setting_changed(key: OptionsKey, _options: Options) {
@@ -1989,29 +2035,7 @@ impl Plugin for PhoenixQuests {
    }
 
    async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
-      if !matches!(event, ui_handler::Event::Press) {
-         return;
-      }
-      match tag {
-         Hook::Details => {
-            DETAILS.set(!DETAILS.get());
-            draw_panel();
-         },
-         Hook::Close if badge::snapshot().is_some_and(|run|
-            matches!(run.state, badge::State::Completed | badge::State::Failed)) => stop(),
-         Hook::Stop if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => stop(),
-         Hook::Resume if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => start(),
-         Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
-            stop();
-         },
-         Hook::Pause => pause_queue(),
-         Hook::Resume if matches!(ENGINE.get(), Engine::Paused(_)) => start(),
-         Hook::Stop if matches!(ENGINE.get(), Engine::Paused(_)) => {
-            stop();
-            toast("Phoenix Quests stopped");
-         },
-         _ => {},
-      }
+      on_ui_event(tag, event);
    }
 
    /// The debug shell's `POST /plugins/phoenix-quests/press` reaches this; with
@@ -2046,10 +2070,10 @@ mod regression_tests {
       video.progress = 30;
       video.last_post = 1_000;
       ENGINE.set(Engine::Paused(6_000));
-      CLOCK.set(30_000);
+      set_clock(30_000);
       video.pause_slot(pause_slot_stamp());
       ACTIVE.set(vec![video]);
-      CLOCK.set(120_000);
+      set_clock(120_000);
       start();
       ACTIVE.with_borrow_mut(|items| {
          items[0].start_slot(126_000);
@@ -2078,7 +2102,7 @@ mod regression_tests {
       video.pause_slot(6_000);
       ACTIVE.set(vec![video]);
       ENGINE.set(Engine::Paused(20_000));
-      CLOCK.set(120_000);
+      set_clock(120_000);
       start();
       ACTIVE.with_borrow_mut(|items| {
          items[0].start_slot(126_000);
@@ -2111,6 +2135,18 @@ mod regression_tests {
    }
 
    use super::*;
+
+   fn set_clock(ms: u64) {
+      host::with(|host| host.clock = ms);
+   }
+
+   fn sign_in(user: Option<u64>) {
+      host::with(|host| host.user = user);
+   }
+
+   fn toasts() -> Vec<String> {
+      host::with(|host| host.toasts.clone())
+   }
 
    fn item(id: &str, kind: quest::Kind, completed: bool) -> Active {
       Active {
@@ -2254,9 +2290,7 @@ mod regression_tests {
    #[test]
    fn preview_controls_do_not_start_work_and_stop_frees_slots() {
       fn press(tag: Hook) {
-         let mut callback = std::pin::pin!(PhoenixQuests::ui_event(tag, ui_handler::Event::Press, ()));
-         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-         assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
+         on_ui_event(tag, ui_handler::Event::Press);
       }
       PREVIEW_UNTIL.set(now() + 15_000);
       press(Hook::Details);
@@ -2289,7 +2323,7 @@ mod regression_tests {
       let expanded = ACTIVE.with_borrow(|items| panel_view(items));
       assert_eq!(expanded.subtitle, "🎮 0% · two\n🍿 0% · one");
       assert!(status_text().contains("PAUSED\n🍿 0% · One\n🎮 0% · Two"));
-      CLOCK.set(61_000);
+      set_clock(61_000);
       press(Hook::Resume);
       assert!(running() && DETAILS.get() && !tick_active());
       ACTIVE.with_borrow(|items| {
@@ -2343,7 +2377,7 @@ mod regression_tests {
    fn scan_and_signup_deadlines_are_independent() {
       ENGINE.set(Engine::Running);
       DETAILS.set(true);
-      TEST_USER.set(Some(7));
+      sign_in(Some(7));
       cooldown::record(7, now() + 871_000).unwrap();
       assert!(panel_view(&[]).subtitle.contains("🔒 signups in ~15m"));
       SCAN.set(Scan::Busy);
@@ -2420,52 +2454,46 @@ mod regression_tests {
       assert_eq!(cooldown::until(Some(33)), 0);
    }
 
-   fn notify_account(user: u64) {
-      let mut callback = std::pin::pin!(PhoenixQuests::account_switched(user));
-      let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-      assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
-   }
-
    #[test]
    fn startup_account_notification_does_not_report_a_switch() {
       ENGINE.set(Engine::Stopped);
-      notify_account(123);
-      assert!(TOASTS.with_borrow(Vec::is_empty));
+      on_account_switched(123);
+      assert!(toasts().is_empty());
    }
 
    #[test]
    fn idle_startup_identity_change_does_not_claim_to_stop_quests() {
       ACCOUNT.set(Some(122));
       ENGINE.set(Engine::Stopped);
-      notify_account(123);
-      assert!(TOASTS.with_borrow(Vec::is_empty));
+      on_account_switched(123);
+      assert!(toasts().is_empty());
       assert_eq!(ACCOUNT.get(), Some(123));
    }
 
    #[test]
    fn repeated_same_account_notifications_keep_the_queue() {
-      notify_account(123);
-      TOASTS.with_borrow_mut(Vec::clear);
+      on_account_switched(123);
+      host::with(|host| host.toasts.clear());
       ENGINE.set(Engine::Running);
       ACTIVE.set(vec![item("same account", quest::Kind::Video, false)]);
-      for _ in 0..5 { notify_account(123); }
+      for _ in 0..5 { on_account_switched(123); }
       assert!(running());
       assert_eq!(ACTIVE.with_borrow(Vec::len), 1);
-      assert!(TOASTS.with_borrow(Vec::is_empty));
+      assert!(toasts().is_empty());
    }
 
    #[test]
    fn start_records_the_account_before_any_switch_notification() {
-      TEST_USER.set(Some(122));
+      sign_in(Some(122));
       start();
-      notify_account(123);
+      on_account_switched(123);
       assert!(!running());
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
    fn starting_a_new_run_discards_terminal_entries_from_the_previous_run() {
-      TEST_USER.set(Some(122));
+      sign_in(Some(122));
       ENGINE.set(Engine::Finished);
       ACTIVE.set(vec![
          item("old completed", quest::Kind::Game, true),
@@ -2479,12 +2507,12 @@ mod regression_tests {
    #[test]
    fn unknown_startup_identity_does_not_invent_an_account_switch() {
       start();
-      notify_account(123);
+      on_account_switched(123);
       assert!(running());
-      assert!(TOASTS.with_borrow(Vec::is_empty));
-      notify_account(124);
+      assert!(toasts().is_empty());
+      on_account_switched(124);
       assert!(!running());
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
@@ -2492,43 +2520,41 @@ mod regression_tests {
       ACCOUNT.set(Some(122));
       ENGINE.set(Engine::Paused(now()));
       ACTIVE.set(vec![item("paused account", quest::Kind::Video, false)]);
-      notify_account(123);
+      on_account_switched(123);
       assert!(matches!(ENGINE.get(), Engine::Stopped));
       assert!(ACTIVE.with_borrow(Vec::is_empty));
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
    fn account_switch_stops_and_clears_the_previous_queue() {
-      notify_account(122);
-      TOASTS.with_borrow_mut(Vec::clear);
+      on_account_switched(122);
+      host::with(|host| host.toasts.clear());
       ENGINE.set(Engine::Running);
       ACTIVE.set(vec![item("previous account", quest::Kind::Video, false)]);
       PAUSED.set(vec!["old pause".to_owned()]);
       SKIPPED.set(vec!["old skip".to_owned()]);
       STREAM_KEY.set(Some("old channel".to_owned()));
       LAST_SCAN.set(123);
-      let mut callback = std::pin::pin!(PhoenixQuests::account_switched(123));
-      let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-      assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
+      on_account_switched(123);
       assert!(!running());
       assert!(ACTIVE.with_borrow(Vec::is_empty));
       assert!(PAUSED.with_borrow(Vec::is_empty));
       assert!(SKIPPED.with_borrow(Vec::is_empty));
       assert!(STREAM_KEY.with_borrow(Option::is_none));
       assert_eq!(LAST_SCAN.get(), 0);
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
    fn enrollment_cooldown_is_visible_even_without_a_queue() {
       ACTIVE.set(Vec::new());
       PAUSED.set(Vec::new());
-      TEST_USER.set(Some(44));
+      sign_in(Some(44));
       cooldown::record(44, 61_000).unwrap();
       ENGINE.set(Engine::Running);
       assert_eq!(panel_view(&[]).subtitle, "🔒 signups in ~1m");
-      TEST_USER.set(None);
+      sign_in(None);
    }
 
    #[test]

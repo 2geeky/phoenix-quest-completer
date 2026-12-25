@@ -1,14 +1,21 @@
 //! An in-memory host for native tests. Types come from the real WIT bindings.
 //! Only the functions and the resources, which trap off wasm, are replaced.
 
+use crate::sunbird::plugin::settings;
 use std::{
    cell::RefCell,
    collections::{BTreeMap, VecDeque},
 };
+#[cfg(test)]
+use std::{
+   future::Future,
+   pin::pin,
+   task::{Context, Poll, Waker},
+};
 
 /// What the fake host holds and what the plugin did to it.
-#[derive(Default)]
 pub struct State {
+   pub settings: BTreeMap<String, settings::Value>,
    pub clock:   u64,
    pub user:    Option<u64>,
    pub storage: BTreeMap<String, String>,
@@ -18,8 +25,39 @@ pub struct State {
    pub replies: VecDeque<(u16, String)>,
 }
 
+impl Default for State {
+   fn default() -> Self {
+      Self {
+         settings: BTreeMap::new(),
+         // Not zero, which the plugin reads as "never".
+         clock:   1_000,
+         user:    None,
+         storage: BTreeMap::new(),
+         toasts:  Vec::new(),
+         events:  Vec::new(),
+         replies: VecDeque::new(),
+      }
+   }
+}
+
+/// A saved setting, `None` until a test sets one.
+pub fn setting(key: &str) -> settings::Value {
+   with(|state| state.settings.get(key).cloned()).unwrap_or(settings::Value::None)
+}
+
+// One host per test thread.
 thread_local! {
    static STATE: RefCell<State> = RefCell::default();
+}
+
+/// Drives a future the fake host answers at once.
+#[cfg(test)]
+pub fn run<T>(future: impl Future<Output = T>) -> T {
+   let mut future = pin!(future);
+   match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+      Poll::Ready(value) => value,
+      Poll::Pending => panic!("the fake host never answered"),
+   }
 }
 
 /// Reads or changes the fake host of this test thread.
