@@ -718,10 +718,6 @@ fn panel_view(active_list: &[Active]) -> Panel {
    panel
 }
 
-#[expect(
-   clippy::cast_precision_loss,
-   reason = "the panel bar takes a fraction of a small quest count"
-)]
 fn queue_panel(active_list: &[Active]) -> Panel {
    let expanded = DETAILS.get();
    let stamp = now();

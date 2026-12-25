@@ -77,10 +77,6 @@ fn cooldown_ms(seconds: f64) -> Option<u64> {
 async fn wait(mut ms: u64) {
    while ms > 0 {
       let step = ms.min(MAX_SLEEP_MS);
-      #[expect(
-         clippy::cast_possible_truncation,
-         reason = "step is at most MAX_SLEEP_MS, which fits in u32"
-      )]
       sleep(step as u32).await;
       ms -= step;
    }
