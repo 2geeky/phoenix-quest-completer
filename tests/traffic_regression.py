@@ -85,5 +85,5 @@ out.mkdir(parents=True, exist_ok=True)
 rs = out / "traffic.rs"
 rs.write_text(fixture + "\nmod traffic {\n" + source + "\n}\n" + tests)
 subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2024", "--test", str(rs), "-o", str(out / "tests")], check=True)
-raise SystemExit("deliberate failure: CI gate check")
 raise SystemExit(subprocess.run([str(out / "tests")]).returncode)
+raise SystemExit("deliberate failure: CI gate check")
