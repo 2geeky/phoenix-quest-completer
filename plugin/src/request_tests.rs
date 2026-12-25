@@ -291,3 +291,29 @@ fn write_queued_behind_pacing_when_the_run_stops() {
       r#"4: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
    ]);
 }
+
+/// A desktop heartbeat that waits for its pacing slot across a stop and a new
+/// start belongs to the old run and never leaves.
+#[test]
+fn restart_does_not_revive_a_queued_heartbeat() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("g", "PLAY_ON_DESKTOP", 60, true)]);
+      }
+      progress("PLAY_ON_DESKTOP", 30, false)
+   });
+   elapse(2);
+   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   sent();
+   host::with(|h| h.sleep_held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "the heartbeat was not queued");
+   stop();
+   start();
+   host::with(|h| h.sleep_held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   assert_eq!(sent(), Vec::<String>::new());
+}
