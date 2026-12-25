@@ -2,7 +2,7 @@ use crate::*;
 
 pub(crate) async fn refresh() -> Result<bool, String> {
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
-   let quests = quest::fetch().await?;
+   let quests = quest::fetch(|| tick_active() && current_user() == Some(account)).await?;
    if !tick_active() { return Ok(false); }
    if current_user() != Some(account) {
       return Err("account changed during quest scan".to_owned());
@@ -27,8 +27,11 @@ pub(crate) async fn refresh() -> Result<bool, String> {
       }
       if quest.claimed {
          claimed_count += 1;
+         // Claimed elsewhere: nothing is left to post.
          if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
             active.claimed = true;
+            active.done = true;
+            active.completed = true;
          }
       }
       if !quest.claimed && paused(&quest.id, &quest.name) { pending = true; }
@@ -74,6 +77,7 @@ pub(crate) async fn refresh() -> Result<bool, String> {
                claim_attempted: false,
                orbs: quest.orbs,
                sealed: quest.sealed.clone(),
+               expires: quest.expires,
                bypass_tried: false,
                note: note.to_owned(),
             });
@@ -136,6 +140,7 @@ pub(crate) async fn refresh() -> Result<bool, String> {
       if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
          active.name = quest.name.clone();
          active.orbs = quest.orbs;
+         active.expires = quest.expires;
          active.key = task.key.clone();
          active.target = task.target;
          active.app_id = task.app_id.clone();
@@ -169,6 +174,7 @@ pub(crate) async fn refresh() -> Result<bool, String> {
             claim_attempted: false,
             orbs: quest.orbs,
             sealed: quest.sealed.clone(),
+            expires: quest.expires,
             bypass_tried: false,
             note: if quest.completed {
                "completed".to_owned()
@@ -211,7 +217,7 @@ pub(crate) async fn claim_done() {
       active_list
          .iter()
          .filter(|item| item.done && item.completed && !item.claimed)
-         .filter(|item| !item.claim_attempted)
+         .filter(|item| !item.claim_attempted && !paused(&item.id, &item.name))
          .cloned()
          .collect::<Vec<_>>()
    });
@@ -231,19 +237,19 @@ pub(crate) async fn claim_done() {
          tasks: Vec::new(),
          progress: Vec::new(),
          sealed: active.sealed.clone(),
+         expires: active.expires,
       };
       let result = quest::claim(&quest).await;
-      if !tick_active() {
-         // A claim that never left is tried again after a resume.
-         if matches!(&result, Err(err) if err == traffic::STOPPED) {
-            run_state().queue_mut(|active_list| {
-               if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
-                  item.claim_attempted = false;
-               }
-            });
-         }
-         return;
+      // A claim that never left is tried again after a resume.
+      if matches!(&result, Err(err) if err == traffic::STOPPED) {
+         run_state().queue_mut(|active_list| {
+            if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
+               item.claim_attempted = false;
+            }
+         });
+         if tick_active() { continue; }
       }
+      if !tick_active() { return; }
       match result {
          Ok(claim) if claim.claimed => {
             run_state().queue_mut(|active_list| {

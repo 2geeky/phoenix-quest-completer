@@ -17,14 +17,16 @@ pub(crate) fn progress_of(quest: &quest::Quest, key: &str) -> i64 {
 
 /// Channel membership rarely changes, and building a key may walk 20 guilds,
 /// so one success is reused for the session.
-pub(crate) async fn cached_stream_key() -> Result<String, String> {
+pub(crate) async fn cached_stream_key(id: &str) -> Result<String, String> {
    if let Some(key) = run_state().stream_key() {
-      return Ok(key);
+      return key;
    }
-   let key = quest::stream_key().await?;
-   if !tick_active() { return Err("Queue inactive".to_owned()); }
-   run_state().set_stream_key(Some(key.clone()));
-   Ok(key)
+   let key = quest::stream_key(|account| game_active(id, account)).await;
+   if !tick_active() { return Err(traffic::STOPPED.to_owned()); }
+   if key.as_ref().map_or_else(|err| err == quest::NO_CHANNEL, |_| true) {
+      run_state().set_stream_key(Some(key.clone()));
+   }
+   key
 }
 
 /// A rejected achievement heartbeat, or no channel to build a stream key
@@ -51,8 +53,16 @@ pub(crate) async fn achievement_fallback(active: &Active, bypass: bool, reason: 
       done(&active.id, "achievement quest has no application", false);
       return;
    };
+   let account = current_user();
    let result = achievement::bypass(&active.id, &app_id, active.target).await;
-   if !tick_active() { return; }
+   if !tick_active() {
+      if result.is_ok() { confirm_completed(active, account, Options::load().notify); }
+      return;
+   }
+   // A chain cut short is not a failed quest.
+   if let Err(err) = &result && (err == traffic::STOPPED || paused(&active.id, &active.name)) {
+      return;
+   }
    match result {
       Ok(()) => {
          done(&active.id, &format!("achievement bypassed ({})", active.name), true);
@@ -80,12 +90,39 @@ pub(crate) fn apply_heartbeat_progress(next: &mut Active, active: &Active, value
    }
 }
 
+/// Records Discord's own confirmation, even when the quest or the queue was
+/// paused while the request was on its way, so it is not posted again. A stop
+/// has already emptied the queue.
+fn confirm_completed(active: &Active, account: Option<u64>, notify: bool) {
+   if current_user() != account { return; }
+   let newly = run_state().queue_mut(|items| {
+      let Some(item) = items.iter_mut().find(|item| item.id == active.id && !item.completed) else {
+         return false;
+      };
+      item.done = true;
+      item.completed = true;
+      item.note = "completed".to_owned();
+      true
+   });
+   if !newly { return; }
+   sessions::completed(&active.id);
+   if notify {
+      toast(&format!("Completed · {}", short_name(&active.name, 24)));
+   }
+}
+
+/// Whether Discord no longer accepts progress for this quest.
+pub(crate) fn expired(active: &Active, stamp: u64) -> bool {
+   !active.completed && active.expires.is_some_and(|expires| expires <= stamp)
+}
+
 pub(crate) fn game_active(id: &str, account: u64) -> bool {
    tick_active()
       && current_user() == Some(account)
       && run_state().queue(|items| {
          items.iter().any(|item| {
             item.id == id && item.started && !item.done && !paused(&item.id, &item.name)
+               && !expired(item, now())
          })
       })
 }
@@ -106,7 +143,11 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
    sessions::prepare(&active.id, app_id.parse().unwrap_or(0), account).await;
    if !game_active(&active.id, account) { return; }
    let response = quest::play(&active.id, &active.key, app_id, account, false).await;
+   let notify = Options::load().notify;
    if !game_active(&active.id, account) {
+      if response.is_ok_and(|p| (200..300).contains(&p.status) && p.completed) {
+         confirm_completed(&active, Some(account), notify);
+      }
       return;
    }
    match response {
@@ -128,6 +169,7 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
             // completed_at, even if this final best-effort request fails.
             let _ = quest::play(&active.id, &active.key, app_id, account, true).await;
             if !game_active(&active.id, account) {
+               confirm_completed(&active, Some(account), notify);
                return;
             }
             next.done = true;
@@ -151,7 +193,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
    let Some(active) = run_state().queue(|active_list| active_list.get(index).cloned()) else {
       return;
    };
-   if active.done || active.next_due > stamp || paused(&active.id, &active.name) {
+   if active.done || active.next_due > stamp || paused(&active.id, &active.name) || expired(&active, stamp) {
       return;
    }
    let options = Options::load();
@@ -162,10 +204,16 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          if options.verbose {
             log(Level::Info, &format!("video {} at {timestamp:.1}s", active.name));
          }
+         let account = current_user();
          let result = quest::video(&active.id, &active.key, timestamp).await;
          if !tick_active() || paused(&active.id, &active.name)
             || !run_state().queue(|items| items.iter().any(|item| item.id == active.id && item.started))
-         { return; }
+         {
+            if result.is_ok_and(|p| (200..300).contains(&p.status) && p.completed) {
+               confirm_completed(&active, account, options.notify);
+            }
+            return;
+         }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
@@ -195,10 +243,11 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          }
       },
       quest::Kind::Activity => {
-         let result = cached_stream_key().await;
-         if !tick_active() { return; }
+         let result = cached_stream_key(&active.id).await;
+         if !tick_active() || paused(&active.id, &active.name) { return; }
          let stream_key = match result {
             Ok(key) => key,
+            Err(err) if err == traffic::STOPPED => return,
             Err(err) => {
                fail(active, stamp, &err);
                return;
@@ -208,6 +257,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          if options.verbose {
             log(Level::Info, &format!("heartbeat {} ({terminal})", active.name));
          }
+         let account = current_user();
          let result = quest::heartbeat(
             &active.id,
             &active.key,
@@ -216,7 +266,12 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             terminal,
          )
          .await;
-         if !tick_active() || paused(&active.id, &active.name) { return; }
+         if !tick_active() || paused(&active.id, &active.name) {
+            if terminal && result.is_ok_and(|p| (200..300).contains(&p.status)) {
+               confirm_completed(&active, account, options.notify);
+            }
+            return;
+         }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
@@ -246,16 +301,18 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          }
       },
       quest::Kind::Achievement => {
-         let result = cached_stream_key().await;
+         let result = cached_stream_key(&active.id).await;
          if !tick_active() { return; }
          let stream_key = match result {
             Ok(key) => key,
+            Err(err) if err == traffic::STOPPED => return,
             Err(err) => {
                achievement_fallback(&active, options.achievement_bypass, &err).await;
                return;
             },
          };
          let terminal = active.progress >= active.target;
+         let account = current_user();
          let result = quest::heartbeat(
             &active.id,
             &active.key,
@@ -264,7 +321,12 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             terminal,
          )
          .await;
-         if !tick_active() || paused(&active.id, &active.name) { return; }
+         if !tick_active() || paused(&active.id, &active.name) {
+            if terminal && result.is_ok_and(|p| (200..300).contains(&p.status)) {
+               confirm_completed(&active, account, options.notify);
+            }
+            return;
+         }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
@@ -312,7 +374,10 @@ pub(crate) async fn process(index: usize, stamp: u64) {
                   return;
                }
                let routing = matches!(progress.status, 400 | 403 | 404 | 409 | 410);
-               if routing || active.failures + 1 >= MAX_FAILURES {
+               // A rate limit says nothing about the heartbeat path, so it
+               // never starts the OAuth fallback.
+               let exhausted = active.failures + 1 >= MAX_FAILURES;
+               if progress.status != 429 && (routing || exhausted) {
                   achievement_fallback(
                      &active,
                      options.achievement_bypass,
@@ -510,7 +575,7 @@ mod play_tests {
             enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(),
             tasks: vec![quest::Task { key: "PLAY_ON_DESKTOP".into(), target: 120,
                   app_id: Some("123".into()), kind: quest::Kind::Unsupported }],
-            progress: Vec::new(), sealed: None,
+            progress: Vec::new(), sealed: None, expires: None,
          };
          let task = quest::pick(&quest).unwrap();
          assert_eq!(task.app_id.as_deref(), Some("123"));

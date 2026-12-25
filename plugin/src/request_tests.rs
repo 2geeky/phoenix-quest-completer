@@ -164,13 +164,13 @@ fn rate_limit_holds_the_next_write() {
       r#"1: WriteMethod::Post /quests/v/enroll {"location":11,"is_targeted":false,"metadata_sealed":null,"traffic_metadata_sealed":null}"#,
       r#"3: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
       r#"33: WriteMethod::Post /quests/v/video-progress {"timestamp":7.000000}"#,
-      r#"34: GET /quests/@me"#,
+      // The scan is a read, so it waits out the cooldown too.
+      r#"63: GET /quests/@me"#,
       r#"63: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
-      r#"64: GET /quests/@me"#,
       r#"93: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
-      r#"94: GET /quests/@me"#,
+      r#"123: GET /quests/@me"#,
       r#"123: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
-      r#"124: GET /quests/@me"#,
+      r#"153: GET /quests/@me"#,
    ]);
 }
 
@@ -379,4 +379,296 @@ fn a_queued_achievement_heartbeat_dropped_by_a_pause_starts_no_fallback() {
    let writes: Vec<_> = sent().into_iter().filter(|line| line.contains("Post ")).collect();
    assert_eq!(writes, Vec::<String>::new());
    assert_eq!(run_state().queue(|items| items[0].failures), 0);
+}
+
+fn number(key: &str, value: f64) {
+   host::with(|h| h.settings.insert(key.into(), sunbird::plugin::settings::Value::Number(value)));
+}
+
+fn pause_quest(id: &str) {
+   run_state().paused_mut(|paused| paused.push(id.to_owned()));
+}
+
+/// The requests whose text contains `part`.
+fn sent_to(part: &str) -> Vec<String> {
+   host::with(|h| h.requests.iter().filter(|r| r.1.contains(part)).map(|r| r.1.clone()).collect())
+}
+
+/// An achievement quest whose heartbeat is refused, so the grant chain runs.
+/// The answers cover every step of that chain.
+fn refused_achievement(call: &str) -> (u16, String) {
+   if call == SCAN {
+      return listed(&[quest("w", "ACHIEVEMENT_IN_ACTIVITY", 1, true)]);
+   }
+   if call == "GET /users/@me/channels" {
+      return (200, r#"[{"id":"7","type":1}]"#.to_owned());
+   }
+   if call.contains("/heartbeat") {
+      return (404, "{}".to_owned());
+   }
+   if call == "GET /oauth2/tokens" {
+      return (200, "[]".to_owned());
+   }
+   if call.contains("/oauth2/authorize") {
+      return (200, r#"{"location":"https://x/?code=c"}"#.to_owned());
+   }
+   (200, r#"{"ticket":"t","token":"k"}"#.to_owned())
+}
+
+#[test]
+fn pausing_a_quest_during_authorize_ends_the_grant_chain() {
+   set("achievementBypass", true);
+   begin(|call| {
+      if call.contains("/oauth2/authorize") {
+         pause_quest("w");
+      }
+      refused_achievement(call)
+   });
+   elapse(20);
+   assert_eq!(sent_to("/proxy-tickets"), Vec::<String>::new());
+   assert_eq!(sent_to("discordsays"), Vec::<String>::new());
+   // The grant may exist, so its cleanup still lists the grants.
+   assert_eq!(sent_to("/oauth2/tokens").len(), 2);
+   assert!(!run_state().queue(|items| items[0].done));
+}
+
+#[test]
+fn pausing_a_quest_before_authorize_leaves_oauth_alone() {
+   set("achievementBypass", true);
+   begin(|call| {
+      if call == "GET /oauth2/tokens" {
+         pause_quest("w");
+      }
+      refused_achievement(call)
+   });
+   elapse(20);
+   assert_eq!(sent_to("/oauth2/authorize"), Vec::<String>::new());
+   assert_eq!(sent_to("/oauth2/tokens").len(), 1);
+}
+
+#[test]
+fn an_account_switch_during_authorize_asks_for_no_ticket() {
+   set("achievementBypass", true);
+   begin(|call| {
+      if call.contains("/oauth2/authorize") {
+         host::with(|h| h.user = Some(22));
+      }
+      refused_achievement(call)
+   });
+   elapse(20);
+   assert_eq!(sent_to("/proxy-tickets"), Vec::<String>::new());
+}
+
+#[test]
+fn a_grant_delete_queued_across_an_account_switch_is_dropped() {
+   set("achievementBypass", true);
+   begin(|call| {
+      // The second listing holds the pacing sleep that precedes the delete.
+      if call == "GET /oauth2/tokens" && !sent_to("/oauth2/authorize").is_empty() {
+         host::with(|h| h.sleep_held = true);
+         return (200, r#"[{"id":"g","application":{"id":"123"}}]"#.to_owned());
+      }
+      refused_achievement(call)
+   });
+   elapse(2);
+   host::with(|h| h.clock += 1_000);
+   let mut pass = std::pin::pin!(turn());
+   assert!(host::poll(pass.as_mut()).is_pending(), "the delete was not queued");
+   host::with(|h| {
+      h.user = Some(22);
+      h.sleep_held = false;
+   });
+   assert!(host::poll(pass.as_mut()).is_ready());
+   assert_eq!(sent_to("Delete"), Vec::<String>::new());
+}
+
+/// An activity quest with no DM, so the stream key walks the guild list.
+/// At least two requests matching `part`, none closer than `seconds`.
+fn assert_spaced(part: &str, seconds: u64) {
+   let times: Vec<u64> = sent().iter()
+      .filter(|line| line.contains(part))
+      .filter_map(|line| line.split(':').next()?.parse().ok())
+      .collect();
+   assert!(times.len() > 1 && times.windows(2).all(|pair| pair[1] - pair[0] >= seconds), "{times:?}");
+}
+
+fn guild_walk(call: &str) -> (u16, String) {
+   if call == SCAN {
+      return listed(&[quest("a", "PLAY_ACTIVITY", 600, true)]);
+   }
+   if call == "GET /users/@me/guilds" {
+      return (200, r#"[{"id":"1"},{"id":"2"},{"id":"3"}]"#.to_owned());
+   }
+   (200, "[]".to_owned())
+}
+
+#[test]
+fn pausing_a_quest_ends_the_guild_walk() {
+   begin(|call| {
+      if call == "GET /guilds/1/channels" {
+         pause_quest("a");
+      }
+      guild_walk(call)
+   });
+   elapse(20);
+   assert_eq!(sent_to("/guilds/"), ["GET /guilds/1/channels"]);
+   assert_eq!(run_state().queue(|items| items[0].failures), 0);
+}
+
+#[test]
+fn a_rate_limited_guild_read_ends_the_walk_and_holds_the_next() {
+   begin(|call| {
+      if call == "GET /guilds/1/channels" {
+         return (429, r#"{"retry_after":600}"#.to_owned());
+      }
+      guild_walk(call)
+   });
+   elapse(1_200);
+   assert!(sent_to("/guilds/").iter().all(|request| request == "GET /guilds/1/channels"));
+   assert_spaced("/guilds/1/channels", 600);
+}
+
+#[test]
+fn a_walk_that_found_no_channel_is_not_repeated() {
+   begin(guild_walk);
+   elapse(120);
+   assert_eq!(sent_to("/users/@me/guilds").len(), 1);
+}
+
+#[test]
+fn a_rate_limited_scan_waits_out_retry_after() {
+   begin(|_| (429, r#"{"retry_after":120}"#.to_owned()));
+   elapse(600);
+   assert_spaced("/quests/@me", 120);
+}
+
+#[test]
+fn a_rate_limited_heartbeat_starts_no_grant_chain() {
+   set("achievementBypass", true);
+   begin(|call| {
+      if call.contains("/heartbeat") {
+         return (429, r#"{"retry_after":1}"#.to_owned());
+      }
+      refused_achievement(call)
+   });
+   elapse(90);
+   assert_eq!(sent_to("/oauth2/"), Vec::<String>::new());
+}
+
+/// Two quests that are complete and unclaimed.
+fn two_rewards() -> (u16, String) {
+   listed(&["a", "b"].map(|id| quest(id, "WATCH_VIDEO", 20, true).replace(
+      r#"{"enrolled_at":"x"}"#,
+      r#"{"enrolled_at":"x","completed_at":"x"}"#,
+   )))
+}
+
+#[test]
+fn pausing_a_quest_drops_its_pending_claim() {
+   set("tryToClaimReward", true);
+   begin(|call| {
+      if call == SCAN {
+         return two_rewards();
+      }
+      pause_quest("b");
+      (200, r#"{"claimed_at":"x"}"#.to_owned())
+   });
+   elapse(20);
+   assert_eq!(sent_to("/claim-reward").len(), 1);
+}
+
+#[test]
+fn turning_claiming_off_drops_the_pending_claims() {
+   set("tryToClaimReward", true);
+   begin(|call| {
+      if call == SCAN {
+         return two_rewards();
+      }
+      set("tryToClaimReward", false);
+      (200, r#"{"claimed_at":"x"}"#.to_owned())
+   });
+   elapse(20);
+   assert_eq!(sent_to("/claim-reward").len(), 1);
+}
+
+#[test]
+fn turning_enrollment_off_drops_the_pending_enrolls() {
+   set("autoEnroll", true);
+   number("randomDelay", 0.0);
+   host::with(|h| {
+      h.user = Some(11);
+      h.clock = 1_000_000;
+      h.server = Some(|call| {
+         if call == SCAN {
+            return listed(&["a", "b"].map(|id| quest(id, "WATCH_VIDEO", 20, false)));
+         }
+         set("autoEnroll", false);
+         (200, "{}".to_owned())
+      });
+   });
+   start();
+   elapse(5);
+   assert_eq!(sent_to("/enroll").len(), 1);
+}
+
+#[test]
+fn a_quest_claimed_elsewhere_gets_no_more_progress() {
+   begin(|call| {
+      if call == SCAN {
+         let listed_quest = quest("v", "WATCH_VIDEO", 600, true);
+         return listed(&[if host::with(|h| h.clock) < 1_020_000 {
+            listed_quest
+         } else {
+            listed_quest.replace(
+               r#"{"enrolled_at":"x"}"#,
+               r#"{"enrolled_at":"x","completed_at":"x","claimed_at":"x"}"#,
+            )
+         }]);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(32);
+   sent();
+   elapse(60);
+   assert_eq!(sent_to("/video-progress"), Vec::<String>::new());
+}
+
+#[test]
+fn a_completion_that_arrives_during_a_pause_is_not_posted_again() {
+   begin(video);
+   elapse(2);
+   host::with(|h| h.held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "the post was not in flight");
+   pause_queue();
+   host::with(|h| {
+      h.held = false;
+      h.replies.push_back(progress("WATCH_VIDEO", 20, true));
+   });
+   assert!(host::poll(pass.as_mut()).is_ready());
+   sent();
+   start();
+   elapse(20);
+   assert_eq!(sent_to("/video-progress"), Vec::<String>::new());
+}
+
+#[test]
+fn an_expired_quest_gets_no_more_progress() {
+   begin(|call| {
+      if call == SCAN {
+         // 1_010 seconds after the epoch, ten seconds into the run.
+         return listed(&[quest("v", "WATCH_VIDEO", 600, true).replace(
+            r#""config":{"#,
+            r#""config":{"expires_at":"1970-01-01T00:16:50Z","#,
+         )]);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(10);
+   sent();
+   elapse(19);
+   assert_eq!(sent_to("/video-progress"), Vec::<String>::new());
 }

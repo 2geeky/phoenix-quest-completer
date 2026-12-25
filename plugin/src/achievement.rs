@@ -3,7 +3,6 @@
 
 use crate::{
    host::{
-      discord::get,
       discord_write::WriteMethod,
       runtime::current_user,
       http::{
@@ -20,7 +19,7 @@ use crate::{
          write,
       },
    },
-   traffic::{send_json, send_once},
+   traffic::{self, STOPPED, send_once},
 };
 
 /// Upstream's authorize body. The fake location context keeps Discord from
@@ -42,26 +41,42 @@ pub async fn bypass(quest_id: &str, app_id: &str, target: i64) -> Result<(), Str
    let Some(account) = current_user() else {
       return Err("no confirmed Discord account, refusing to create an OAuth grant".to_owned());
    };
+   // A pause, a stop, an account switch or turning the bypass off ends the chain.
+   let active = || crate::game_active(quest_id, account) && crate::Options::load().achievement_bypass;
    // An unreadable snapshot aborts the flow: authorizing without knowing which
    // grants predate it would leave behind a grant cleanup cannot identify.
-   let before = snapshot(app_id).await?;
+   let before = snapshot(app_id, &active).await?;
    check_account(account, "before authorization")?;
-   let result = chain(quest_id, app_id, target).await;
+   // An authorize that never left created no grant, so there is none to revoke.
+   let code = match authorize(account, app_id, &active).await {
+      Err(err) if err == STOPPED => return Err(err),
+      code => code,
+   };
+   let result = match code {
+      Ok(code) => chain(account, quest_id, app_id, &code, target, &active).await,
+      Err(err) => Err(err),
+   };
    cleanup(app_id, &before, account).await;
    result
 }
 
-/// Authorize through to the progress POST. Cleanup runs after this returns,
-/// success or failure, because the grant exists once authorize is attempted.
-async fn chain(quest_id: &str, app_id: &str, target: i64) -> Result<(), String> {
-   let code = authorize(app_id).await?;
-   let ticket = proxy_ticket(app_id).await?;
-   if !crate::tick_active() { return Err("Queue inactive".to_owned()); }
+/// The proxy ticket through to the progress POST. Cleanup runs after this
+/// returns, success or failure, because the grant exists once authorize is sent.
+async fn chain(
+   account: u64,
+   quest_id: &str,
+   app_id: &str,
+   code: &str,
+   target: i64,
+   active: &impl Fn() -> bool,
+) -> Result<(), String> {
+   let ticket = proxy_ticket(account, app_id, active).await?;
+   if !active() { return Err(STOPPED.to_owned()); }
    let referrer = format!(
       "https://{app_id}.discordsays.com/?instance_id=example-cl-instance&platform=desktop&discord_proxy_ticket={ticket}"
    );
-   let token = discordsays_authorize(quest_id, app_id, &code, &referrer).await?;
-   if !crate::tick_active() { return Err("Queue inactive".to_owned()); }
+   let token = discordsays_authorize(quest_id, app_id, code, &referrer).await?;
+   if !active() { return Err(STOPPED.to_owned()); }
    report_progress(quest_id, app_id, &token, &referrer, target).await
 }
 
@@ -80,8 +95,8 @@ fn check_account(account: u64, stage: &str) -> Result<(), String> {
 
 /// Every grant id `app_id` already held. Any read or parse failure aborts the
 /// flow: without a snapshot, cleanup cannot tell new grants from old ones.
-async fn snapshot(app_id: &str) -> Result<Vec<String>, String> {
-   let response = get("/oauth2/tokens".to_owned()).await?;
+async fn snapshot(app_id: &str, active: &impl Fn() -> bool) -> Result<Vec<String>, String> {
+   let response = traffic::get("/oauth2/tokens".to_owned(), active).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!(
          "could not snapshot OAuth grants: HTTP {}",
@@ -104,19 +119,12 @@ async fn snapshot(app_id: &str) -> Result<Vec<String>, String> {
    Ok(ids)
 }
 
-/// Posts one step of the chain, unless the run ends while the write waits for
-/// its slot. Cleanup does not use this: it must run after a stop.
-async fn send_for_run(path: &str, body: &str) -> Result<crate::host::discord::Response, String> {
-   let account = current_user().ok_or("no confirmed account for the OAuth flow")?;
-   send_once(account, WriteMethod::Post, path, Some(body.to_owned()), crate::tick_active).await
-}
-
 /// Runs the OAuth authorize and returns the `code` from its redirect location.
-async fn authorize(app_id: &str) -> Result<String, String> {
+async fn authorize(account: u64, app_id: &str, active: &impl Fn() -> bool) -> Result<String, String> {
    let path = format!(
       "/oauth2/authorize?response_type=code&client_id={app_id}&scope=identify%20applications.commands%20applications.entitlements"
    );
-   let response = send_for_run(&path, AUTHORIZE_BODY).await?;
+   let response = send_once(account, WriteMethod::Post, &path, Some(AUTHORIZE_BODY.to_owned()), active).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!("authorize returned HTTP {}", response.status));
    }
@@ -127,9 +135,9 @@ async fn authorize(app_id: &str) -> Result<String, String> {
 }
 
 /// Exchanges the grant for the discordsays proxy ticket.
-async fn proxy_ticket(app_id: &str) -> Result<String, String> {
+async fn proxy_ticket(account: u64, app_id: &str, active: &impl Fn() -> bool) -> Result<String, String> {
    let path = format!("/applications/{app_id}/proxy-tickets");
-   let response = send_for_run(&path, "{}").await?;
+   let response = send_once(account, WriteMethod::Post, &path, Some("{}".to_owned()), active).await?;
    if response.status == 403 && error_code(&response.body) == Some(50165) {
       return Err("quest is age-gated or delisted".to_owned());
    }
@@ -217,7 +225,9 @@ async fn cleanup(app_id: &str, before: &[String], account: u64) {
    if !cleanup_allowed(account, "before cleanup") {
       return;
    }
-   let Ok(response) = get("/oauth2/tokens".to_owned()).await else {
+   // Cleanup runs after a stop too, but never against another account.
+   let same_account = || current_user() == Some(account);
+   let Ok(response) = traffic::get("/oauth2/tokens".to_owned(), same_account).await else {
       return;
    };
    if !(200..300).contains(&response.status) {
@@ -246,7 +256,7 @@ async fn cleanup(app_id: &str, before: &[String], account: u64) {
          return;
       }
       let path = format!("/oauth2/tokens/{id}");
-      match send_json(WriteMethod::Delete, &path, None).await {
+      match send_once(account, WriteMethod::Delete, &path, None, || true).await {
          Ok(answer) if (200..300).contains(&answer.status) => {},
          Ok(answer) => write(
             Level::Warn,

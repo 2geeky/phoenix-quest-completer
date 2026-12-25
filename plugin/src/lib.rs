@@ -539,6 +539,7 @@ mod fixtures {
          claim_attempted: false,
          orbs: Default::default(),
          sealed: None,
+         expires: None,
          bypass_tried: false,
          note: String::new(),
       }
