@@ -62,7 +62,7 @@ async fn chain(quest_id: &str, app_id: &str, target: i64) -> Result<(), String> 
    );
    let token = discordsays_authorize(quest_id, app_id, &code, &referrer).await?;
    if !crate::tick_active() { return Err("Queue inactive".to_owned()); }
-   report_progress(quest_id, app_id, &token, target).await
+   report_progress(quest_id, app_id, &token, &referrer, target).await
 }
 
 /// The signed-in account is unchanged, or an error naming the boundary.
@@ -139,6 +139,19 @@ async fn proxy_ticket(app_id: &str) -> Result<String, String> {
       .ok_or_else(|| "proxy ticket missing".to_owned())
 }
 
+/// Both activity POSTs carry the same headers, as upstream's do. Only the token
+/// differs: it is empty until the activity has issued one.
+fn activity_headers(token: &str, quest_id: &str, referrer: &str) -> Vec<(String, String)> {
+   [
+      ("X-Auth-Token", token),
+      ("X-Discord-Quest-ID", quest_id),
+      ("Referer", referrer),
+      ("Content-Type", "application/json"),
+   ]
+   .map(|(name, value)| (name.to_owned(), value.to_owned()))
+   .to_vec()
+}
+
 /// Authorizes the activity session and returns the token it hands back.
 async fn discordsays_authorize(
    quest_id: &str,
@@ -149,12 +162,7 @@ async fn discordsays_authorize(
    let response = fetch(HttpRequest {
       method:  HttpMethod::Post,
       url:     format!("https://{app_id}.discordsays.com/.proxy/acf/authorize"),
-      headers: vec![
-         ("X-Auth-Token".to_owned(), String::new()),
-         ("X-Discord-Quest-ID".to_owned(), quest_id.to_owned()),
-         ("Referer".to_owned(), referrer.to_owned()),
-         ("Content-Type".to_owned(), "application/json".to_owned()),
-      ],
+      headers: activity_headers("", quest_id, referrer),
       body:    Some(format!("{{\"code\":{}}}", quoted(code)).into_bytes()),
    })
    .await?;
@@ -175,15 +183,13 @@ async fn report_progress(
    quest_id: &str,
    app_id: &str,
    token: &str,
+   referrer: &str,
    target: i64,
 ) -> Result<(), String> {
    let response = fetch(HttpRequest {
       method:  HttpMethod::Post,
       url:     format!("https://{app_id}.discordsays.com/.proxy/acf/quest/progress"),
-      headers: vec![
-         ("X-Auth-Token".to_owned(), token.to_owned()),
-         ("Content-Type".to_owned(), "application/json".to_owned()),
-      ],
+      headers: activity_headers(token, quest_id, referrer),
       body:    Some(
          format!("{{\"progress\":{target},\"quest_id\":{}}}", quoted(quest_id)).into_bytes(),
       ),
