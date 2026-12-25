@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use crate::{current_user, now, Options};
+use crate::{current_user, now, progress, Options};
 use crate::sunbird::plugin::{
    discord_write::{ActivitySuppression, GameSession, start_game_session,
       start_game_session_protected, suppress_game_activity_for},
@@ -11,7 +11,7 @@ use crate::sunbird::plugin::{
 };
 
 pub const CATALOG_URL: &str = "https://cdn.discordapp.com/detectables/games.json";
-pub const TARGET_GAMES: usize = 100;
+pub const TARGET_GAMES: usize = progress::TARGET;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
@@ -94,6 +94,9 @@ struct Run {
    operation: Rc<()>,
    account: u64,
    games: Vec<Game>,
+   completed: Vec<u64>,
+   credited: usize,
+   target: usize,
    index: usize,
    duration: u64,
    remaining: u64,
@@ -148,8 +151,22 @@ impl Run {
       self.protection.take();
    }
 
-   fn settle(&mut self, stamp: u64) {
+   fn settle(&mut self, stamp: u64) { self.settle_with_credit(stamp, true); }
+
+   fn settle_with_credit(&mut self, stamp: u64, credit: bool) {
       self.release(stamp);
+      if credit {
+         if let Some(id) = self.games.get(self.index).map(|game| game.id)
+            && !self.completed.contains(&id)
+         {
+            self.completed.push(id);
+            self.credited = self.credited.saturating_add(1).min(self.target);
+            if let Err(error) = progress::save(self.account, &self.completed, self.credited) {
+               self.advice = Some("Could not save Variety progress");
+               self.error = Some(error);
+            }
+         }
+      }
       self.index += 1;
       self.remaining = self.duration;
       if self.index == self.games.len() {
@@ -199,19 +216,35 @@ pub async fn start(seconds: f64) -> Result<(), String> {
    let account = current_user().ok_or("Variety needs a confirmed Discord account")?;
    let owner = Rc::new(());
    let duration = duration_ms(seconds);
+   let saved = progress::load(account);
+   let configured = progress::count_setting(Options::load().variety_known_games);
+   let credited = saved.count.max(configured).min(progress::TARGET);
+   let target = TARGET_GAMES;
+   if credited == target {
+      RUN.set(Some(Run {
+         owner, operation: Rc::new(()), account, games: Vec::new(), completed: saved.games,
+         credited, target, index: 0, duration, remaining: duration, state: State::Completed,
+         phase: Phase::Ready, session: None, protection: None, failed: 0, advice: None, error: None,
+      }));
+      crate::draw_panel();
+      return Ok(());
+   }
    RUN.set(Some(Run {
       owner: Rc::clone(&owner), operation: Rc::new(()), account,
-      games: Vec::new(), index: 0, duration, remaining: duration,
+      games: Vec::new(), completed: saved.games, credited, target, index: 0, duration, remaining: duration,
       state: State::Loading, phase: Phase::Loading,
       session: None, protection: None, failed: 0, advice: None, error: None,
    }));
    crate::draw_panel();
    let result = load().await.and_then(|mut games| {
-      if games.len() < TARGET_GAMES {
-         return Err(format!("Catalog has {} usable games; {TARGET_GAMES} are required", games.len()));
+      let needed = target.saturating_sub(credited);
+      let completed = RUN.with_borrow(|slot| slot.as_ref().map(|run| run.completed.clone()).unwrap_or_default());
+      games.retain(|game| !completed.contains(&game.id));
+      if games.len() < needed {
+         return Err(format!("Catalog has {} new usable games; {needed} are required", games.len()));
       }
       shuffle(&mut games, now() ^ account);
-      games.truncate(TARGET_GAMES);
+      games.truncate(needed);
       Ok(games)
    });
    if !owned(&owner) { return Err("Variety start was cancelled".into()); }
@@ -299,26 +332,25 @@ fn failed(operation: &Rc<()>, advice: &'static str, error: String) {
          run.failed += 1;
          run.advice = Some(advice);
          run.error = Some(error);
-         run.settle(now());
+         run.settle_with_credit(now(), false);
       }
    });
 }
 
-#[expect(clippy::cast_precision_loss, reason = "progress uses a maximum of 100 games")]
+#[expect(clippy::cast_precision_loss, reason = "progress uses a maximum of 101 games")]
 pub fn snapshot() -> Option<Snapshot> {
    RUN.with_borrow(|slot| {
       let run = slot.as_ref()?;
-      let total = run.games.len();
+      let total = run.target;
       let stamp = now();
       let number = match (run.state, run.phase) {
-         (State::Loading | State::Failed, _) => 0,
-         (State::Completed, _) | (_, Phase::Gap(_)) => run.index,
-         _ => run.index.saturating_add(1).min(total),
+         (State::Loading | State::Failed, _) | (State::Completed, _) | (_, Phase::Gap(_)) => run.credited,
+         _ => run.credited.saturating_add(1).min(total),
       };
       let eta_ms = if matches!(run.phase, Phase::Loading) || run.state == State::Failed { None }
          else if run.state == State::Completed { Some(0) }
          else {
-            let after = total.saturating_sub(run.index + 1) as u64;
+            let after = run.games.len().saturating_sub(run.index + 1) as u64;
             let gap = match run.phase { Phase::Gap(until) => until.saturating_sub(stamp), _ => 0 };
             Some(run.left(stamp) + after * (run.duration + GAP_MS) + gap)
          };
@@ -326,8 +358,7 @@ pub fn snapshot() -> Option<Snapshot> {
          (State::Completed | State::Loading | State::Failed, _) | (_, Phase::Loading) => None,
          _ => run.games.get(run.index).map(|game| game.name.clone()),
       };
-      let fraction = if run.state == State::Completed { total as f32 }
-         else { number as f32 };
+      let fraction = number as f32;
       Some(Snapshot {
          state: run.state, name, number, total,
          failed: run.failed, advice: run.advice, error: run.error.clone(),

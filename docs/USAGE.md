@@ -24,7 +24,7 @@ These are local Sunbird commands. The examples below show the command and its te
 | `/orion stop` | Ends the run immediately and clears the local queue and filters. |
 | `/orion status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
 | `/orion preview` | Shows the status panel for 15 seconds while stopped. Does not start quest work. |
-| `/orion variety` | Runs 100 distinct games selected from Discord's detectable-games catalog, one local session at a time. |
+| `/orion variety` | Runs distinct games selected from Discord's detectable-games catalog until the 101-game Variety target is reached. |
 | `/orion types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/orion debug` | Fetches a read-only summary and a sample configuration shape. |
 | `/orion pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
@@ -34,7 +34,7 @@ A broad pause filter can match several quests. Pause filters are held in memory.
 
 Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
 
-`/orion variety` requires a confirmed account and a catalog with at least 100 usable titles. Phoenix selects a new random set for each run, opens each title for one minute, closes the session, and waits briefly before the next title. The panel shows the current title and count. It stays on `Completed` with `Close` after the run. Stop or an account change ends the run.
+`/orion variety` requires a confirmed account and a catalog with enough usable titles to reach 101 credited games. Phoenix stores completed game IDs under the signed-in account, skips them on later runs, and uses `varietyKnownGames` when Discord's badge count has not refreshed yet. Set that value to 15 to run the remaining 86 titles. Each title opens for the configured time, closes, and waits briefly before the next title. The panel shows the current title and count. It stays on `Completed` with `Close` after the run. Stop or an account change ends the run.
 
 ## Settings
 
@@ -48,6 +48,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Hide Activity | `hideActivity` | `false` | Temporarily hides game activity during desktop play and session tails. |
 | Play Session Tail | `playSessionTail` | `2.0` minutes | Keeps local RPC presence after desktop play completes. Duration is 40-100% of the value. Values are clamped to 0-8 minutes. Zero disables tails. |
 | Variety Seconds per Game | `varietySecondsPerGame` | `60` seconds | Active seconds for each title in `/orion variety`. Values are clamped to 1-3600. The next run reads the setting. |
+| Variety Games Already Credited | `varietyKnownGames` | `0` games | Account progress to use while Discord's badge count is delayed. Values are clamped to 0-101. Completed game IDs are stored per account. |
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |

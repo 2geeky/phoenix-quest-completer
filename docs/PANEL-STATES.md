@@ -143,7 +143,7 @@ second before the next title.
 | Variety · Loading                   |
 |                                      |
 | [Details]                    [Pause] |
-| [ 0/100 ]                 [ETA: --]  |
+| [ 0/101 ]                 [ETA: --]  |
 +--------------------------------------+
 ```
 
@@ -154,7 +154,7 @@ second before the next title.
 | Variety · Running                   |
 | 🎮 Werewolf                          |
 |                                      |
-| [ 37/100 ]                [~1h 03m]  |
+| [ 37/101 ]                [~1h 03m]  |
 | [Details]                    [Pause] |
 +--------------------------------------+
 ```
@@ -169,7 +169,7 @@ button changes to `Less`.
 | Variety · Completed                 |
 |                                      |
 |                                      |
-| [ 100/100 ]                   [<1m] |
+| [ 101/101 ]                   [<1m] |
 | [Details]                    [Close] |
 +--------------------------------------+
 ```
@@ -182,7 +182,7 @@ adds the count:
 | Variety · Completed                 |
 |                                      |
 |                                      |
-| [ 100/100 · 2 failed ]         [<1m] |
+| [ 101/101 · 2 failed ]         [<1m] |
 | [Details]                    [Close] |
 +--------------------------------------+
 ```
@@ -198,7 +198,7 @@ not reduce the remaining time or the total ETA.
 | Variety · Paused                    |
 | 🎮 Werewolf                          |
 |                                      |
-| [ 37/100 ]                           |
+| [ 37/101 ]                           |
 | [Less]                [Stop] [Resume]|
 +--------------------------------------+
 ```

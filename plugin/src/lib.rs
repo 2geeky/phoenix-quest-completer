@@ -53,6 +53,7 @@ use sunbird::plugin::{
 
 mod achievement;
 mod cooldown;
+mod progress;
 mod quest;
 mod traffic;
 mod sessions;
@@ -143,6 +144,13 @@ struct Options {
       default = 60.0
    )]
    variety_seconds_per_game: f64,
+   #[setting(
+      key = "varietyKnownGames",
+      title = "Variety Games Already Credited",
+      description = "Known games already credited by Discord (0-101). Use while the badge count is delayed",
+      default = 0.0
+   )]
+   variety_known_games:    f64,
    #[setting(
       key = "gameConcurrency",
       title = "Game Concurrency",
@@ -1681,7 +1689,7 @@ impl Plugin for PhoenixQuests {
             let result = variety::start(Options::load().variety_seconds_per_game).await;
             draw_panel();
             Outcome::Reply(match result {
-               Ok(()) => "Variety started with 100 random games".to_owned(),
+               Ok(()) => "Variety started with the remaining distinct games".to_owned(),
                Err(error) => format!("Variety: {error}"),
             })
          },
@@ -2282,7 +2290,7 @@ mod regression_tests {
 
    fn variety_view(state: variety::State) -> variety::Snapshot {
       variety::Snapshot {
-         state, name: Some("Game 3".to_owned()), number: 3, total: 100,
+         state, name: Some("Game 3".to_owned()), number: 3, total: 101,
          failed: 0, advice: None, error: None, eta_seconds: Some(5_900), progress: 0.02,
       }
    }
@@ -2294,7 +2302,7 @@ mod regression_tests {
       let panel = variety_panel(&run);
       assert_eq!(panel.title, "Variety · Running");
       assert_eq!(panel.subtitle, "🎮 Game 3");
-      assert_eq!(panel.progress.as_ref().unwrap().start, "3/100");
+      assert_eq!(panel.progress.as_ref().unwrap().start, "3/101");
       assert_eq!(panel.progress.as_ref().unwrap().end, "~1h 39m");
       assert_eq!(panel.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Pause"]);
       DETAILS.set(false);
@@ -2311,11 +2319,11 @@ mod regression_tests {
       assert!(paused.progress.unwrap().end.is_empty());
       assert_eq!(paused.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Stop", "Resume"]);
       let mut view = variety_view(variety::State::Completed);
-      view.number = 100;
+      view.number = 101;
       view.eta_seconds = Some(0);
       let completed = variety_panel(&view);
       assert_eq!(completed.title, "Variety · Completed");
-      assert_eq!(completed.progress.unwrap().start, "100/100");
+      assert_eq!(completed.progress.unwrap().start, "101/101");
       assert_eq!(completed.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Less", "Close"]);
    }
 
@@ -2325,7 +2333,7 @@ mod regression_tests {
       view.failed = 1;
       view.advice = Some("Check Discord connection; retry failed games");
       let panel = variety_panel(&view);
-      assert_eq!(panel.progress.unwrap().start, "3/100 · 1 failed · Check Discord connection; retry failed games");
+      assert_eq!(panel.progress.unwrap().start, "3/101 · 1 failed · Check Discord connection; retry failed games");
    }
 
    #[test]

@@ -15,6 +15,7 @@ use std::rc::Rc;
 struct Game { id: u64, name: String }
 struct GameSession;
 struct ActivitySuppression;
+mod progress { pub const TARGET: usize = 101; pub fn save(_: u64, _: &[u64], _: usize) -> Result<(), String> { Ok(()) } }
 fn now() -> u64 { CLOCK.get() }
 struct Options;
 thread_local! { static CLOCK: Cell<u64> = const { Cell::new(0) }; }
@@ -25,6 +26,7 @@ fn run() -> Run {
     Run {
         owner: Rc::new(()), operation: Rc::new(()), account: 7,
         games: vec![Game { id: 1, name: "One".into() }, Game { id: 2, name: "Two".into() }],
+        completed: vec![], credited: 0, target: 101,
         index: 0, duration: 60_000, remaining: 60_000, state: State::Running,
         phase: Phase::Playing(1_000), session: Some(GameSession),
         protection: Some(ActivitySuppression), failed: 0, advice: None, error: None,
