@@ -8,7 +8,10 @@ use crate::{host::ui, *};
 
 /// What the panel shows. The host keeps only the header when it is collapsed.
 pub(crate) struct View {
-   pub(crate) status: String,
+   /// The state word, drawn where a panel title would be.
+   pub(crate) state: String,
+   /// Slot, Orb and failed counts.
+   pub(crate) counts: String,
    /// Pause or resume.
    pub(crate) control: Option<PanelButton>,
    pub(crate) lines: Vec<String>,
@@ -20,13 +23,24 @@ pub(crate) struct View {
 /// The expanded card's content, rearranged for a header and a body.
 pub(crate) fn view(active_list: &[Active]) -> View {
    let card = card(active_list, true);
-   let failed = match badge::snapshot() {
+   let run = badge::snapshot();
+   let failed = match &run {
       Some(run) => run.failed,
       None => Queue::new(active_list).failed.len(),
    };
-   let mut status = card.title;
+   // A badge title is one state, "badge · paused". A queue title is the state
+   // followed by its counts.
+   let (state, rest) = match card.title.split_once(" · ") {
+      Some((state, rest)) if run.is_none() => (state, rest),
+      _ => (card.title.as_str(), ""),
+   };
+   let state = state.to_owned();
+   let mut counts = rest.replace("🍿 ", "🍿").replace("🎮 ", "🎮").replace("🔮 ", "🔮");
+   // The two slot counts read as one group, the Orbs as the next.
+   counts = counts.replace(" · 🎮", " 🎮");
    if failed > 0 {
-      status.push_str(&format!(" · {failed} failed"));
+      let dot = if counts.is_empty() { "" } else { " · " };
+      counts.push_str(&format!("{dot}{failed} failed"));
    }
    let (control, actions): (Vec<_>, Vec<_>) = card
       .buttons
@@ -34,7 +48,8 @@ pub(crate) fn view(active_list: &[Active]) -> View {
       .filter(|button| button.tag != u32::from(Hook::Details))
       .partition(|button| button.tag == u32::from(Hook::Pause) || button.tag == u32::from(Hook::Resume));
    View {
-      status,
+      state,
+      counts,
       control: control.into_iter().next(),
       lines: card.subtitle.lines().map(str::to_owned).collect(),
       progress: card.progress.map(|bar| {
@@ -130,6 +145,24 @@ fn text(value: String, style: ui::TextStyle) -> (u32, Spec) {
    (Hook::Window.into(), Spec::Part(ui::Component::Text(ui::Text { value, style, color: None })))
 }
 
+const PAUSE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 5h3v14H7zm7 0h3v14h-3z"/></svg>"#;
+const RESUME_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>"#;
+
+/// A header button's label is larger and heavier than the status text and a
+/// plugin cannot change its size, so the header shows a small muted glyph. The
+/// label is what a build without icons draws.
+fn control(button: PanelButton) -> (u32, Spec) {
+   let svg = if button.tag == u32::from(Hook::Pause) { PAUSE_ICON } else { RESUME_ICON };
+   let component = ui::Component::Button(ui::Button {
+      label: button.label,
+      icon: Some(ui::Icon::Svg(svg.to_owned())),
+      style: ui::ButtonStyle::Icon,
+      active: false,
+      disabled: false,
+   });
+   (button.tag, Spec::Part(component))
+}
+
 fn button(button: PanelButton, style: ui::ButtonStyle) -> (u32, Spec) {
    let component = ui::Component::Button(ui::Button {
       label: button.label,
@@ -142,8 +175,11 @@ fn button(button: PanelButton, style: ui::ButtonStyle) -> (u32, Spec) {
 }
 
 fn fill(header: &mut Slot, info: &mut Slot, actions: &mut Slot, view: View) -> Result<(), ui::UiError> {
-   let mut head = vec![text(view.status, ui::TextStyle::Label)];
-   head.extend(view.control.map(|control| button(control, ui::ButtonStyle::Secondary)));
+   let mut head = vec![text(view.state, ui::TextStyle::Body)];
+   if !view.counts.is_empty() {
+      head.push(text(view.counts, ui::TextStyle::Label));
+   }
+   head.extend(view.control.map(control));
    header.fill(head)?;
    let mut body: Vec<_> = view.lines.into_iter().map(|line| text(line, ui::TextStyle::Body)).collect();
    if let Some((value, label)) = view.progress {
@@ -168,11 +204,13 @@ fn open(view: View) -> Result<Open, ui::UiError> {
       minimizable: true,
       closable: true,
       max_height: ui::PanelHeight::Standard,
-      width: ui::PanelWidth::Standard,
+      // As wide as its widest row, so no state or count runs past the card.
+      width: ui::PanelWidth::Fit,
       min_width: None,
       max_width: None,
    };
-   let mounted = ui::open_floating_panel("phoenix", look, &root.node, Some(&header.node))?;
+   // A title cannot change after the panel opens, so the header draws the state.
+   let mounted = ui::open_floating_panel("", look, &root.node, Some(&header.node))?;
    Ok(Open { header, info, actions, _mounted: mounted })
 }
 

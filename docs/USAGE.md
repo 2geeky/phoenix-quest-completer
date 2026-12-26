@@ -81,7 +81,7 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the status, the slot and Orb counts, and **pause** or **resume**. Expanded, it shows one row per running quest with the time it has left, the progress bar, and **stop** while paused. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
+The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the slot and Orb counts, and a pause or resume icon. Expanded, it shows one row per running quest with the time it has left, the progress bar, and **stop** while paused. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
 The close control hides the panel without stopping the run. `/phoenix status` opens it again. The panel's position and collapsed state are not saved: it opens collapsed in its default corner each time. A Discord build without floating panels shows a card beside the account controls instead. See [panel states](PANEL-STATES.md).
 
