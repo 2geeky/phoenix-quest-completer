@@ -32,21 +32,14 @@ A sent heartbeat does not guarantee a finished quest or a reward.
 
 ## Install
 
-This project has no releases. You get the plugin in one of two ways:
+This project ships no built files. You build your own in a few clicks, on GitHub, without installing any tools:
 
-- **Build it.** Follow the [build guide](docs/BUILDING.md). You need the pinned Sunbird checkout.
-- **Download a CI build.** Open a successful run of the [check workflow](https://github.com/2geeky/phoenix-quest-completer/actions/workflows/check.yml) and download the artifact. GitHub requires a login and deletes artifacts after a while.
+1. [Fork this repository](https://github.com/2geeky/phoenix-quest-completer/fork).
+2. In your fork, open **Actions**, enable workflows and run **build**.
+3. Download `phoenix-quests.wasm` from the finished run.
+4. In [Sunbird](https://github.com/sunbird-tools/sunbird), open Plugins, select **+ File** and choose that file.
 
-You also need [Sunbird](https://github.com/sunbird-tools/sunbird).
-
-Then:
-
-1. In Sunbird, open Plugins, select **+ File** and choose the `.wasm` file.
-2. Review the requested grants and the [settings](docs/USAGE.md#settings).
-3. Run `/phoenix preview` to check that the panel appears.
-4. Run `/phoenix start`.
-
-Automatic enrollment is off, so a first run works only on quests you already accepted.
+The [install guide](docs/INSTALL.md) has every click, updates and fixes for common problems. To build on your own computer, see the [build guide](docs/BUILDING.md).
 
 ## Commands
 

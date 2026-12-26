@@ -58,7 +58,7 @@ A change of the plugin version also needs `--update-lock`.
 
 Open Plugins in the compatible Sunbird client. Select **+ File** and choose the component. Review the requested grants and [first-run settings](USAGE.md#first-run).
 
-There are no releases. [CI](../.github/workflows/check.yml) uploads the component as an artifact on each successful run. GitHub requires a login to download them and deletes them after a while.
+There are no releases. To build without local tools, use the [install guide](INSTALL.md).
 
 Do not install a raw `cdylib` from an intermediate Cargo output directory. Install the component produced in `dist/`.
 
@@ -93,7 +93,7 @@ The first command needs the same clean host checkout as a build, but not Binarye
 
 The native tests do not load the Wasm component. The fake host parses JSON with `serde_json`, not with the host's parser. The fake server returns scripted responses, so the tests do not show how Discord answers these requests.
 
-[CI](../.github/workflows/check.yml) runs these tests, the component build, Wasm Clippy and the link check on Linux and macOS, and uploads the component.
+[CI](../.github/workflows/check.yml) runs these tests, the component build, Wasm Clippy and the link check on Linux and macOS.
 
 Host runtime tests and live client checks are separate. Report them separately in a contribution. A successful local test run does not establish full quest completion.
 
