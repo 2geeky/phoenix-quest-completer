@@ -33,7 +33,11 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
 ### Running
 
-![Mockup of the quest panel. Running: the header ends with a pause button. Paused: the header ends with a stop button and then a resume button.](panel.svg)
+![Expanded quest panel while running: two game rows and one video row with progress and time left, above the progress bar.](images/panel-running.png)
+
+Paused:
+
+![Expanded quest panel while paused: the header has a stop button and a resume button.](images/panel-paused.png)
 
 The expanded panel shows one row per occupied slot. Game rows appear before
 video rows. The progress count covers only this run.
