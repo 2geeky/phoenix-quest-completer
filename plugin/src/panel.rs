@@ -802,7 +802,7 @@ mod regression_tests {
       assert_eq!(body, ["🍿 0% · one · ~2m", "bar 0/2 · 1 failed · ~2m"]);
       press_float("pause");
       let (header, body) = float().expect("panel open");
-      assert_eq!(header, ["paused", "· 0/2 · 1 failed · 100 left 🔮", "[resume]", "[stop]"]);
+      assert_eq!(header, ["paused", "· 0/2 · 1 failed · 100 left 🔮", "[stop]", "[resume]"]);
       press_float("stop");
       assert!(float().is_none());
    }

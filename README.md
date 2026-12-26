@@ -87,7 +87,7 @@ The [usage guide](docs/USAGE.md#commands) has the exact arguments.
 
 ## Quest panel
 
-The panel is a floating window. It opens collapsed to its header at the bottom right. The header shows the state, the finished count out of the total, the failed count, the time left, the Orbs and a **pause** icon. While paused it shows **resume** and **stop** icons. Expand it to see one row per running quest and the progress bar, as in the mockup at the top. **close** appears when a run ends.
+The panel is a floating window. It opens collapsed to its header at the bottom right. The header shows the state, the finished count out of the total, the failed count, the time left, the Orbs and a **pause** icon. While paused it shows **stop** and **resume** icons. Expand it to see one row per running quest and the progress bar, as in the mockup at the top. **close** appears when a run ends.
 
 The close control (×) hides the panel and leaves the run alone. `/phoenix status` opens it again. A Discord build without floating panels shows a card next to your account controls instead. Failure reasons appear in error banners. See [every panel state](docs/PANEL-STATES.md).
 

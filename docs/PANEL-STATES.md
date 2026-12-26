@@ -11,12 +11,12 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
 - The panel opens collapsed to its header. Drag the header to move it.
 - Collapsed, it shows the state, the finished count out of the total, the failed
-  count, the time left, the Orbs, and a pause (`‖`) icon, or resume (`▷`) and
-  stop (`□`) icons while paused. Expanded, it adds the rows, the progress bar,
+  count, the time left, the Orbs, and a pause (`‖`) icon, or stop (`□`) and
+  resume (`▷`) icons while paused. Expanded, it adds the rows, the progress bar,
   and `close` when a run ends.
 - The panel has no title. The state is drawn in the header in its place, because
   a title cannot change while the panel is open.
-- The icons stand for the words `pause`, `resume` and `stop`: the host draws a
+- The icons stand for the words `pause`, `stop` and `resume`: the host draws a
   header button's word larger than the counts, and a plugin cannot change that
   size.
 - The panel is as wide as its widest row, so nothing runs past the card. Near
@@ -60,7 +60,7 @@ video rows. The progress count covers only this run.
 | First scan | `scanning…` | pause | none |
 | Empty queue | `no quests` | pause | none |
 | Last scan failed | `retrying  · 0/9` | pause | none |
-| Paused | `paused  · 3/9 · 700 left 🔮` | resume, stop | none |
+| Paused | `paused  · 3/9 · 700 left 🔮` | stop, resume | none |
 | All done | `completed  · 9/9` | none | `close` |
 | Ended with failures | `queue ended  · 8/9 · 1 failed` | none | `close` |
 
@@ -79,7 +79,7 @@ These states apply to a `badge` run. The panel has no rows.
 | --- | --- | --- | --- |
 | Loading the token and catalog | `badge · loading` with a count | pause | progress bar |
 | Running | `badge · running  · 50/500 · ~17s` | pause | `[ 50/500 · ~17s ]` |
-| Paused | `badge · paused  · 50/500` | resume, stop | `[ 50/500 ]` |
+| Paused | `badge · paused  · 50/500` | stop, resume | `[ 50/500 ]` |
 | Failed batch | `badge · failed  · 50/500 · 50 failed` | none | advice, `[ 50/500 · 50 failed ]`, `close` |
 | Completed | `badge · completed  · 500/500` | none | `[ 500/500 ]`, `close` |
 
