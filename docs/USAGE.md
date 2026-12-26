@@ -1,34 +1,34 @@
 # Use the plugin
 
-Use `/phoenix` or `/orion` for the same local commands in Sunbird. Existing `/orion` shortcuts still work.
+`/phoenix` and `/orion` are the same local command in Sunbird. This guide uses `/phoenix`.
 
 ## First run
 
 1. Install the component in a [compatible host](BUILDING.md#host-requirements).
 2. Open the plugin settings. Review automatic enrollment before starting.
 3. Keep automatic reward claims and the achievement fallback off unless you intend to use them.
-4. Run `/orion preview` to check the panel. This does not start the engine or send quest progress.
-5. Run `/orion start` when ready. Select **Pause** to reveal **Resume** and **Stop**.
+4. Run `/phoenix preview` to check the panel. This does not start the engine or send quest progress.
+5. Run `/phoenix start` when ready. Select **Pause** to reveal **Resume** and **Stop**.
 
 Auto-start and automatic enrollment are off by default. With enrollment on, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting.
 
 ## Commands
 
-These are local Sunbird commands. The examples below show the command and its text arguments.
+These are local Sunbird commands. `action` is the first argument. `pause` and `resume` take an optional `quest`, and `badge` takes `games`.
 
 | Command | Effect |
 | --- | --- |
-| `/orion start` | Starts the engine. A later tick scans and processes eligible quests. |
-| `/orion pause` | Suspends the whole queue and releases local session resources. |
-| `/orion resume` | Continues a paused queue. |
-| `/orion stop` | Ends the run immediately and clears the local queue and filters. |
-| `/orion status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
-| `/orion preview` | Shows the status panel for 15 seconds while stopped. Does not start quest work. |
-| `/orion badge games:<count>` | Sends game telemetry for that many distinct games, from 1 to 500. See [the badge command](#badge-command). |
-| `/orion types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
-| `/orion debug` | Fetches a read-only summary and a sample configuration shape. |
-| `/orion pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
-| `/orion resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. |
+| `/phoenix start` | Starts the engine. A later tick scans and processes eligible quests. |
+| `/phoenix pause` | Suspends the whole queue and releases local session resources. |
+| `/phoenix resume` | Continues a paused queue. |
+| `/phoenix stop` | Ends the run immediately and clears the local queue and filters. |
+| `/phoenix status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
+| `/phoenix preview` | Shows the status panel for 15 seconds. Does not start quest work. |
+| `/phoenix badge games:<count>` | Sends game telemetry for that many distinct games, from 1 to 500. See [the badge command](#badge-command). |
+| `/phoenix types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
+| `/phoenix debug` | Fetches a read-only summary and a sample configuration shape. |
+| `/phoenix pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
+| `/phoenix resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. |
 
 A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. Stop and account changes clear them.
 
@@ -81,23 +81,21 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the number of finished quests out of the total, the estimated time left, the Orbs, and a pause icon, or stop and resume icons while paused. Expanded, it shows one row per running quest with the time it has left, and the progress bar. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
+The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the number of finished quests out of the total, the failed count, the estimated time left, the Orbs, and a pause icon, or stop and resume icons while paused. Expanded, it shows one row per running quest with the time it has left, the progress bar, and **close** when a run ends. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
-The close control hides the panel without stopping the run. `/phoenix status` opens it again. The panel's position and collapsed state are not saved: it opens collapsed each time, at the bottom right of a window about 1430 by 1000 points. A Discord build without floating panels shows a card beside the account controls instead. See [panel states](PANEL-STATES.md).
+The close control (×) hides the panel without stopping the run. `/phoenix status` opens it again. The panel's position and collapsed state are not saved: it opens collapsed each time, at the bottom right of a window about 1430 by 1000 points. A Discord build without floating panels shows a card beside the account controls instead. On that card, **more** and **less** expand and collapse it. See [panel states](PANEL-STATES.md).
 
 The panel only counts failed quests. The reason for each failure shows in an error banner in the bottom right corner, which stays until you close it. The same banner reports a stop caused by an account change or a quest suspension. The **Notify** setting does not turn these banners off.
 
-While stopped, `/phoenix preview` shows the panel for 15 seconds. **Close** dismisses it. The preview does not start the engine.
+`/phoenix preview` shows the panel for 15 seconds. When the engine is stopped, **close** dismisses it. The preview does not start the engine.
 
-| Label | Meaning |
+| On the panel | Meaning |
 | --- | --- |
-| Left | Unfinished supported quests, including paused ones. |
-| ~5m | Estimated time for the queue. Video time counts toward the total. Active timed rows use the same `~` form. Unknown estimates stay hidden. |
-| Scan in | Time until the next scan is due. A busy engine can start it later. |
+| 0/9 and N failed | Quests done in this run out of the total, and failures. Unsupported tasks stay outside the count and the bar. |
+| ~4m | Estimated time left, for one quest row or, in the header and next to the progress bar, for the queue. Unknown estimates stay hidden. |
+| 700 🔮 | Remaining base Orbs for active and waiting quests. Discord determines any bonus. |
 | 🍿 and 🎮 | Video and game quests. The card beside the account controls also shows used slots and limits. Desktop play, activities and achievements share game slots. |
-| 🔮 | Remaining base Orbs for active and waiting quests. Discord determines any bonus. |
-| 🔒 Signups in | Time until the next enrollment attempt after a rate limit. Enrolled quests can continue. |
-| Done and failed | Completed quests appear on the left. Failures appear on the right and count toward the total. Unsupported tasks stay outside the bar. |
+| 🔒 signups in ~15m | Time until the next enrollment attempt after a rate limit. Enrolled quests can continue. |
 
 The Orb total excludes individually paused, completed, failed, claimed and unsupported quests. It disappears at zero. Pausing the whole queue keeps this total and hides the timers and slot counts.
 
@@ -105,23 +103,23 @@ Use `/phoenix status` for full names grouped by state. Empty sections stay hidde
 
 A console-only quest can appear in the status list with `Requires PlayStation` or `Requires Xbox` and the original task key. The plugin skips that task. If the same quest also offers a supported desktop task, it can use that task.
 
-Slot rows send up to 256 characters of each quest name to Sunbird. The host controls how much fits in the sidebar. Some hosts clip long names without an ellipsis. Use `/phoenix status` to read the full name.
+A quest row holds at most 40 characters, so the plugin shortens a long name with `...`. Use `/phoenix status` to read the full name.
 
 For example, two videos with two and five minutes left can share the next five minutes. A third three-minute video can use the first free slot after two minutes. The estimate for all three is about five minutes. A concurrent seven-minute game brings the estimate to seven minutes.
 
-Estimates assume one second of credit per second for timed tasks. They update from the last recorded progress. Delayed responses, request pacing, final confirmation and new arrivals can change the result. Use `/phoenix status` for full names, unsupported keys and failure notes. Turn off **Toast on completion** if messages cover the panel.
+Estimates assume one second of credit per second for timed tasks. They update from the last recorded progress. Delayed responses, request pacing, final confirmation and new arrivals can change the result. Use `/phoenix status` for full names, unsupported keys and failure notes. Turn off **Notify** if completion messages cover the panel.
 
 ## Troubleshooting
 
 | Symptom | Meaning and next step |
 | --- | --- |
-| Nothing is queued | Check `/orion debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
+| Nothing is queued | Check `/phoenix debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
 | Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue stops and sends no more quest requests until the end time. Without a readable end time, restart Sunbird to check again. |
 | New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. |
 | Local game session unavailable | RPC IPC failed or its identity checks failed. Desktop REST reporting can continue without local presence. |
 | Activity could not be hidden | The plugin could not obtain the setting or suppression resource. It leaves local presence off. REST reporting can continue. |
 | No channel for a stream key | Activity tasks need a suitable DM or guild voice channel in the account's accessible channel lists. Desktop play does not. |
-| No sound | Enable Sounds. Check mute and output settings. Linux requires `aplay`. A successful API call does not prove audible playback. |
+| No sound | Turn on **Play Sound**. The stock edition has no sounds. Check mute and output settings. Linux requires `aplay`. A successful API call does not prove audible playback. |
 | Reward needs a CAPTCHA | Complete the claim through Discord. The plugin does not solve CAPTCHAs. |
 | Account changed | The plugin stops and clears its queue. Restart Sunbird before starting again, as the plugin's message instructs. |
 | Loop stops after an error | Reload the plugin. Start and Stop do not recreate deferred loops after a trap. |

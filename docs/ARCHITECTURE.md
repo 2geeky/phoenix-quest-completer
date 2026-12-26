@@ -30,21 +30,23 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
 | [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement fallback. | `quest`, `traffic`, and `achievement`. |
-| [panel.rs](../plugin/src/panel.rs) | Status panel and status command text. | `state`, `badge`, and host UI. |
+| [panel.rs](../plugin/src/panel.rs) | Panel content and status command text. Draws the docked card when the floating panel is refused. | `state`, `badge`, `floating`, and host UI. |
+| [floating.rs](../plugin/src/floating.rs) | The floating panel: layout, in-place redraw, and the closed state. | `panel`, `badge`, and host UI. |
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
-| [traffic.rs](../plugin/src/traffic.rs) | Shared pacing, retries, rate-limit delay parsing, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
+| [traffic.rs](../plugin/src/traffic.rs) | Shared write pacing, rate-limit cooldowns, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
 | [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host account-bound session resources and sound. |
 | [sessions_off.rs](../plugin/src/sessions_off.rs) | Empty replacement for `sessions` in the [stock edition](BUILDING.md#stock-edition). | None. |
 | [badge.rs](../plugin/src/badge.rs) | The `badge` command: catalog selection, forged `/science` batches, and run state. | Host generic HTTP and JSON, Discord reads, and `traffic`. |
 | [progress.rs](../plugin/src/progress.rs) | Badge title IDs already sent, stored by account. | Host plugin storage. |
 | [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
+| [host.rs](../plugin/src/host.rs) | The single entry point for host calls. A native test build gets [a fake host](../plugin/src/host/fake.rs). | The SDK bindings. |
 
 The SDK is the plugin crate's only direct dependency. The host defines the imported interfaces and generates the bindings.
 
 ## Lifecycle and state
 
-Initialization declares `/orion` and `/phoenix`, attempts to create a status panel, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
+Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
 
 Each callback runs its own one-second loop:
 
@@ -112,7 +114,7 @@ The engine polls ready jobs together through a small future join loop. Shared re
 | Activity or achievement heartbeat | 19 seconds plus up to about 3 seconds of clock-derived jitter. |
 | Activity terminal heartbeat | About 500 ms after credited progress reaches its target. |
 
-Cadences use the host clock and can be extended by pacing, retries, or a busy iteration. Jitter is derived from the clock. It is not cryptographic randomness.
+Cadences use the host clock and can be extended by pacing, rate limits, or a busy iteration. Jitter is derived from the clock. It is not cryptographic randomness.
 
 ## REST traffic and completion
 
@@ -145,11 +147,11 @@ Reads that the queue makes on its own (quest scan, OAuth grant listing, channel 
 
 Pause suspends scheduling and releases local sessions. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
 
-Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It hides the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle startup identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
+Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle startup identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
 
-Desktop play checks the account and task state before preparing presence, after waiting for a write slot, and after the response. A stale desktop-play response does not update the current queue. Enrollment also checks identity around its guarded write.
+Every Discord write checks the account and whether the write is still wanted, after its pacing wait. A write queued before a pause, a stop or an account switch is dropped. A reward claim queued across a pause is sent after the resume. Desktop play also checks before it prepares presence and after the response, and a response for another account does not update the queue.
 
-These checks are not a universal transaction boundary. Video, activity, claim, and OAuth code use the generic retry path. They do not all repeat the desktop-play account and cancellation checks at every wait and response. Pause and Stop cannot recall an in-flight request. Do not assume that switching accounts cancels every pending write. Stop the plugin and let outstanding work settle before switching accounts.
+These checks are not a transaction boundary. Pause and Stop cannot recall a request that was already sent. The achievement flow sends its `discordsays.com` requests directly, outside write pacing, and checks identity between stages. Stop the plugin and let outstanding work settle before switching accounts.
 
 ## Session resources
 
@@ -171,7 +173,7 @@ The flow validates the application ID, confirms an account, and snapshots existi
 
 After the attempt, cleanup lists grants and attempts to delete matching grants absent from the snapshot. It preserves grants that existed before the attempt. Cleanup checks account identity before its main stages and stops if identity changes.
 
-Cleanup is best effort. Network errors, account changes, process termination, and gaps in per-request account checks can prevent complete cleanup. A failed grant snapshot aborts the flow before authorization. This path is not covered by the current tests.
+Cleanup is best effort. Network errors, account changes, process termination, and gaps in per-request account checks can prevent complete cleanup. A failed grant snapshot aborts the flow before authorization. The native tests cover the request chain and its cancellation against a fake server. It has no recorded live check.
 
 ## Permissions and data
 
