@@ -1,6 +1,6 @@
 //! Account-scoped badge progress: the game IDs already sent.
 
-use crate::sunbird::plugin::{json::Value, storage};
+use crate::host::{json::Value, storage};
 
 /// The key predates the badge command and stays, so earlier progress counts.
 const KEY_PREFIX: &str = "variety-progress:";
@@ -17,4 +17,17 @@ pub fn save(account: u64, games: &[u64]) -> Result<(), String> {
    let ids: Vec<String> = games.iter().map(u64::to_string).collect();
    let body = format!(r#"{{"games":[{}]}}"#, ids.join(","));
    storage::set(&key(account), &body).map_err(|_| "could not save badge progress".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::host;
+
+   #[test]
+   fn saved_progress_uses_the_account_key() {
+      save(7, &[11, 12]).unwrap();
+      assert_eq!(host::storage::get("variety-progress:7").as_deref(), Some(r#"{"games":[11,12]}"#));
+      assert!(host::storage::get("variety-progress:8").is_none());
+   }
 }

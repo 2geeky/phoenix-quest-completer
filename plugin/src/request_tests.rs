@@ -1,0 +1,319 @@
+//! The exact requests each guarded behavior sends, and the second each one
+//! leaves. A change in this file is a change in what Discord receives.
+
+use super::*;
+
+const SCAN: &str = "GET /quests/@me";
+
+fn quest(id: &str, task: &str, target: i64, enrolled: bool) -> String {
+   let status = if enrolled { r#"{"enrolled_at":"x"}"# } else { "null" };
+   format!(
+      r#"{{"id":"{id}","config":{{"application":{{"id":"123"}},"task_config_v2":{{"tasks":{{"{task}":{{"target":{target}}}}}}}}},"user_status":{status}}}"#
+   )
+}
+
+fn listed(quests: &[String]) -> (u16, String) {
+   (200, format!(r#"{{"quests":[{}]}}"#, quests.join(",")))
+}
+
+fn progress(task: &str, value: i64, completed: bool) -> (u16, String) {
+   let at = if completed { r#""x""# } else { "null" };
+   (200, format!(r#"{{"completed_at":{at},"progress":{{"{task}":{{"value":{value}}}}}}}"#))
+}
+
+/// A video quest, listed as enrolled, that completes on its third progress post.
+fn video(call: &str) -> (u16, String) {
+   if call == SCAN {
+      return listed(&[quest("v", "WATCH_VIDEO", 20, true)]);
+   }
+   if call.contains("/video-progress") {
+      let at: f64 = call.split(':').next_back().unwrap().trim_end_matches('}').parse().unwrap();
+      return progress("WATCH_VIDEO", at as i64, at >= 20.0);
+   }
+   if call.contains("/claim-reward") {
+      return (200, r#"{"claimed_at":"x"}"#.to_owned());
+   }
+   (200, "{}".to_owned())
+}
+
+fn set(key: &str, value: bool) {
+   host::with(|h| h.settings.insert(key.into(), sunbird::plugin::settings::Value::Switch(value)));
+}
+
+fn begin(server: fn(&str) -> (u16, String)) {
+   host::with(|h| {
+      h.user = Some(11);
+      h.clock = 1_000_000;
+      h.server = Some(server);
+      h.settings.insert("randomDelay".into(), sunbird::plugin::settings::Value::Number(0.0));
+   });
+   // Only the first scan of an enrolling run lists the quest as new.
+   if host::with(|h| h.settings.contains_key("autoEnroll")) {
+      host::with(|h| h.replies.extend([
+         listed(&[quest("v", "WATCH_VIDEO", 20, false)]),
+         (200, "{}".to_owned()),
+      ]));
+   }
+   start();
+}
+
+/// Runs the loop as the deferred task does, one pass per second.
+fn elapse(seconds: u64) {
+   for _ in 0..seconds {
+      host::with(|h| h.clock += 1_000);
+      host::run(turn());
+   }
+}
+
+/// What was sent since the last call, as `seconds since start: request`.
+fn sent() -> Vec<String> {
+   host::with(|h| std::mem::take(&mut h.requests))
+      .into_iter()
+      .map(|(at, call)| format!("{}: {call}", (at - 1_000_000) / 1_000))
+      .collect()
+}
+
+#[test]
+fn video_quest_enrolls_posts_and_claims() {
+   set("autoEnroll", true);
+   set("tryToClaimReward", true);
+   begin(video);
+   elapse(120);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+      r#"1: WriteMethod::Post /quests/v/enroll {"location":11,"is_targeted":false,"metadata_sealed":null,"traffic_metadata_sealed":null}"#,
+      r#"3: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
+      r#"12: WriteMethod::Post /quests/v/video-progress {"timestamp":9.000000}"#,
+      r#"21: WriteMethod::Post /quests/v/video-progress {"timestamp":18.000000}"#,
+      r#"30: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
+      r#"31: GET /quests/@me"#,
+      r#"31: WriteMethod::Post /quests/v/claim-reward {"platform":0,"location":11,"is_targeted":false,"metadata_sealed":null,"traffic_metadata_sealed":null}"#,
+   ]);
+}
+
+#[test]
+fn pause_stop_and_restart_send_nothing_while_idle() {
+   set("autoEnroll", true);
+   begin(video);
+   elapse(10);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+      r#"1: WriteMethod::Post /quests/v/enroll {"location":11,"is_targeted":false,"metadata_sealed":null,"traffic_metadata_sealed":null}"#,
+      r#"3: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
+   ]);
+   pause_queue();
+   elapse(120);
+   assert_eq!(sent(), Vec::<String>::new());
+   start();
+   elapse(4);
+   assert_eq!(sent(), [
+      r#"131: GET /quests/@me"#,
+      r#"132: WriteMethod::Post /quests/v/video-progress {"timestamp":9.000000}"#,
+   ]);
+   stop();
+   elapse(120);
+   assert_eq!(sent(), Vec::<String>::new());
+   start();
+   elapse(10);
+   assert_eq!(sent(), [
+      r#"255: GET /quests/@me"#,
+      r#"257: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
+   ]);
+}
+
+#[test]
+fn account_switch_ends_all_requests() {
+   set("autoEnroll", true);
+   begin(video);
+   on_account_switched(11);
+   elapse(10);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+      r#"1: WriteMethod::Post /quests/v/enroll {"location":11,"is_targeted":false,"metadata_sealed":null,"traffic_metadata_sealed":null}"#,
+      r#"3: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
+   ]);
+   host::with(|h| h.user = Some(22));
+   on_account_switched(22);
+   elapse(120);
+   assert_eq!(sent(), Vec::<String>::new());
+}
+
+#[test]
+fn restricted_account_stops_after_one_scan() {
+   begin(|_| (200, r#"{"quests":[],"quest_enrollment_blocked_until":"2099-01-01T00:00:00Z"}"#.to_owned()));
+   elapse(60);
+   start();
+   elapse(60);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+   ]);
+}
+
+#[test]
+fn rate_limit_holds_the_next_write() {
+   set("autoEnroll", true);
+   begin(|call| {
+      if call.contains("/video-progress") {
+         return (429, r#"{"retry_after":30}"#.to_owned());
+      }
+      video(call)
+   });
+   elapse(100);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+      r#"1: WriteMethod::Post /quests/v/enroll {"location":11,"is_targeted":false,"metadata_sealed":null,"traffic_metadata_sealed":null}"#,
+      r#"3: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
+      r#"33: WriteMethod::Post /quests/v/video-progress {"timestamp":7.000000}"#,
+      r#"34: GET /quests/@me"#,
+      r#"63: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
+      r#"64: GET /quests/@me"#,
+      r#"93: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
+      r#"94: GET /quests/@me"#,
+      r#"123: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
+      r#"124: GET /quests/@me"#,
+   ]);
+}
+
+#[test]
+fn desktop_play_and_activity_heartbeats() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("g", "PLAY_ON_DESKTOP", 60, true), quest("a", "PLAY_ACTIVITY", 30, true)]);
+      }
+      if call == "GET /users/@me/channels" {
+         return (200, r#"[{"id":"7","type":1}]"#.to_owned());
+      }
+      if call.contains("/quests/g/") {
+         return progress("PLAY_ON_DESKTOP", 60, true);
+      }
+      progress("PLAY_ACTIVITY", 30, false)
+   });
+   elapse(70);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+      r#"3: WriteMethod::Post /quests/g/heartbeat {"application_id":"123","terminal":false}"#,
+      r#"4: WriteMethod::Post /quests/g/heartbeat {"application_id":"123","terminal":true}"#,
+      r#"5: GET /users/@me/channels"#,
+      r#"5: WriteMethod::Post /quests/a/heartbeat {"stream_key":"call:7:11","application_id":"123","terminal":false}"#,
+      r#"7: WriteMethod::Post /quests/a/heartbeat {"stream_key":"call:7:11","application_id":"123","terminal":true}"#,
+      r#"8: GET /quests/@me"#,
+   ]);
+}
+
+#[test]
+fn achievement_falls_back_to_the_grant_chain() {
+   set("achievementBypass", true);
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("w", "ACHIEVEMENT_IN_ACTIVITY", 1, true)]);
+      }
+      if call == "GET /users/@me/channels" {
+         return (200, r#"[{"id":"7","type":1}]"#.to_owned());
+      }
+      if call.contains("/heartbeat") {
+         return (404, "{}".to_owned());
+      }
+      if call == "GET /oauth2/tokens" {
+         return (200, "[]".to_owned());
+      }
+      if call.contains("/oauth2/authorize") {
+         return (200, r#"{"location":"https://x/?code=c"}"#.to_owned());
+      }
+      (200, r#"{"ticket":"t","token":"k"}"#.to_owned())
+   });
+   elapse(60);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+      r#"3: GET /users/@me/channels"#,
+      r#"3: WriteMethod::Post /quests/w/heartbeat {"stream_key":"call:7:11","application_id":"123","terminal":false}"#,
+      r#"3: GET /oauth2/tokens"#,
+      r#"4: WriteMethod::Post /oauth2/authorize?response_type=code&client_id=123&scope=identify%20applications.commands%20applications.entitlements {"permissions":"0","authorize":true,"integration_type":1,"location_context":{"guild_id":"10000","channel_id":"10000","channel_type":10000}}"#,
+      r#"5: WriteMethod::Post /applications/123/proxy-tickets {}"#,
+      r#"5: Method::Post https://123.discordsays.com/.proxy/acf/authorize"#,
+      r#"5: Method::Post https://123.discordsays.com/.proxy/acf/quest/progress"#,
+      r#"5: GET /oauth2/tokens"#,
+      r#"6: GET /quests/@me"#,
+   ]);
+}
+
+#[test]
+fn badge_run_fetches_once_and_posts_batches() {
+   begin(|call| {
+      if call.contains("games.json") {
+         let games: Vec<_> = (1..=30)
+            .map(|id| format!(r#"{{"id":"{id}","name":"g{id}","executables":[{{"os":"win32","name":"g{id}.exe"}}]}}"#))
+            .collect();
+         return (200, format!("[{}]", games.join(",")));
+      }
+      if call.starts_with("GET /users/@me?") {
+         return (200, r#"{"analytics_token":"t"}"#.to_owned());
+      }
+      (204, String::new())
+   });
+   stop();
+   sent();
+   host::run(start_badge(20));
+   elapse(60);
+   // Batch bodies carry random ids; the route and the time are the contract.
+   let got: Vec<_> = sent()
+      .into_iter()
+      .map(|line| line.split(" {").next().unwrap_or_default().to_owned())
+      .collect();
+   assert_eq!(got, [
+      r#"0: GET /users/@me?with_analytics_token=true"#,
+      r#"0: Method::Get https://cdn.discordapp.com/detectables/games.json"#,
+      r#"1: WriteMethod::Post /science"#,
+   ]);
+}
+
+/// A write that waits for its pacing slot when the user stops the run. It
+/// still leaves: `send_json` does not check the run again after the wait.
+#[test]
+fn write_queued_behind_pacing_when_the_run_stops() {
+   set("autoEnroll", true);
+   begin(video);
+   elapse(1);
+   sent();
+   host::with(|h| h.replies.push_back((200, "{}".to_owned())));
+   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   sent();
+   host::with(|h| h.sleep_held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   let pending = host::poll(pass.as_mut()).is_pending();
+   stop();
+   host::with(|h| h.sleep_held = false);
+   let _ = host::poll(pass.as_mut());
+   assert!(pending, "the write was not queued");
+   assert_eq!(sent(), [
+      r#"4: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
+   ]);
+}
+
+/// A desktop heartbeat that waits for its pacing slot across a stop and a new
+/// start belongs to the old run and never leaves.
+#[test]
+fn restart_does_not_revive_a_queued_heartbeat() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("g", "PLAY_ON_DESKTOP", 60, true)]);
+      }
+      progress("PLAY_ON_DESKTOP", 30, false)
+   });
+   elapse(2);
+   host::run(traffic::send_json(crate::host::discord_write::WriteMethod::Post, "/first", None)).unwrap();
+   sent();
+   host::with(|h| h.sleep_held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "the heartbeat was not queued");
+   stop();
+   start();
+   host::with(|h| h.sleep_held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   assert_eq!(sent(), Vec::<String>::new());
+}

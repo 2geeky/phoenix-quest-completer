@@ -2,10 +2,10 @@
 //! discordsays POSTs, with the grant cleanup the upstream plugin performs.
 
 use crate::{
-   sunbird::plugin::{
+   host::{
       discord::get,
       discord_write::WriteMethod,
-      host::current_user,
+      runtime::current_user,
       http::{
          Method as HttpMethod,
          Request as HttpRequest,
@@ -325,4 +325,41 @@ fn quoted(text: &str) -> String {
    }
    out.push('"');
    out
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::host;
+
+   #[test]
+   fn progress_names_the_quest_and_activity_like_authorize_does() {
+      host::with(|host| host.replies = [(200, r#"{"token":"token"}"#.to_owned()), (200, String::new())].into());
+      let referrer = "https://9.discordsays.com/";
+      let token = host::run(discordsays_authorize("7", "9", "code", referrer)).unwrap();
+      host::run(report_progress("7", "9", &token, referrer, 1)).unwrap();
+      let sent = host::with(|host| host.headers.clone());
+      for name in ["X-Discord-Quest-ID", "Referer"] {
+         let value = |headers: &[(String, String)]| {
+            headers.iter().find(|header| header.0 == name).map(|header| header.1.clone())
+         };
+         assert!(value(&sent[0]).is_some());
+         assert_eq!(value(&sent[1]), value(&sent[0]), "{name}");
+      }
+   }
+
+   #[test]
+   fn server_errors_suggest_disabling_the_bypass() {
+      for status in [500, 503, 599] {
+         assert_eq!(
+            progress_error(status),
+            format!("discordsays progress returned HTTP {status} · turn off achievement bypass")
+         );
+      }
+   }
+
+   #[test]
+   fn other_errors_keep_their_original_message() {
+      assert_eq!(progress_error(403), "discordsays progress returned HTTP 403");
+   }
 }

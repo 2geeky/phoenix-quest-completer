@@ -53,13 +53,10 @@ jobs:
           workspaces: |
             host -> target
             cache/build -> target
-      - name: Regression suites
-        run: |
-          failed=0
-          for suite in tests/*.py; do
-            rustup run "$TOOLCHAIN" python3 "$suite" || { failed=1; echo "::error::$suite failed"; }
-          done
-          exit $failed
+      - name: Native tests
+        run: python3 build.py host --test
+      - name: Build regression
+        run: python3 tests/build_regression.py
       - name: Build the component
         run: python3 build.py host
       - name: Wasm Clippy

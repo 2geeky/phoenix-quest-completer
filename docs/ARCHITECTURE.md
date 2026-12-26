@@ -164,7 +164,7 @@ The flow validates the application ID, confirms an account, and snapshots existi
 
 After the attempt, cleanup lists grants and attempts to delete matching grants absent from the snapshot. It preserves grants that existed before the attempt. Cleanup checks account identity before its main stages and stops if identity changes.
 
-Cleanup is best effort. Network errors, account changes, process termination, and gaps in per-request account checks can prevent complete cleanup. A failed grant snapshot aborts the flow before authorization. This path is not covered by the current regression suites.
+Cleanup is best effort. Network errors, account changes, process termination, and gaps in per-request account checks can prevent complete cleanup. A failed grant snapshot aborts the flow before authorization. This path is not covered by the current tests.
 
 ## Permissions and data
 
@@ -188,7 +188,7 @@ The build depends on the host's source layout. It is not a general adapter for a
 
 [Recorded presence validation](BUILDING.md#recorded-verification-2026-12-18) separates synthetic account-switch and Stop/restart regressions from real-client native privacy and bounded REST observations. Live account switching was not performed. These results do not extend the per-request guarantees described in the Stop and account changes section.
 
-[The regression suites](BUILDING.md#run-the-regression-suites) compile selected production functions with native stubs. They check state and request behavior without a Discord connection.
+[The native tests](BUILDING.md#run-the-tests) run the plugin code against a fake host. They check state and request behavior without a Discord connection.
 
 A complete Wasm build checks SDK and interface compatibility. Host tests check host implementation details. Neither proves live quest credit, full quest completion, visible UI placement, audible sound, or operating-system compatibility.
 

@@ -2,6 +2,9 @@
 //! task types, and claims rewards. Ported from nyxxbit/discord-quest-completer
 //! (MIT, Copyright (c) 2026 Gabriel Bertolassi, Copyright (c) 2026 nyxxbit).
 
+// A native build leaves out the `Plugin` impl, so what only it calls looks unused.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
+
 use std::{
    cell::{
       Cell,
@@ -15,7 +18,7 @@ use std::{
 
 use exports::sunbird::plugin::ui_handler;
 
-use sunbird::plugin::{
+use host::{
    commands::{
       Argument,
       Choice as OptionChoice,
@@ -31,7 +34,7 @@ use sunbird::plugin::{
       declare_command,
       Suggestion,
    },
-   host::{
+   runtime::{
       current_user,
       defer,
       now,
@@ -55,10 +58,47 @@ use sunbird::plugin::{
 mod achievement;
 mod badge;
 mod cooldown;
+mod host;
+
+// The `plugin` attribute installs a wasm allocator and a wasm section, so a
+// native build generates the same bindings without it. Keep `include` in step
+// with `grants` on the attribute below.
+#[cfg(not(target_arch = "wasm32"))]
+mod bindings {
+   sunbird_sdk::wit_bindgen::generate!({
+      runtime_path: "::sunbird_sdk::wit_bindgen::rt",
+      inline: "package sunbird:guest; world plugin {
+         include sunbird:plugin/base@0.1.0;
+         include sunbird:plugin/with-discord-write@0.1.0;
+         include sunbird:plugin/with-http@0.1.0;
+         include sunbird:plugin/with-gateway@0.1.0;
+         export sunbird:plugin/ui-handler@0.1.0;
+      }",
+      path: "../wit",
+      world: "sunbird:guest/plugin",
+      generate_all,
+   });
+}
+#[cfg(not(target_arch = "wasm32"))]
+use bindings::exports;
+// The `Settings` derive names `crate::sunbird::plugin::settings`, so the native
+// tree swaps its reader there for the fake one.
+#[cfg(not(target_arch = "wasm32"))]
+mod sunbird {
+   pub mod plugin {
+      pub use crate::bindings::sunbird::plugin::*;
+      pub mod settings {
+         pub use crate::bindings::sunbird::plugin::settings::*;
+         pub use crate::host::setting as get;
+      }
+   }
+}
 mod progress;
 mod quest;
 mod traffic;
 mod sessions;
+#[cfg(test)]
+mod request_tests;
 
 /// How often the quest list is refetched.
 const SCAN_MS: u64 = 30_000;
@@ -1718,8 +1758,65 @@ async fn tick() {
    if tick_active() && ACTIVE.with_borrow(|items| queue_finished(items)) { LAST_SCAN.set(0); }
 }
 
+/// One pass of the run loop.
+async fn turn() {
+   if badge::present() {
+      badge::tick().await;
+   } else if running() {
+      CANCELLED.set(false);
+      tick().await;
+   }
+   draw_panel();
+}
+
+fn on_account_switched(user: u64) {
+   // A delayed startup notification can name the account we already use.
+   let previous = ACCOUNT.replace(Some(user));
+   if previous.is_none() || previous == Some(user) { return; }
+   let had_queue = !matches!(ENGINE.get(), Engine::Stopped) || badge::present();
+   stop();
+   if had_queue {
+      toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
+   }
+}
+
+async fn on_setting_changed(key: OptionsKey) {
+   if key == OptionsKey::HideActivity {
+      sessions::hiding_changed();
+      sessions::sync().await;
+   }
+}
+
+fn on_ui_event(tag: Hook, event: ui_handler::Event) {
+   if !matches!(event, ui_handler::Event::Press) {
+      return;
+   }
+   match tag {
+      Hook::Details => {
+         DETAILS.set(!DETAILS.get());
+         draw_panel();
+      },
+      Hook::Close if badge::snapshot().is_some_and(|run|
+         matches!(run.state, badge::State::Completed | badge::State::Failed)) => stop(),
+      Hook::Stop if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => stop(),
+      Hook::Resume if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => start(),
+      Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
+         stop();
+      },
+      Hook::Pause => pause_queue(),
+      Hook::Resume if matches!(ENGINE.get(), Engine::Paused(_)) => start(),
+      Hook::Stop if matches!(ENGINE.get(), Engine::Paused(_)) => {
+         stop();
+         toast("Phoenix Quests stopped");
+      },
+      _ => {},
+   }
+}
+
+#[cfg(target_arch = "wasm32")]
 struct PhoenixQuests;
 
+#[cfg(target_arch = "wasm32")]
 #[sunbird_sdk::plugin(
    tags: Hook,
    settings: Options,
@@ -1814,13 +1911,7 @@ impl Plugin for PhoenixQuests {
       }
       loop {
          sleep(1_000).await;
-         if badge::present() {
-            badge::tick().await;
-         } else if running() {
-            CANCELLED.set(false);
-            tick().await;
-         }
-         draw_panel();
+         turn().await;
       }
    }
 
@@ -1947,47 +2038,15 @@ impl Plugin for PhoenixQuests {
    }
 
    async fn account_switched(user: u64) {
-      // A delayed startup notification can name the account we already use.
-      let previous = ACCOUNT.replace(Some(user));
-      if previous.is_none() || previous == Some(user) { return; }
-      let had_queue = !matches!(ENGINE.get(), Engine::Stopped) || badge::present();
-      stop();
-      if had_queue {
-         toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
-      }
+      on_account_switched(user);
    }
 
    async fn setting_changed(key: OptionsKey, _options: Options) {
-      if key == OptionsKey::HideActivity {
-         sessions::hiding_changed();
-         sessions::sync().await;
-      }
+      on_setting_changed(key).await;
    }
 
    async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
-      if !matches!(event, ui_handler::Event::Press) {
-         return;
-      }
-      match tag {
-         Hook::Details => {
-            DETAILS.set(!DETAILS.get());
-            draw_panel();
-         },
-         Hook::Close if badge::snapshot().is_some_and(|run|
-            matches!(run.state, badge::State::Completed | badge::State::Failed)) => stop(),
-         Hook::Stop if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => stop(),
-         Hook::Resume if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => start(),
-         Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
-            stop();
-         },
-         Hook::Pause => pause_queue(),
-         Hook::Resume if matches!(ENGINE.get(), Engine::Paused(_)) => start(),
-         Hook::Stop if matches!(ENGINE.get(), Engine::Paused(_)) => {
-            stop();
-            toast("Phoenix Quests stopped");
-         },
-         _ => {},
-      }
+      on_ui_event(tag, event);
    }
 
    /// The debug shell's `POST /plugins/phoenix-quests/press` reaches this; with
@@ -2022,10 +2081,10 @@ mod regression_tests {
       video.progress = 30;
       video.last_post = 1_000;
       ENGINE.set(Engine::Paused(6_000));
-      CLOCK.set(30_000);
+      set_clock(30_000);
       video.pause_slot(pause_slot_stamp());
       ACTIVE.set(vec![video]);
-      CLOCK.set(120_000);
+      set_clock(120_000);
       start();
       ACTIVE.with_borrow_mut(|items| {
          items[0].start_slot(126_000);
@@ -2054,7 +2113,7 @@ mod regression_tests {
       video.pause_slot(6_000);
       ACTIVE.set(vec![video]);
       ENGINE.set(Engine::Paused(20_000));
-      CLOCK.set(120_000);
+      set_clock(120_000);
       start();
       ACTIVE.with_borrow_mut(|items| {
          items[0].start_slot(126_000);
@@ -2087,6 +2146,18 @@ mod regression_tests {
    }
 
    use super::*;
+
+   fn set_clock(ms: u64) {
+      host::with(|host| host.clock = ms);
+   }
+
+   fn sign_in(user: Option<u64>) {
+      host::with(|host| host.user = user);
+   }
+
+   fn toasts() -> Vec<String> {
+      host::with(|host| host.toasts.clone())
+   }
 
    fn item(id: &str, kind: quest::Kind, completed: bool) -> Active {
       Active {
@@ -2230,9 +2301,7 @@ mod regression_tests {
    #[test]
    fn preview_controls_do_not_start_work_and_stop_frees_slots() {
       fn press(tag: Hook) {
-         let mut callback = std::pin::pin!(PhoenixQuests::ui_event(tag, ui_handler::Event::Press, ()));
-         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-         assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
+         on_ui_event(tag, ui_handler::Event::Press);
       }
       PREVIEW_UNTIL.set(now() + 15_000);
       press(Hook::Details);
@@ -2265,7 +2334,7 @@ mod regression_tests {
       let expanded = ACTIVE.with_borrow(|items| panel_view(items));
       assert_eq!(expanded.subtitle, "🎮 0% · two\n🍿 0% · one");
       assert!(status_text().contains("PAUSED\n🍿 0% · One\n🎮 0% · Two"));
-      CLOCK.set(61_000);
+      set_clock(61_000);
       press(Hook::Resume);
       assert!(running() && DETAILS.get() && !tick_active());
       ACTIVE.with_borrow(|items| {
@@ -2319,7 +2388,7 @@ mod regression_tests {
    fn scan_and_signup_deadlines_are_independent() {
       ENGINE.set(Engine::Running);
       DETAILS.set(true);
-      TEST_USER.set(Some(7));
+      sign_in(Some(7));
       cooldown::record(7, now() + 871_000).unwrap();
       assert!(panel_view(&[]).subtitle.contains("🔒 signups in ~15m"));
       SCAN.set(Scan::Busy);
@@ -2392,56 +2461,50 @@ mod regression_tests {
 
    #[test]
    fn legacy_global_cooldown_does_not_block_any_account() {
-      sunbird::plugin::storage::set("enroll-after", "999999").unwrap();
+      host::storage::set("enroll-after", "999999").unwrap();
       assert_eq!(cooldown::until(Some(33)), 0);
-   }
-
-   fn notify_account(user: u64) {
-      let mut callback = std::pin::pin!(PhoenixQuests::account_switched(user));
-      let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-      assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
    }
 
    #[test]
    fn startup_account_notification_does_not_report_a_switch() {
       ENGINE.set(Engine::Stopped);
-      notify_account(123);
-      assert!(TOASTS.with_borrow(Vec::is_empty));
+      on_account_switched(123);
+      assert!(toasts().is_empty());
    }
 
    #[test]
    fn idle_startup_identity_change_does_not_claim_to_stop_quests() {
       ACCOUNT.set(Some(122));
       ENGINE.set(Engine::Stopped);
-      notify_account(123);
-      assert!(TOASTS.with_borrow(Vec::is_empty));
+      on_account_switched(123);
+      assert!(toasts().is_empty());
       assert_eq!(ACCOUNT.get(), Some(123));
    }
 
    #[test]
    fn repeated_same_account_notifications_keep_the_queue() {
-      notify_account(123);
-      TOASTS.with_borrow_mut(Vec::clear);
+      on_account_switched(123);
+      host::with(|host| host.toasts.clear());
       ENGINE.set(Engine::Running);
       ACTIVE.set(vec![item("same account", quest::Kind::Video, false)]);
-      for _ in 0..5 { notify_account(123); }
+      for _ in 0..5 { on_account_switched(123); }
       assert!(running());
       assert_eq!(ACTIVE.with_borrow(Vec::len), 1);
-      assert!(TOASTS.with_borrow(Vec::is_empty));
+      assert!(toasts().is_empty());
    }
 
    #[test]
    fn start_records_the_account_before_any_switch_notification() {
-      TEST_USER.set(Some(122));
+      sign_in(Some(122));
       start();
-      notify_account(123);
+      on_account_switched(123);
       assert!(!running());
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
    fn starting_a_new_run_discards_terminal_entries_from_the_previous_run() {
-      TEST_USER.set(Some(122));
+      sign_in(Some(122));
       ENGINE.set(Engine::Finished);
       ACTIVE.set(vec![
          item("old completed", quest::Kind::Game, true),
@@ -2455,12 +2518,12 @@ mod regression_tests {
    #[test]
    fn unknown_startup_identity_does_not_invent_an_account_switch() {
       start();
-      notify_account(123);
+      on_account_switched(123);
       assert!(running());
-      assert!(TOASTS.with_borrow(Vec::is_empty));
-      notify_account(124);
+      assert!(toasts().is_empty());
+      on_account_switched(124);
       assert!(!running());
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
@@ -2468,43 +2531,41 @@ mod regression_tests {
       ACCOUNT.set(Some(122));
       ENGINE.set(Engine::Paused(now()));
       ACTIVE.set(vec![item("paused account", quest::Kind::Video, false)]);
-      notify_account(123);
+      on_account_switched(123);
       assert!(matches!(ENGINE.get(), Engine::Stopped));
       assert!(ACTIVE.with_borrow(Vec::is_empty));
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
    fn account_switch_stops_and_clears_the_previous_queue() {
-      notify_account(122);
-      TOASTS.with_borrow_mut(Vec::clear);
+      on_account_switched(122);
+      host::with(|host| host.toasts.clear());
       ENGINE.set(Engine::Running);
       ACTIVE.set(vec![item("previous account", quest::Kind::Video, false)]);
       PAUSED.set(vec!["old pause".to_owned()]);
       SKIPPED.set(vec!["old skip".to_owned()]);
       STREAM_KEY.set(Some("old channel".to_owned()));
       LAST_SCAN.set(123);
-      let mut callback = std::pin::pin!(PhoenixQuests::account_switched(123));
-      let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-      assert!(std::future::Future::poll(callback.as_mut(), &mut context).is_ready());
+      on_account_switched(123);
       assert!(!running());
       assert!(ACTIVE.with_borrow(Vec::is_empty));
       assert!(PAUSED.with_borrow(Vec::is_empty));
       assert!(SKIPPED.with_borrow(Vec::is_empty));
       assert!(STREAM_KEY.with_borrow(Option::is_none));
       assert_eq!(LAST_SCAN.get(), 0);
-      assert_eq!(TOASTS.with_borrow(Vec::len), 1);
+      assert_eq!(toasts().len(), 1);
    }
 
    #[test]
    fn enrollment_cooldown_is_visible_even_without_a_queue() {
       ACTIVE.set(Vec::new());
       PAUSED.set(Vec::new());
-      TEST_USER.set(Some(44));
+      sign_in(Some(44));
       cooldown::record(44, 61_000).unwrap();
       ENGINE.set(Engine::Running);
       assert_eq!(panel_view(&[]).subtitle, "🔒 signups in ~1m");
-      TEST_USER.set(None);
+      sign_in(None);
    }
 
    #[test]
@@ -2641,5 +2702,317 @@ mod regression_tests {
          assert!(status.contains(key));
       }
       assert_eq!(panel.progress.unwrap().value, 1.0);
+   }
+}
+
+#[cfg(test)]
+mod fixtures {
+   use super::*;
+
+   pub fn item(id: &str, kind: quest::Kind) -> Active {
+      Active {
+         id: id.into(),
+         name: id.into(),
+         key: "WATCH_VIDEO".into(),
+         target: 300,
+         app_id: Some("123".into()),
+         kind,
+         started: false,
+         opened: false,
+         progress: 0,
+         next_due: 0,
+         last_post: 1_000,
+         video_suspended_at: None,
+         failures: 0,
+         done: false,
+         completed: false,
+         earlier: false,
+         claimed: false,
+         claim_attempted: false,
+         orbs: Default::default(),
+         sealed: None,
+         bypass_tried: false,
+         note: String::new(),
+      }
+   }
+}
+
+#[cfg(test)]
+mod play_tests {
+   use super::{fixtures::item, *};
+   use crate::host::discord_write::WriteMethod;
+   use std::pin::pin;
+
+   fn setup() -> Active {
+      host::with(|h| h.user = Some(11));
+      host::with(|h| h.settings.insert("playSound".into(), sunbird::plugin::settings::Value::Switch(true)));
+      ENGINE.set(Engine::Running);
+      CANCELLED.set(false);
+      let mut active = item("quest", quest::Kind::Game);
+      active.key = "PLAY_ON_DESKTOP".into();
+      active.target = 120;
+      active.started = true;
+      active.last_post = 0;
+      ACTIVE.set(vec![active.clone()]);
+      active
+   }
+   fn reply(value: i64, completed: bool, status: u16) {
+      let completed_at = if completed { r#""2026-01-01T00:00:00+00:00""# } else { "null" };
+      let body = format!(
+         r#"{{"completed_at":{completed_at},"progress":{{"PLAY_ON_DESKTOP":{{"value":{value}}}}}}}"#);
+      host::with(|h| h.replies.push_back((status, body)));
+   }
+   fn queued() -> Active { ACTIVE.with_borrow(|items| items[0].clone()) }
+   fn writes() -> Vec<String> {
+      host::with(|h| h.events.iter().filter_map(|e| e.strip_prefix("WriteMethod::")).map(str::to_owned).collect())
+   }
+   fn cues() -> usize { host::with(|h| h.events.iter().filter(|e| e.starts_with("sound")).count()) }
+
+   #[test]
+   fn desktop_play_sends_only_the_selected_application_without_a_channel() {
+         let active = setup();
+         reply(30, false, 200);
+         host::run(play_game(active, 1_000));
+         assert_eq!(writes(), [r#"Post /quests/quest/heartbeat {"application_id":"123","terminal":false}"#]);
+         let next = queued();
+         assert_eq!(next.progress, 30);
+         assert_eq!(next.next_due, 61_000);
+         assert!(!next.completed);
+   }
+   #[test]
+   fn opening_heartbeat_without_credit_is_not_a_failure() {
+         let active = setup();
+         reply(0, false, 200);
+         host::run(play_game(active, 1_000));
+         assert_eq!(queued().failures, 0);
+         reply(0, false, 200);
+         host::run(play_game(queued(), 61_000));
+         assert_eq!(queued().failures, 1);
+         // A released slot opens a new session, so its first beat is free again.
+         let mut released = queued();
+         released.failures = 0;
+         released.pause_slot(61_000);
+         released.start_slot(121_000);
+         ACTIVE.set(vec![released.clone()]);
+         reply(0, false, 200);
+         host::run(play_game(released, 121_000));
+         assert_eq!(queued().failures, 0);
+   }
+   #[test]
+   fn target_without_server_completion_does_not_complete_or_run_forever() {
+         let active = setup();
+         reply(120, false, 200);
+         host::run(play_game(active, 1_000));
+         for i in 1..=MAX_FAILURES {
+            reply(120, false, 200);
+            host::run(play_game(queued(), 1_000 + u64::from(i) * 60_000));
+            assert!(!queued().completed);
+         }
+         assert!(queued().done);
+         assert!(queued().note.contains("did not confirm"));
+         assert_eq!(cues(), 1);
+   }
+   #[test]
+   fn server_completion_sends_a_terminal_beat_and_finishes() {
+         let active = setup();
+         reply(120, true, 200);
+         host::run(play_game(active, 1_000));
+         assert!(queued().completed);
+         assert!(queued().done);
+         let writes = writes();
+         assert_eq!(writes.len(), 2);
+         assert!(writes[1].ends_with(r#"{"application_id":"123","terminal":true}"#));
+   }
+   #[test]
+   fn queued_heartbeat_is_cancelled_after_stop_pause_or_account_switch() {
+         let cancel: [fn(); 3] = [
+            || ENGINE.set(Engine::Stopped),
+            || PAUSED.set(vec!["quest".to_owned()]),
+            || host::with(|h| h.user = Some(22)),
+         ];
+         for cancel in cancel {
+            PAUSED.set(Vec::new());
+            let active = setup();
+            // An earlier write takes the current slot, so this one has to wait.
+            reply(0, false, 200);
+            host::run(traffic::send_json(WriteMethod::Post, "/science", None)).unwrap();
+            host::with(|h| { h.events.clear(); h.sleep_held = true; });
+            let mut beat = pin!(play_game(active, 1_000));
+            assert!(host::poll(beat.as_mut()).is_pending());
+            cancel();
+            host::with(|h| h.sleep_held = false);
+            assert!(host::poll(beat.as_mut()).is_ready());
+            assert!(writes().is_empty());
+            assert!(!queued().completed);
+         }
+   }
+   #[test]
+   fn response_from_an_old_account_does_not_update_the_queue() {
+         let active = setup();
+         reply(120, true, 200);
+         host::with(|h| h.held = true);
+         let mut beat = pin!(play_game(active, 1_000));
+         assert!(host::poll(beat.as_mut()).is_pending());
+         host::with(|h| { h.user = Some(22); h.held = false; });
+         assert!(host::poll(beat.as_mut()).is_ready());
+         assert_eq!(queued().progress, 0);
+         assert!(!queued().completed);
+         assert_eq!(writes().len(), 1);
+   }
+   #[test]
+   fn rejected_heartbeat_does_not_count_progress() {
+         let active = setup();
+         reply(120, true, 401);
+         host::run(play_game(active, 1_000));
+         assert_eq!(queued().progress, 0);
+         assert!(!queued().completed);
+         assert!(queued().note.contains("401"));
+   }
+   #[test]
+   fn missing_application_never_sends_a_heartbeat() {
+         let mut active = setup();
+         active.app_id = None;
+         host::run(play_game(active, 1_000));
+         assert!(writes().is_empty());
+         assert!(queued().done);
+         assert!(!queued().completed);
+   }
+   #[test]
+   fn task_selection_keeps_its_own_application_and_blocks_console_tasks() {
+         let mut quest = quest::Quest {
+            id: "quest".into(), name: "game".into(),
+            enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(),
+            tasks: vec![quest::Task { key: "PLAY_ON_DESKTOP".into(), target: 120,
+                  app_id: Some("123".into()), kind: quest::Kind::Unsupported }],
+            progress: Vec::new(), sealed: None,
+         };
+         let task = quest::pick(&quest).unwrap();
+         assert_eq!(task.app_id.as_deref(), Some("123"));
+         assert_eq!(task.kind, quest::Kind::Game);
+         for key in ["PLAY_ON_XBOX", "PLAY_ON_PLAYSTATION", "PLAY_UNKNOWN"] {
+            quest.tasks[0].key = key.into();
+            assert_eq!(quest::pick(&quest).unwrap().kind, quest::Kind::Unsupported);
+         }
+   }
+}
+
+#[cfg(test)]
+mod engine_tests {
+   use super::{fixtures::item, *};
+   use std::{
+      future::Future,
+      pin::pin,
+      task::{Context, Waker},
+   };
+
+   fn first() -> Active {
+      ACTIVE.with_borrow(|items| items[0].clone())
+   }
+
+   fn run_engine() {
+      host::with(|host| host.user = Some(11));
+      ENGINE.set(Engine::Running);
+      CANCELLED.set(false);
+   }
+
+   fn failing_achievement() -> Active {
+      run_engine();
+      let mut active = item("werewolf", quest::Kind::Achievement);
+      active.started = true;
+      active.failures = 5;
+      ACTIVE.set(vec![active.clone()]);
+      active
+   }
+
+   #[test]
+   fn disabled_bypass_marks_the_achievement_failed_and_shows_the_hint() {
+      let active = failing_achievement();
+      host::with(|host| {
+         host.settings.insert("playSound".into(), sunbird::plugin::settings::Value::Switch(true));
+      });
+      host::run(achievement_fallback(&active, false, "heartbeat credited nothing"));
+      let next = first();
+      assert!(next.done, "the quest must leave the active lane");
+      assert!(!next.completed);
+      assert!(next.note.contains("turn off achievement bypass"), "note: {}", next.note);
+      assert!(!next.note.contains("enable the achievement bypass"));
+      let sounds = host::with(|host| host.events.iter().filter(|event| event.starts_with("sound")).count());
+      assert_eq!(sounds, 1);
+   }
+
+   #[test]
+   fn an_unchanged_numeric_heartbeat_value_consumes_retries() {
+      let active = failing_achievement();
+      let mut next = active.clone();
+      apply_heartbeat_progress(&mut next, &active, Some(0));
+      assert_eq!(next.progress, 0);
+      assert_eq!(next.failures, active.failures + 1);
+
+      let mut progressed = active.clone();
+      apply_heartbeat_progress(&mut progressed, &active, Some(1));
+      assert_eq!(progressed.progress, 1);
+      assert_eq!(progressed.failures, 0);
+   }
+
+   #[test]
+   fn a_late_video_response_cannot_overwrite_a_quick_pause_and_resume() {
+      run_engine();
+      let mut active = item("q", quest::Kind::Video);
+      active.started = true;
+      ACTIVE.set(vec![active]);
+      host::with(|host| {
+         host.held = true;
+         host.replies = [(200, "{}".to_owned())].into();
+      });
+      let mut response = pin!(process(0, 6_000));
+      let mut context = Context::from_waker(Waker::noop());
+      assert!(response.as_mut().poll(&mut context).is_pending());
+      ACTIVE.with_borrow_mut(|items| items[0].pause_slot(6_000));
+      host::with(|host| host.held = false);
+      assert!(response.as_mut().poll(&mut context).is_ready());
+      assert_eq!(first().progress, 0, "the late response was stored");
+      ACTIVE.with_borrow_mut(|items| {
+         assert!(!items[0].started);
+         items[0].start_slot(126_000);
+         assert_eq!(items[0].video_timestamp(126_000), 5.0);
+      });
+   }
+
+   /// Clock times at which the video quest `id` posted its first progress.
+   fn first_posts(seen: &mut Vec<(String, u64)>) {
+      let (events, clock) = host::with(|host| (host.events.clone(), host.clock));
+      for id in ["0", "1"] {
+         let path = format!("/quests/{id}/video-progress");
+         if events.iter().any(|event| event.contains(&path)) && !seen.iter().any(|post| post.0 == id) {
+            seen.push((id.to_owned(), clock));
+         }
+      }
+   }
+
+   #[test]
+   fn slow_scan_does_not_shorten_initial_spacing() {
+      run_engine();
+      let mut seen = Vec::new();
+      host::with(|host| {
+         host.clock = 100_000;
+         host.read_ms = 40_000;
+         host.settings.insert("randomDelay".into(), sunbird::plugin::settings::Value::Number(0.0));
+      });
+      ACTIVE.set((0..2).map(|id| item(&id.to_string(), quest::Kind::Video)).collect());
+      let listed = [0, 1].map(|id| format!(r#"{{"id":"{id}"}}"#)).join(",");
+      host::with(|host| host.replies = [(200, format!(r#"{{"quests":[{listed}]}}"#))].into());
+      host::run(tick());
+      first_posts(&mut seen);
+      assert_eq!(seen.iter().map(|post| post.0.as_str()).collect::<Vec<_>>(), ["0"]);
+      assert!(seen[0].1 >= 140_000);
+      let started = seen[0].1;
+      host::with(|host| host.clock = started + 5_000);
+      host::run(tick());
+      first_posts(&mut seen);
+      assert_eq!(seen.len(), 1);
+      host::with(|host| host.clock = started + 45_000);
+      host::run(tick());
+      first_posts(&mut seen);
+      assert_eq!(seen.len(), 2);
    }
 }

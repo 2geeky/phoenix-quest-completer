@@ -12,6 +12,7 @@ TOOLCHAIN = "+nightly-2026-11-20"
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("sdk", type=Path, help="clean Sunbird checkout at the revision in sunbird.rev")
 parser.add_argument("--update-lock", action="store_true", help="rewrite Cargo.lock from the host's plugin lockfile")
+parser.add_argument("--test", action="store_true", help="run the native tests instead of packaging")
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 sdk = args.sdk.resolve()
@@ -35,11 +36,12 @@ if revision != pinned:
 if git("status", "--porcelain"):
     parser.error("The host checkout has local changes. Use a clean checkout.")
 wasm_opt = shutil.which(os.environ.get("WASM_OPT", "wasm-opt"))
-if not wasm_opt:
+if not args.test and not wasm_opt:
     parser.error(f"Binaryen {BINARYEN} is required. Put wasm-opt on PATH or set WASM_OPT.")
-version = subprocess.run([wasm_opt, "--version"], capture_output=True, text=True).stdout
-if not re.search(rf"version {BINARYEN}\b", version):
-    parser.error(f"Binaryen {BINARYEN} is required. {wasm_opt} reports: {version.strip() or 'nothing'}")
+if not args.test:
+    version = subprocess.run([wasm_opt, "--version"], capture_output=True, text=True).stdout
+    if not re.search(rf"version {BINARYEN}\b", version):
+        parser.error(f"Binaryen {BINARYEN} is required. {wasm_opt} reports: {version.strip() or 'nothing'}")
 
 workspace.mkdir(parents=True, exist_ok=True)
 sdk_path = (sdk / "crates/sdk").as_posix().replace('"', '\\"')
@@ -52,6 +54,9 @@ sdk_path = (sdk / "crates/sdk").as_posix().replace('"', '\\"')
 shutil.copytree(sdk / "plugins/.cargo", workspace / ".cargo", dirs_exist_ok=True)
 shutil.copy2(sdk / "plugins/rust-toolchain.toml", workspace / "rust-toolchain.toml")
 shutil.rmtree(plugin, ignore_errors=True)
+# Native builds generate the host bindings themselves and read them from here.
+shutil.rmtree(workspace / "wit", ignore_errors=True)
+shutil.copytree(sdk / "wit", workspace / "wit")
 shutil.copytree(root / "plugin", plugin)
 lock = workspace / "Cargo.lock"
 committed = root / "Cargo.lock"
@@ -64,6 +69,14 @@ if args.update_lock:
     shutil.copyfile(lock, committed)
 shutil.copyfile(committed, lock)
 subprocess.run([*resolve, "--locked"], cwd=workspace, stdout=subprocess.DEVNULL, check=True)
+
+if args.test:
+    # From outside the workspace, so the wasm target settings in .cargo stay out.
+    subprocess.run(
+        [cargo, TOOLCHAIN, "test", "--locked", "--manifest-path", str(workspace / "Cargo.toml")],
+        cwd=root, check=True,
+    )
+    raise SystemExit
 
 subprocess.run(
     [cargo, TOOLCHAIN, "run", "--locked", "--profile", "dev-fast", "-p", "plugin-pack", "--",

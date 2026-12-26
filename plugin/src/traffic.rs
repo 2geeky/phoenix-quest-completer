@@ -2,14 +2,14 @@
 
 use std::cell::Cell;
 
-use crate::sunbird::plugin::{
+use crate::host::{
    discord::Response,
    discord_write::{
       Write,
       WriteMethod,
       send,
    },
-   host::{
+   runtime::{
       now,
       sleep,
    },
@@ -43,7 +43,7 @@ pub fn suspend(account: u64, until: u64) {
 
 /// Whether the signed-in account is still restricted from quests.
 pub fn suspended() -> bool {
-   let current = crate::sunbird::plugin::host::current_user();
+   let current = crate::host::runtime::current_user();
    SUSPENDED.get().is_some_and(|(account, until)| current == Some(account) && now() < until)
 }
 
@@ -131,7 +131,7 @@ pub async fn send_once(
    active: impl Fn() -> bool,
 ) -> Result<Response, String> {
    pace().await;
-   if crate::sunbird::plugin::host::current_user() != Some(account) {
+   if crate::host::runtime::current_user() != Some(account) {
       return Err("account changed while the request was queued".to_owned());
    }
    if !active() {
@@ -175,4 +175,44 @@ fn global(response: &Response) -> bool {
       .and_then(|body| body.get("global"))
       .and_then(|value| value.boolean())
       == Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::host;
+
+   /// Milliseconds a write to `next` waits after `first` is rejected for an hour.
+   fn waited(first: &str, next: &str, global: bool) -> u64 {
+      host::with(|host| {
+         host.user = Some(7);
+         host.replies = [
+            (429, format!(r#"{{"retry_after":3600,"global":{global}}}"#)),
+            (200, String::new()),
+         ]
+         .into();
+      });
+      host::run(send_once(7, WriteMethod::Post, first, None, || true)).unwrap();
+      let before = now();
+      host::run(send_json(WriteMethod::Post, next, None)).unwrap();
+      now() - before
+   }
+
+   #[test]
+   fn enrollment_limit_does_not_hold_claims_or_progress() {
+      for next in ["/quests/b/claim-reward", "/quests/b/heartbeat", "/quests/b/video-progress"] {
+         let wait = waited("/quests/a/enroll", next, false);
+         assert!(wait < 3_000, "{next} waited {wait} ms");
+      }
+   }
+
+   #[test]
+   fn global_limit_on_enrollment_holds_every_write() {
+      assert!(waited("/quests/a/enroll", "/quests/b/heartbeat", true) >= 3_500_000);
+   }
+
+   #[test]
+   fn progress_limit_still_holds_the_next_write() {
+      assert!(waited("/quests/a/heartbeat", "/quests/b/heartbeat", false) >= 3_500_000);
+   }
 }

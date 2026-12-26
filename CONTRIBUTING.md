@@ -8,8 +8,8 @@ Read the [architecture](docs/ARCHITECTURE.md) before changing task selection, sc
 
 1. Start a branch from the current `main`.
 2. Follow the existing Rust and Python structure. Avoid unrelated formatting changes.
-3. Add a small regression test when behavior changes. Use synthetic data and host stubs.
-4. Run the relevant regression suites. Build the complete Wasm component when plugin code or packaging changes.
+3. Add a small regression test when behavior changes. Use synthetic data and the fake host.
+4. Run the tests. Build the complete Wasm component when plugin code or packaging changes.
 5. Update the documentation for changed commands, settings, host requirements, or limitations.
 6. Open a pull request. Explain the problem, resulting behavior, checks run, and untested paths.
 
