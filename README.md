@@ -3,7 +3,7 @@
 A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/sunbird), written in Rust and built as a WebAssembly component. It works through the quests on the account you are signed in to and shows its progress in a floating panel that you can drag.
 
 > [!WARNING]
-> Automating quests breaks Discord's terms and can get your account restricted. The same applies to the `badge` command, which sends forged telemetry.
+> Automating quests breaks Discord's terms and can get your account restricted.
 
 | Running | Paused |
 | --- | --- |
@@ -27,7 +27,6 @@ Collapsed:
 - **Quest panel.** See what runs, the time left and the Orbs still to earn. Drag the panel, collapse it, and pause or resume from its header.
 - **Rate limit handling.** When Discord refuses new signups, the panel counts down and accepted quests keep running.
 - **Opt-in actions.** Automatic enrollment, auto-start, reward claims and the achievement fallback are all off until you turn them on.
-- **Badge run.** `/phoenix badge games:<1-500>` sends play telemetry for titles this account has not sent before. No game starts. Discord does not confirm that these events count toward a badge. [Details](docs/USAGE.md#badge-command).
 
 A sent heartbeat does not guarantee a finished quest or a reward.
 
@@ -61,7 +60,6 @@ Automatic enrollment is off, so a first run works only on quests you already acc
 | `/phoenix stop` | Ends the run and clears the queue. |
 | `/phoenix status` | Lists quests by state, with failure reasons. |
 | `/phoenix preview` | Shows the panel for 15 seconds without doing any work. |
-| `/phoenix badge games:<1-500>` | Starts a badge run. Stop the quest queue first. |
 | `/phoenix types` | Lists unsupported task types. |
 | `/phoenix debug` | Shows a read-only summary. |
 
@@ -93,7 +91,6 @@ Live checks are limited. On 2026-12-26 the plugin ran on unmodified Sunbird on m
 - [Building](docs/BUILDING.md): toolchain, host requirements and tests
 - [Panel states](docs/PANEL-STATES.md): the panel in each state
 - [Architecture](docs/ARCHITECTURE.md): modules, scheduling, requests and limits
-- [Glossary](GLOSSARY.md)
 - [Contributing](CONTRIBUTING.md)
 
 ## Credits and license
