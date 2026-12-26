@@ -1,0 +1,262 @@
+use crate::*;
+
+pub(crate) async fn refresh() -> Result<bool, String> {
+   let account = current_user().ok_or("no confirmed account for the quest scan")?;
+   let quests = quest::fetch().await?;
+   if !tick_active() { return Ok(false); }
+   if current_user() != Some(account) {
+      return Err("account changed during quest scan".to_owned());
+   }
+   let options = Options::load();
+   let stamp = now();
+   let mut active_list = ACTIVE.with_borrow(|active| active.clone());
+   active_list.retain(|item| item.done || quests.iter().any(|quest| quest.id == item.id));
+
+   let mut with_tasks = 0usize;
+   let mut runnable = 0usize;
+   let mut enrolled_count = 0usize;
+   let mut claimed_count = 0usize;
+   let mut newly_completed = Vec::new();
+   let mut pending = false;
+   for (index, quest) in quests.iter().enumerate() {
+      if !quest.tasks.is_empty() {
+         with_tasks += 1;
+      }
+      if quest.enrolled {
+         enrolled_count += 1;
+      }
+      if quest.claimed {
+         claimed_count += 1;
+         if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
+            active.claimed = true;
+         }
+      }
+      if !quest.claimed && paused(&quest.id, &quest.name) { pending = true; }
+      if quest.claimed || skipped(&quest.id) || paused(&quest.id, &quest.name) {
+         continue;
+      }
+      let Some(task) = quest::pick(quest) else {
+         continue;
+      };
+      runnable += usize::from(!is_unsupported(task.kind));
+      if options.orb_quests_only && !quest.orbs.any() {
+         continue;
+      }
+      if is_unsupported(task.kind) {
+         let note = unsupported_reason(&task.key);
+         if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
+            active.orbs = quest.orbs;
+            active.key = task.key;
+            active.kind = task.kind;
+            active.completed = quest.completed;
+            if !active.done {
+               active.note = note.to_owned();
+            }
+         } else {
+            active_list.push(Active {
+               id: quest.id.clone(),
+               name: quest.name.clone(),
+               key: task.key,
+               target: task.target,
+               app_id: task.app_id,
+               kind: task.kind,
+               started: false,
+               opened: false,
+               progress: 0,
+               next_due: u64::MAX,
+               last_post: stamp,
+               video_suspended_at: None,
+               failures: 0,
+               done: false,
+               completed: quest.completed,
+               earlier: quest.completed,
+               claimed: false,
+               claim_attempted: false,
+               orbs: quest.orbs,
+               sealed: quest.sealed.clone(),
+               bypass_tried: false,
+               note: note.to_owned(),
+            });
+         }
+         continue;
+      }
+
+      let mut enrolled = quest.enrolled;
+      if !enrolled && !quest.completed && options.auto_enroll {
+         // Discord's enroll route is one shared bucket. A 429 answers for every
+         // quest, so wait out its `retry_after` without holding up the scan or
+         // the quests already enrolled.
+         if now() < cooldown::until(current_user()) {
+            pending = true;
+            continue;
+         }
+         let response = quest::enroll(quest, options.verbose, account).await;
+         if let Ok(response) = &response && response.status == 429 {
+            let wait = traffic::cooldown(response).unwrap_or(60_000);
+            cooldown::record(account, now().saturating_add(wait))?;
+         }
+         if !tick_active() { return Ok(false); }
+         if current_user() != Some(account) {
+            return Err("account changed during enrollment".to_owned());
+         }
+         match response {
+            Ok(response) if (200..300).contains(&response.status) => enrolled = true,
+            Ok(response) if matches!(response.status, 403 | 404 | 410) => {
+               SKIPPED.with_borrow_mut(|skipped| skipped.push(quest.id.clone()));
+               continue;
+            },
+            Ok(response) if response.status == 429 => {
+               pending = true;
+               let wait = traffic::cooldown(&response).unwrap_or(60_000);
+               log(
+                  Level::Warn,
+                  &format!(
+                     "enroll {}: rate limited, next enroll in {}s",
+                     quest.name,
+                     wait.div_ceil(1_000)
+                  ),
+               );
+               continue;
+            },
+            Ok(response) => {
+               log(
+                  Level::Warn,
+                  &format!("enroll {} returned HTTP {}", quest.name, response.status),
+               );
+            },
+            Err(err) => log(Level::Warn, &format!("enroll {}: {err}", quest.name)),
+         }
+      }
+      if !enrolled {
+         pending |= options.auto_enroll && !quest.completed;
+         continue;
+      }
+
+      let progress = progress_of(quest, &task.key);
+      if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
+         active.name = quest.name.clone();
+         active.orbs = quest.orbs;
+         active.key = task.key.clone();
+         active.target = task.target;
+         active.app_id = task.app_id.clone();
+         active.kind = task.kind;
+         active.progress = active.progress.max(progress);
+         if quest.completed {
+            if !active.completed { newly_completed.push(active.id.clone()); }
+            active.done = true;
+            active.completed = true;
+            active.note = "completed".to_owned();
+         }
+      } else {
+         active_list.push(Active {
+            id: quest.id.clone(),
+            name: quest.name.clone(),
+            key: task.key,
+            target: task.target,
+            app_id: task.app_id,
+            kind: task.kind,
+            started: false,
+            opened: false,
+            progress,
+            next_due: stamp + 1_500 + (index as u64 % 3) * 1_200,
+            last_post: stamp,
+            video_suspended_at: None,
+            failures: 0,
+            done: quest.completed,
+            completed: quest.completed,
+            earlier: quest.completed,
+            claimed: quest.claimed,
+            claim_attempted: false,
+            orbs: quest.orbs,
+            sealed: quest.sealed.clone(),
+            bypass_tried: false,
+            note: if quest.completed {
+               "completed".to_owned()
+            } else {
+               String::new()
+            },
+         });
+      }
+   }
+   LAST_SCAN.set(stamp);
+   ACTIVE.with_borrow(|current| {
+      for item in &mut active_list {
+         if let Some(latest) = current.iter().find(|latest| latest.id == item.id) {
+            item.preserve_slot_state(latest);
+         }
+      }
+   });
+   ACTIVE.set(active_list);
+   for id in newly_completed { sessions::completed(&id); }
+   let queued = ACTIVE.with_borrow(Vec::len);
+   log(
+      Level::Info,
+      &format!(
+         "scan: {} quests, {with_tasks} with tasks, {runnable} runnable, \
+          {enrolled_count} enrolled, {claimed_count} claimed, {queued} queued",
+         quests.len()
+      ),
+   );
+   if with_tasks == 0 && !quests.is_empty() && let Some(sample) = quest::first_config() {
+      log(Level::Warn, &format!("scan sample: {sample}"));
+   }
+   Ok(!pending)
+}
+
+pub(crate) async fn claim_done() {
+   if !Options::load().try_to_claim_reward {
+      return;
+   }
+   let pending = ACTIVE.with_borrow(|active_list| {
+      active_list
+         .iter()
+         .filter(|item| item.done && item.completed && !item.claimed)
+         .filter(|item| !item.claim_attempted)
+         .cloned()
+         .collect::<Vec<_>>()
+   });
+   for active in pending {
+      ACTIVE.with_borrow_mut(|active_list| {
+         if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
+            item.claim_attempted = true;
+         }
+      });
+      let quest = quest::Quest {
+         id: active.id.clone(),
+         name: active.name.clone(),
+         enrolled: true,
+         completed: true,
+         claimed: false,
+         orbs: active.orbs,
+         tasks: Vec::new(),
+         progress: Vec::new(),
+         sealed: active.sealed.clone(),
+      };
+      let result = quest::claim(&quest).await;
+      if !tick_active() { return; }
+      match result {
+         Ok(claim) if claim.claimed => {
+            ACTIVE.with_borrow_mut(|active_list| {
+               if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
+                  item.claimed = true;
+                  item.note = "claimed".to_owned();
+               }
+            });
+            if Options::load().notify {
+               toast(&format!("Claimed · {}", short_name(&active.name, 24)));
+            }
+         },
+         Ok(claim) if claim.captcha => {
+            done(&active.id, "claim needs a captcha", false);
+         },
+         Ok(claim) => {
+            done(
+               &active.id,
+               claim.message.as_deref().unwrap_or("claim failed"),
+              false,
+            );
+         },
+         Err(err) => done(&active.id, &err, false),
+      }
+   }
+}
