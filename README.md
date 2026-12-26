@@ -94,4 +94,4 @@ Live checks are limited. On 2026-12-26 the plugin ran on unmodified Sunbird on m
 
 ## Credits and license
 
-[MIT](LICENSE). Phoenix Quests builds on [nyxxbit's OrionQuests](https://github.com/nyxxbit/discord-quest-completer) and [alunit3's Sunbird Rust port](https://github.com/sunbird-tools/sunbird/pull/604). 2geeky maintains it. See the [credits](docs/CREDITS.md).
+[EUPL-1.2](LICENSE), Copyright (c) 2026 2geeky. Code inherited from upstream and releases up to this change stay available under the [MIT license](LICENSE-MIT). Phoenix Quests builds on [nyxxbit's OrionQuests](https://github.com/nyxxbit/discord-quest-completer) and [alunit3's Sunbird Rust port](https://github.com/sunbird-tools/sunbird/pull/604). 2geeky maintains it. See the [credits](docs/CREDITS.md).

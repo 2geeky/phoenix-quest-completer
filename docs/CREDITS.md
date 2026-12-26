@@ -11,7 +11,9 @@ Phoenix Quests has two upstream sources. It extends an existing Rust port. It is
 
 ## License notices
 
-The [MIT license](../LICENSE) retains the original copyright notice. The additional 2geeky notice covers this fork's contributions. It does not replace earlier notices or claim authorship of the entire Rust codebase.
+Phoenix Quests is licensed under the [EUPL-1.2](../LICENSE). Copyright (c) 2026 2geeky for this fork's contributions.
+
+Inherited code keeps its [MIT notice](../LICENSE-MIT), which names the original author. Versions published before the change to EUPL-1.2 remain available under MIT. Neither notice claims authorship of the entire Rust codebase.
 
 The source header in [lib.rs](../plugin/src/lib.rs) retains the original OrionQuests attribution. The table above records the Rust port's lineage and this fork's role. Keep applicable upstream notices when redistributing the code or substantial portions of it.
 

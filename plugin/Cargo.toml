@@ -3,6 +3,7 @@ name              = "phoenix-quests"
 version           = "0.3.6"
 edition.workspace = true
 publish.workspace = true
+license           = "EUPL-1.2 AND MIT"
 
 [lib]
 crate-type = [ "cdylib" ]

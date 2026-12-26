@@ -1,6 +1,7 @@
 //! OrionQuests for Sunbird: enrolls quests, advances the REST-completable
 //! task types, and claims rewards. Ported from nyxxbit/discord-quest-completer
 //! (MIT, Copyright (c) 2026 Gabriel Bertolassi, Copyright (c) 2026 nyxxbit).
+//! Changes after the port: Copyright (c) 2026 2geeky, EUPL-1.2 (see LICENSE).
 
 // A native build leaves out the `Plugin` impl, so what only it calls looks unused.
 // Run state stays in `RefCell`s; a borrow held across an await would panic.

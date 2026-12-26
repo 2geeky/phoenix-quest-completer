@@ -41,4 +41,4 @@ Do not publish a security report that includes private data. Describe the affect
 
 ## Attribution
 
-Keep the [MIT notices](LICENSE) and [upstream credits](docs/CREDITS.md). Describe this project as a fork of the Rust port. Do not claim that all inherited code was written here.
+Contributions are accepted under [EUPL-1.2](LICENSE). Keep the [MIT notices](LICENSE-MIT) and [upstream credits](docs/CREDITS.md). Describe this project as a fork of the Rust port. Do not claim that all inherited code was written here.
