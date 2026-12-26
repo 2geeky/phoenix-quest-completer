@@ -8,41 +8,12 @@ pub(crate) fn start() {
    }
    // A finished badge run only holds the card open.
    badge::clear();
-   if ACCOUNT.get().is_none() { ACCOUNT.set(current_user()); }
-   match ENGINE.replace(Engine::Running) {
-      Engine::Paused(since) => {
-         let elapsed = now().saturating_sub(since);
-         INITIAL_STARTS.update(|mut lanes| {
-            for (count, due) in &mut lanes { if *count > 0 { *due = due.saturating_add(elapsed); } }
-            lanes
-         });
-         ACTIVE.with_borrow_mut(|items| {
-            for item in items {
-               // Paused time earns no video progress.
-               if item.video_suspended_at.is_none() {
-                  item.last_post = item.last_post.saturating_add(elapsed);
-               }
-               item.next_due = item.next_due.saturating_add(elapsed);
-               item.opened = false;
-            }
-         });
-      },
-      Engine::Finished => {
-         INITIAL_STARTS.set([(0, 0); 2]);
-         // A new run starts from the server's current uncompleted quests.
-         // Terminal entries from the previous run must not inflate its count.
-         ACTIVE.set(Vec::new());
-         DETAILS.set(true);
-         LAST_SCAN.set(0);
-         BYPASS_HINT_UNTIL.set(0);
-      },
-      Engine::Stopped => {
-         INITIAL_STARTS.set([(0, 0); 2]);
-         DETAILS.set(true);
-         LAST_SCAN.set(0);
-         BYPASS_HINT_UNTIL.set(0);
-      },
-      Engine::Running => return,
+   let state = run_state();
+   if state.account.get().is_none() { state.account.set(current_user()); }
+   match state.start(now()) {
+      Some(true) => DETAILS.set(true),
+      Some(false) => {},
+      None => return,
    }
    PREVIEW_UNTIL.set(0);
    draw_panel();
@@ -54,35 +25,23 @@ pub(crate) fn pause_queue() {
       draw_panel();
       return;
    }
-   if running() {
-      ENGINE.set(Engine::Paused(now()));
-      CANCELLED.set(true);
+   if run_state().pause(now()) {
       sessions::clear();
-      SCAN.set(Scan::Idle);
       draw_panel();
    }
 }
 
 pub(crate) fn stop() {
-   ENGINE.set(Engine::Stopped);
-   CANCELLED.set(true);
+   run_state().stop();
    sessions::clear();
    badge::clear();
    PREVIEW_UNTIL.set(0);
-   ACTIVE.set(Vec::new());
-   PAUSED.set(Vec::new());
-   SKIPPED.set(Vec::new());
-   STREAM_KEY.set(None);
-   LAST_SCAN.set(0);
-   INITIAL_STARTS.set([(0, 0); 2]);
-   SCAN.set(Scan::Idle);
-   BYPASS_HINT_UNTIL.set(0);
    draw_panel();
 }
 
 /// Discord restricted this account's quests: end the queue instead of rescanning.
 pub(crate) fn halt_suspended() {
-   if !matches!(ENGINE.get(), Engine::Stopped) { stop(); }
+   if !matches!(run_state().engine.get(), Engine::Stopped) { stop(); }
    let text = "Discord has suspended quests on this account. Phoenix Quests stopped.";
    log(Level::Warn, text);
    toast(text);
@@ -111,11 +70,11 @@ pub(crate) async fn quest_types() -> Result<String, String> {
 }
 
 pub(crate) async fn start_badge(requested: usize) -> String {
-   if !matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) || badge::active() {
+   if !matches!(run_state().engine.get(), Engine::Stopped | Engine::Finished) || badge::active() {
       return "Stop or close the current run before starting the badge".to_owned();
    }
    stop();
-   ACCOUNT.set(current_user());
+   run_state().account.set(current_user());
    let result = badge::start(requested).await;
    draw_panel();
    match result {
@@ -137,12 +96,12 @@ pub(crate) fn on_ui_event(tag: Hook, event: ui_handler::Event) {
          matches!(run.state, badge::State::Completed | badge::State::Failed)) => stop(),
       Hook::Stop if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => stop(),
       Hook::Resume if badge::snapshot().is_some_and(|run| run.state == badge::State::Paused) => start(),
-      Hook::Close if matches!(ENGINE.get(), Engine::Stopped | Engine::Finished) => {
+      Hook::Close if matches!(run_state().engine.get(), Engine::Stopped | Engine::Finished) => {
          stop();
       },
       Hook::Pause => pause_queue(),
-      Hook::Resume if matches!(ENGINE.get(), Engine::Paused(_)) => start(),
-      Hook::Stop if matches!(ENGINE.get(), Engine::Paused(_)) => {
+      Hook::Resume if matches!(run_state().engine.get(), Engine::Paused(_)) => start(),
+      Hook::Stop if matches!(run_state().engine.get(), Engine::Paused(_)) => {
          stop();
          toast("Phoenix Quests stopped");
       },

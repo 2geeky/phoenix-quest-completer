@@ -9,7 +9,7 @@ pub(crate) async fn refresh() -> Result<bool, String> {
    }
    let options = Options::load();
    let stamp = now();
-   let mut active_list = ACTIVE.with_borrow(|active| active.clone());
+   let mut active_list = run_state().queue(|active| active.clone());
    active_list.retain(|item| item.done || quests.iter().any(|quest| quest.id == item.id));
 
    let mut with_tasks = 0usize;
@@ -102,7 +102,7 @@ pub(crate) async fn refresh() -> Result<bool, String> {
          match response {
             Ok(response) if (200..300).contains(&response.status) => enrolled = true,
             Ok(response) if matches!(response.status, 403 | 404 | 410) => {
-               SKIPPED.with_borrow_mut(|skipped| skipped.push(quest.id.clone()));
+               run_state().skip(quest.id.clone());
                continue;
             },
             Ok(response) if response.status == 429 => {
@@ -178,17 +178,17 @@ pub(crate) async fn refresh() -> Result<bool, String> {
          });
       }
    }
-   LAST_SCAN.set(stamp);
-   ACTIVE.with_borrow(|current| {
+   run_state().last_scan.set(stamp);
+   run_state().queue(|current| {
       for item in &mut active_list {
          if let Some(latest) = current.iter().find(|latest| latest.id == item.id) {
             item.preserve_slot_state(latest);
          }
       }
    });
-   ACTIVE.set(active_list);
+   run_state().set_queue(active_list);
    for id in newly_completed { sessions::completed(&id); }
-   let queued = ACTIVE.with_borrow(Vec::len);
+   let queued = run_state().queue(Vec::len);
    log(
       Level::Info,
       &format!(
@@ -207,7 +207,7 @@ pub(crate) async fn claim_done() {
    if !Options::load().try_to_claim_reward {
       return;
    }
-   let pending = ACTIVE.with_borrow(|active_list| {
+   let pending = run_state().queue(|active_list| {
       active_list
          .iter()
          .filter(|item| item.done && item.completed && !item.claimed)
@@ -216,7 +216,7 @@ pub(crate) async fn claim_done() {
          .collect::<Vec<_>>()
    });
    for active in pending {
-      ACTIVE.with_borrow_mut(|active_list| {
+      run_state().queue_mut(|active_list| {
          if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
             item.claim_attempted = true;
          }
@@ -236,7 +236,7 @@ pub(crate) async fn claim_done() {
       if !tick_active() { return; }
       match result {
          Ok(claim) if claim.claimed => {
-            ACTIVE.with_borrow_mut(|active_list| {
+            run_state().queue_mut(|active_list| {
                if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
                   item.claimed = true;
                   item.note = "claimed".to_owned();

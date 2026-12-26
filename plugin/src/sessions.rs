@@ -1,7 +1,7 @@
 //! Optional presence and completion cues. Quest credit still comes from REST.
 
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, rc::Rc};
-use crate::{Options, ACTIVE, running, current_user, game_active, jitter, log, now, paused, quest};
+use crate::{Options, run_state, running, current_user, game_active, jitter, log, now, paused, quest};
 use crate::host::{
    discord_write::{ActivitySuppression, GameSession, start_game_session,
       start_game_session_protected, suppress_game_activity_for},
@@ -82,7 +82,7 @@ pub fn hiding_changed() {
 }
 
 fn game_running(id: &str) -> bool {
-   ACTIVE.with_borrow(|items| items.iter().any(|item| item.id == id && item.kind == quest::Kind::Game
+   run_state().queue(|items| items.iter().any(|item| item.id == id && item.kind == quest::Kind::Game
       && item.started && !item.done && !paused(&item.id, &item.name)))
 }
 
@@ -219,7 +219,7 @@ pub fn badge_finished() {
 }
 
 fn has_game() -> bool {
-   PLAYING.with_borrow(|items| !items.is_empty()) || ACTIVE.with_borrow(|items|
+   PLAYING.with_borrow(|items| !items.is_empty()) || run_state().queue(|items|
       items.iter().any(|item| item.kind == quest::Kind::Game && item.started && !item.done && !paused(&item.id, &item.name)))
 }
 
@@ -244,7 +244,7 @@ pub async fn sync() {
          .filter(|(_, item)| item.held.is_none()).map(|(id, item)| (id.clone(), item.app)).collect());
       for (id, app) in restart { prepare_in(&id, app, Rc::clone(&ctx)).await; }
    } else { HIDDEN.set(None); }
-   let finished = ACTIVE.with_borrow(|items| !items.is_empty() && items.iter().all(|item|
+   let finished = run_state().queue(|items| !items.is_empty() && items.iter().all(|item|
       item.done || matches!(item.kind, quest::Kind::Stream | quest::Kind::Unsupported)));
    if finished && COMPLETED.get() && !QUEUE_NOTIFIED.replace(true) {
       crate::host::runtime::sleep(200).await;
@@ -256,7 +256,7 @@ pub async fn sync() {
 mod tests {
    use super::*;
    use crate::{
-      Engine, ENGINE, CANCELLED, PAUSED, RANDOM_STATE, OptionsKey, on_setting_changed,
+      Engine, RANDOM_STATE, OptionsKey, on_setting_changed,
       fixtures::item, host::{self, run}, sunbird::plugin::settings::Value,
    };
    use std::{future::Future, pin::Pin};
@@ -277,13 +277,13 @@ mod tests {
    fn setup() {
       clock(500);
       user(11);
-      ENGINE.set(Engine::Running);
-      CANCELLED.set(false);
+      run_state().engine.set(Engine::Running);
+      run_state().begin_tick();
       hide_activity(true);
       set("playSound", Value::Switch(true));
       set("randomDelay", Value::Number(0.0));
       set("playSessionTail", Value::Number(2.0));
-      ACTIVE.set(vec![started("q")]);
+      run_state().set_queue(vec![started("q")]);
    }
    fn events() -> Vec<&'static str> {
       host::with(|h| h.events.iter().filter_map(|event| match event.as_str() {
@@ -313,7 +313,7 @@ mod tests {
       setup();
       run(prepare("q", 123, 11));
       assert_eq!(events(), ["hide", "start"]);
-      ACTIVE.with_borrow_mut(|a| a[0].done = true);
+      run_state().queue_mut(|a| a[0].done = true);
       completed("q"); run(sync());
       assert_eq!(events(), ["hide", "start", "tone", "queue"]);
       clock(49_000); run(sync());
@@ -324,14 +324,14 @@ mod tests {
    fn stop_releases_tail_and_privacy_immediately() {
       setup();
       run(prepare("q", 123, 11)); completed("q");
-      ENGINE.set(Engine::Stopped); clear();
+      run_state().engine.set(Engine::Stopped); clear();
       assert_eq!(events(), ["hide", "start", "tone", "close", "restore"]);
    }
    #[test]
    fn pause_releases_running_presence_and_disabled_sound_stays_silent() {
       setup();
       set("playSound", Value::Switch(false));
-      run(prepare("q", 123, 11)); PAUSED.set(vec!["q".to_owned()]); run(sync());
+      run(prepare("q", 123, 11)); run_state().set_paused(vec!["q".to_owned()]); run(sync());
       assert_eq!(events(), ["hide", "start", "close", "restore"]);
       completed("q"); assert_eq!(events().len(), 4);
    }
@@ -367,7 +367,7 @@ mod tests {
       RANDOM_STATE.set(7); let extra = crate::random_delay_ms(15.0); RANDOM_STATE.set(7);
       assert!(extra > 0);
       run(prepare("q", 123, 11));
-      ACTIVE.with_borrow_mut(|a| a[0].done = true); completed("q");
+      run_state().queue_mut(|a| a[0].done = true); completed("q");
       clock(48_499 + extra); run(sync()); assert!(!events().contains(&"close"));
       clock(48_500 + extra); run(sync()); assert_eq!(events().iter().filter(|e| **e == "close").count(), 1);
    }
@@ -486,7 +486,7 @@ mod tests {
    fn two_sessions_share_protection_in_both_completion_orders() {
       for reverse in [false,true] {
        setup();
-      ACTIVE.with_borrow_mut(|a| a.push(started("r")));
+      run_state().queue_mut(|a| a.push(started("r")));
        host::with(|h| h.session_held = true); let mut q=Box::pin(prepare("q",123,11));
        let mut r=Box::pin(prepare("r",456,11));
        assert!(!ready(q.as_mut())); assert!(!ready(r.as_mut())); host::with(|h| h.session_held = false);
@@ -500,7 +500,7 @@ mod tests {
    fn pause_then_resume_rejects_pending_rpc_and_preserves_new_session() {
       setup();
       host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
-      assert!(!ready(old.as_mut())); ENGINE.set(Engine::Stopped); clear(); ENGINE.set(Engine::Running);
+      assert!(!ready(old.as_mut())); run_state().engine.set(Engine::Stopped); clear(); run_state().engine.set(Engine::Running);
       host::with(|h| h.session_held = false); run(prepare("q",123,11)); assert!(ready(old.as_mut()));
       assert_eq!(events().iter().filter(|e| **e=="close").count(),1);
       clear(); assert_eq!(events().iter().filter(|e| **e=="close").count(),2);
@@ -517,7 +517,7 @@ mod tests {
    #[test]
    fn tail_deadline_survives_hide_transition() {
       setup();
-      run(prepare("q",123,11)); ACTIVE.with_borrow_mut(|a|a[0].done=true);
+      run(prepare("q",123,11)); run_state().queue_mut(|a|a[0].done=true);
       completed("q"); hide_activity(false); run(sync());
       assert!(events().ends_with(&["close","restore","start","queue"]));
       clock(49_000); run(sync()); assert_eq!(events().last(),Some(&"close")); clear();
@@ -533,8 +533,8 @@ mod tests {
    fn per_quest_pause_during_rpc_does_not_replace_resumed_session() {
       setup();
       host::with(|h| h.session_held = true); let mut old=Box::pin(prepare("q",123,11));
-      assert!(!ready(old.as_mut())); PAUSED.set(vec!["q".to_owned()]); run(sync());
-      PAUSED.set(Vec::new()); host::with(|h| h.session_held = false); run(prepare("q",123,11));
+      assert!(!ready(old.as_mut())); run_state().set_paused(vec!["q".to_owned()]); run(sync());
+      run_state().set_paused(Vec::new()); host::with(|h| h.session_held = false); run(prepare("q",123,11));
       assert!(ready(old.as_mut())); assert_eq!(events().iter().filter(|e| **e=="close").count(),1);
       clear(); assert_eq!(events().iter().filter(|e| **e=="close").count(),2);
    }
@@ -548,7 +548,7 @@ mod tests {
    #[test]
    fn old_queue_cue_cannot_sound_in_same_account_restart() {
       setup();
-      ACTIVE.with_borrow_mut(|a|a[0].done=true); completed("q");
+      run_state().queue_mut(|a|a[0].done=true); completed("q");
       host::with(|h| h.sleep_held = true); let mut old=Box::pin(sync()); assert!(!ready(old.as_mut()));
       clear(); run(prepare("q",123,11)); host::with(|h| h.sleep_held = false);
       assert!(ready(old.as_mut())); assert!(!events().contains(&"queue")); clear();
@@ -558,7 +558,7 @@ mod tests {
       setup();
       host::with(|h| h.hide_held = true); let mut old=Box::pin(prepare("q",123,11));
       assert!(!ready(old.as_mut())); host::with(|h| h.hide_held = false);
-      ACTIVE.with_borrow_mut(|a| {a[0].done=true; a.push(started("r"));});
+      run_state().queue_mut(|a| {a[0].done=true; a.push(started("r"));});
       run(prepare("r",456,11)); assert!(ready(old.as_mut()));
       assert_eq!(events(),["hide","start"]);
       clear(); assert!(events().ends_with(&["close","restore"]));
@@ -567,7 +567,7 @@ mod tests {
    fn concurrent_acquisitions_share_guard_in_both_return_orders() {
       for reverse in [false,true] {
        setup();
-      ACTIVE.with_borrow_mut(|a| a.push(started("r")));
+      run_state().queue_mut(|a| a.push(started("r")));
        host::with(|h| h.hide_held = true); let mut q=Box::pin(prepare("q",123,11));
        let mut r=Box::pin(prepare("r",456,11));
        assert!(!ready(q.as_mut())); assert!(!ready(r.as_mut())); host::with(|h| h.hide_held = false);
@@ -601,7 +601,7 @@ mod tests {
    #[test]
    fn hiding_callback_closes_live_tail_before_restore_and_keeps_deadline() {
       setup();
-      run(prepare("q",123,11)); ACTIVE.with_borrow_mut(|a|a[0].done=true); completed("q"); clock(20_000);
+      run(prepare("q",123,11)); run_state().queue_mut(|a|a[0].done=true); completed("q"); clock(20_000);
       run(on_setting_changed(OptionsKey::HideActivity));
       assert_eq!(events(),["hide","start","tone","close","restore","hide","start","queue"]);
       clock(49_000); run(sync());
@@ -623,7 +623,7 @@ mod tests {
    fn hiding_callback_after_account_change_does_not_reopen_previous_tail() {
       setup();
       run(prepare("q",123,11));
-      ACTIVE.with_borrow_mut(|a|a[0].done=true); completed("q");
+      run_state().queue_mut(|a|a[0].done=true); completed("q");
       user(Some(22));
       run(on_setting_changed(OptionsKey::HideActivity));
       assert_eq!(host::with(|h| h.publications.clone()),[11]);

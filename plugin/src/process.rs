@@ -18,12 +18,12 @@ pub(crate) fn progress_of(quest: &quest::Quest, key: &str) -> i64 {
 /// Channel membership rarely changes, and building a key may walk 20 guilds,
 /// so one success is reused for the session.
 pub(crate) async fn cached_stream_key() -> Result<String, String> {
-   if let Some(key) = STREAM_KEY.with_borrow(Clone::clone) {
+   if let Some(key) = run_state().stream_key() {
       return Ok(key);
    }
    let key = quest::stream_key().await?;
    if !tick_active() { return Err("Queue inactive".to_owned()); }
-   STREAM_KEY.with_borrow_mut(|slot| *slot = Some(key.clone()));
+   run_state().set_stream_key(Some(key.clone()));
    Ok(key)
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn apply_heartbeat_progress(next: &mut Active, active: &Active, value
 pub(crate) fn game_active(id: &str, account: u64) -> bool {
    tick_active()
       && current_user() == Some(account)
-      && ACTIVE.with_borrow(|items| {
+      && run_state().queue(|items| {
          items.iter().any(|item| {
             item.id == id && item.started && !item.done && !paused(&item.id, &item.name)
          })
@@ -146,7 +146,7 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
 }
 
 pub(crate) async fn process(index: usize, stamp: u64) {
-   let Some(active) = ACTIVE.with_borrow(|active_list| active_list.get(index).cloned()) else {
+   let Some(active) = run_state().queue(|active_list| active_list.get(index).cloned()) else {
       return;
    };
    if active.done || active.next_due > stamp || paused(&active.id, &active.name) {
@@ -162,7 +162,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          }
          let result = quest::video(&active.id, &active.key, timestamp).await;
          if !tick_active() || paused(&active.id, &active.name)
-            || !ACTIVE.with_borrow(|items| items.iter().any(|item| item.id == active.id && item.started))
+            || !run_state().queue(|items| items.iter().any(|item| item.id == active.id && item.started))
          { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
@@ -370,14 +370,14 @@ mod play_tests {
    fn setup() -> Active {
       host::with(|h| h.user = Some(11));
       host::with(|h| h.settings.insert("playSound".into(), sunbird::plugin::settings::Value::Switch(true)));
-      ENGINE.set(Engine::Running);
-      CANCELLED.set(false);
+      run_state().engine.set(Engine::Running);
+      run_state().begin_tick();
       let mut active = item("quest", quest::Kind::Game);
       active.key = "PLAY_ON_DESKTOP".into();
       active.target = 120;
       active.started = true;
       active.last_post = 0;
-      ACTIVE.set(vec![active.clone()]);
+      run_state().set_queue(vec![active.clone()]);
       active
    }
    fn reply(value: i64, completed: bool, status: u16) {
@@ -386,7 +386,7 @@ mod play_tests {
          r#"{{"completed_at":{completed_at},"progress":{{"PLAY_ON_DESKTOP":{{"value":{value}}}}}}}"#);
       host::with(|h| h.replies.push_back((status, body)));
    }
-   fn queued() -> Active { ACTIVE.with_borrow(|items| items[0].clone()) }
+   fn queued() -> Active { run_state().queue(|items| items[0].clone()) }
    fn writes() -> Vec<String> {
       host::with(|h| h.events.iter().filter_map(|e| e.strip_prefix("WriteMethod::")).map(str::to_owned).collect())
    }
@@ -417,7 +417,7 @@ mod play_tests {
          released.failures = 0;
          released.pause_slot(61_000);
          released.start_slot(121_000);
-         ACTIVE.set(vec![released.clone()]);
+         run_state().set_queue(vec![released.clone()]);
          reply(0, false, 200);
          host::run(play_game(released, 121_000));
          assert_eq!(queued().failures, 0);
@@ -450,12 +450,12 @@ mod play_tests {
    #[test]
    fn queued_heartbeat_is_cancelled_after_stop_pause_or_account_switch() {
          let cancel: [fn(); 3] = [
-            || ENGINE.set(Engine::Stopped),
-            || PAUSED.set(vec!["quest".to_owned()]),
+            || run_state().engine.set(Engine::Stopped),
+            || run_state().set_paused(vec!["quest".to_owned()]),
             || host::with(|h| h.user = Some(22)),
          ];
          for cancel in cancel {
-            PAUSED.set(Vec::new());
+            run_state().set_paused(Vec::new());
             let active = setup();
             // An earlier write takes the current slot, so this one has to wait.
             reply(0, false, 200);
