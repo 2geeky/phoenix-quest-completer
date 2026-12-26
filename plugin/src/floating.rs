@@ -21,7 +21,7 @@ pub(crate) struct View {
 pub(crate) fn view(active_list: &[Active]) -> View {
    let card = card(active_list, true);
    let failed = match badge::snapshot() {
-      Some(run) => run.failed as usize,
+      Some(run) => run.failed,
       None => Queue::new(active_list).failed.len(),
    };
    let mut status = card.title;
