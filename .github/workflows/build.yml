@@ -1,0 +1,48 @@
+# Builds the plugin file for whoever runs it, usually in their own fork.
+# See docs/INSTALL.md. Keep the pins in step with check.yml.
+name: build
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/build.yml]
+permissions:
+  contents: read
+env:
+  TOOLCHAIN: nightly-2026-11-20
+  BINARYEN: version_134.a
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the pinned host revision
+        id: host
+        run: echo "revision=$(cat sunbird.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sunbird-tools/sunbird
+          ref: ${{ steps.host.outputs.revision }}
+          path: host
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component rust-src --target wasm32-unknown-unknown
+      - name: Install Binaryen
+        run: |
+          archive="binaryen-$BINARYEN-x86_64-linux.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/$archive"
+          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
+      - name: Build the plugin
+        run: cargo xtask build host
+      - name: Check that Sunbird can load it
+        run: cargo xtask link host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/phoenix-quests.wasm
+          archive: false
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 30 }}

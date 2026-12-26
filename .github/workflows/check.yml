@@ -67,8 +67,3 @@ jobs:
         run: cargo "+$TOOLCHAIN" clippy --release --locked -- -D warnings
       - name: Link the component against Sunbird
         run: cargo xtask link host
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: phoenix-quests-${{ matrix.os }}
-          path: dist/phoenix-quests.wasm
-          if-no-files-found: error
