@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use crate::host::{
-   discord::Response,
+   discord::{self, Response},
    discord_write::{
       Write,
       WriteMethod,
@@ -99,33 +99,41 @@ async fn pace() {
    }
 }
 
-/// Writes `path` with `body` once. `Err` is a transport-level failure; HTTP
-/// statuses come back in the `Response`. Write operations are not retried here
-/// because the server may have accepted a request before the response failed.
-pub async fn send_json(
-   method: WriteMethod,
-   path: &str,
-   body: Option<String>,
-) -> Result<Response, String> {
-   pace().await;
-   permit(path)?;
-   let response = send(Write {
-      method,
-      path: path.to_owned(),
-      body,
-   })
-   .await
-   .map_err(|err| err.name().to_owned())?;
-   remember_cooldown(path, &response);
+/// How long a 429 cooldown still holds requests, in milliseconds.
+pub fn blocked_ms() -> u64 {
+   BLOCKED_UNTIL.get().saturating_sub(now())
+}
+
+/// For a command that answers now: an error instead of a wait.
+pub fn ready() -> Result<(), String> {
+   match blocked_ms() {
+      0 => Ok(()),
+      ms => Err(format!("Discord rate limit: try again in {}s", ms.div_ceil(1_000))),
+   }
+}
+
+/// A read that sits out a 429 cooldown, its own or a write's, and checks for
+/// cancellation after the wait. Reads do not take a pacing slot.
+pub async fn get(path: String, active: impl Fn() -> bool) -> Result<Response, String> {
+   while blocked_ms() > 0 {
+      wait(blocked_ms()).await;
+   }
+   if !active() {
+      return Err(STOPPED.to_owned());
+   }
+   let response = discord::get(path.clone()).await?;
+   remember_cooldown(&path, &response);
    Ok(response)
 }
 
-/// The error for a write whose run ended before its pacing slot came.
+/// The error for a request whose run ended before it could be sent.
 pub const STOPPED: &str = "task stopped while the request was queued";
 
-/// One try with the same pacing, checked for cancellation after the wait.
-/// Enrollment uses this so a 429 returns to the scan instead of sleeping out
-/// Discord's `retry_after` and stalling every other quest.
+/// Writes `path` with `body` once, after pacing, and checks for cancellation
+/// after the wait. `Err` is a transport-level failure; HTTP statuses come back
+/// in the `Response`, so a 429 on enrollment returns to the scan instead of
+/// sleeping out `retry_after`. Nothing is retried here, because the server may
+/// have accepted a request before the response failed.
 pub async fn send_once(
    account: u64,
    method: WriteMethod,
@@ -197,7 +205,7 @@ mod tests {
       });
       host::run(send_once(7, WriteMethod::Post, first, None, || true)).unwrap();
       let before = now();
-      host::run(send_json(WriteMethod::Post, next, None)).unwrap();
+      host::run(send_once(7, WriteMethod::Post, next, None, || true)).unwrap();
       now() - before
    }
 

@@ -49,7 +49,8 @@ pub(crate) fn halt_suspended() {
 
 pub(crate) async fn quest_types() -> Result<String, String> {
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
-   let quests = quest::fetch().await?;
+   traffic::ready()?;
+   let quests = quest::fetch(|| true).await?;
    if current_user() != Some(account) {
       return Err("account changed during quest scan".to_owned());
    }

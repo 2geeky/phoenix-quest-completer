@@ -553,7 +553,7 @@ mod regression_tests {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, opened: false, progress: 0,
          next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
-         earlier: false, claimed: false, orbs: quest::Orbs::default(), sealed: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
+         earlier: false, claimed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
          claim_attempted: false,
       }
    }
@@ -934,7 +934,7 @@ mod regression_tests {
       run_state().set_queue(vec![item("previous account", quest::Kind::Video, false)]);
       run_state().set_paused(vec!["old pause".to_owned()]);
       run_state().set_skipped(vec!["old skip".to_owned()]);
-      run_state().set_stream_key(Some("old channel".to_owned()));
+      run_state().set_stream_key(Some(Ok("old channel".to_owned())));
       run_state().last_scan.set(123);
       on_account_switched(123);
       assert!(!running());

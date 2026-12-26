@@ -161,7 +161,10 @@ async fn reply(call: String) -> Option<(u16, String)> {
    event(call.clone());
    with(|state| state.requests.push((state.clock, call.clone())));
    gate(|state| state.held).await;
-   with(|state| state.replies.pop_front().or_else(|| state.server.map(|server| server(&call))))
+   // The server runs outside the borrow, so it can change the host while its
+   // request is still in flight.
+   let (queued, server) = with(|state| (state.replies.pop_front(), state.server));
+   queued.or_else(|| server.map(|server| server(&call)))
 }
 
 pub mod discord {

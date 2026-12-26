@@ -5,7 +5,6 @@ use std::cell::RefCell;
 
 use crate::host::{
    discord::{
-      get,
       Response,
    },
    discord_write::WriteMethod,
@@ -16,6 +15,7 @@ use crate::host::{
    },
 };
 use crate::traffic::{
+   self,
    send_once,
 };
 
@@ -117,6 +117,8 @@ pub struct Quest {
    pub progress:   Vec<(String, i64)>,
    /// `traffic_metadata_sealed`, echoed back on enroll and claim.
    pub sealed:     Option<String>,
+   /// Epoch millisecond after which Discord accepts no more progress.
+   pub expires:    Option<u64>,
 }
 
 /// What a task write credited.
@@ -237,11 +239,11 @@ fn parse_quest(value: &Value) -> Option<Quest> {
    let claimed = status.as_ref().is_some_and(|status| {
       either(status, "claimed_at", "claimedAt").is_some_and(|at| non_null(&at))
    });
-   let expired = config.as_ref()
+   let expires = config.as_ref()
       .and_then(|config| either(config, "expires_at", "expiresAt"))
       .and_then(|expires| expires.text())
-      .and_then(|expires| expiry_ms(&expires))
-      .is_some_and(|expires| expires <= crate::host::runtime::now());
+      .and_then(|expires| expiry_ms(&expires));
+   let expired = expires.is_some_and(|expires| expires <= crate::host::runtime::now());
    if expired && !completed {
       return None;
    }
@@ -312,6 +314,7 @@ fn parse_quest(value: &Value) -> Option<Quest> {
       tasks,
       progress,
       sealed,
+      expires,
    })
 }
 
@@ -344,12 +347,12 @@ fn halt() -> String {
    "Discord has suspended quests on this account".to_owned()
 }
 
-async fn list() -> Result<Vec<Quest>, String> {
+async fn list(active: impl Fn() -> bool) -> Result<Vec<Quest>, String> {
    if crate::traffic::suspended() {
       return Err(halt());
    }
    let account = current_user();
-   let response = get("/quests/@me".to_owned()).await?;
+   let response = traffic::get("/quests/@me".to_owned(), active).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!("GET /quests/@me returned HTTP {}", response.status));
    }
@@ -370,13 +373,14 @@ async fn list() -> Result<Vec<Quest>, String> {
 }
 
 /// Reads the signed-in user's quests.
-pub async fn fetch() -> Result<Vec<Quest>, String> {
-   list().await
+pub async fn fetch(active: impl Fn() -> bool) -> Result<Vec<Quest>, String> {
+   list(active).await
 }
 
 /// A read-only summary of the current quest list, for `/orion debug`.
 pub async fn snapshot() -> Result<Snapshot, String> {
-   let quests = list().await?;
+   traffic::ready()?;
+   let quests = list(|| true).await?;
    Ok(Snapshot {
       scanned:    quests.len(),
       with_tasks: quests.iter().filter(|quest| !quest.tasks.is_empty()).count(),
@@ -493,7 +497,11 @@ pub async fn enroll(quest: &Quest, verbose: bool, account: u64) -> Result<Respon
       WriteMethod::Post,
       &format!("/quests/{}/enroll", quest.id),
       Some(body),
-      || crate::tick_active() && !crate::paused(&quest.id, &quest.name),
+      || {
+         crate::tick_active()
+            && !crate::paused(&quest.id, &quest.name)
+            && crate::Options::load().auto_enroll
+      },
    )
    .await?;
    if verbose {
@@ -646,7 +654,11 @@ pub async fn claim(quest: &Quest) -> Result<Claim, String> {
       WriteMethod::Post,
       &format!("/quests/{}/claim-reward", quest.id),
       Some(body),
-      crate::tick_active,
+      || {
+         crate::tick_active()
+            && !crate::paused(&quest.id, &quest.name)
+            && crate::Options::load().try_to_claim_reward
+      },
    )
    .await?;
    Ok(parse_claim(&response))
@@ -663,11 +675,15 @@ fn channel_id(channels: &[Value], wanted: i64) -> Option<String> {
 
 /// A stream key for heartbeats: the first DM channel, else the first voice
 /// channel of the first guild.
-pub async fn stream_key() -> Result<String, String> {
+/// The one stream key failure that another walk would repeat.
+pub const NO_CHANNEL: &str = "no DM or voice channel to build a stream key from";
+
+/// Builds a key from a DM or a voice channel, asking `active` before each read.
+pub async fn stream_key(active: impl Fn(u64) -> bool) -> Result<String, String> {
    let Some(me) = current_user() else {
       return Err("no signed-in user to build a stream key for".to_owned());
    };
-   let response = get("/users/@me/channels".to_owned()).await?;
+   let response = traffic::get("/users/@me/channels".to_owned(), || active(me)).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!(
          "GET /users/@me/channels returned HTTP {}",
@@ -679,7 +695,7 @@ pub async fn stream_key() -> Result<String, String> {
    if let Some(id) = channel_id(&channels.items(), 1) {
       return Ok(format!("call:{id}:{me}"));
    }
-   let response = get("/users/@me/guilds".to_owned()).await?;
+   let response = traffic::get("/users/@me/guilds".to_owned(), || active(me)).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!(
          "GET /users/@me/guilds returned HTTP {}",
@@ -688,24 +704,30 @@ pub async fn stream_key() -> Result<String, String> {
    }
    let guilds = Value::parse(&response.body)
       .ok_or_else(|| "GET /users/@me/guilds returned a body that is not JSON".to_owned())?;
+   let mut unread = false;
    for guild in guilds
       .items()
       .into_iter()
       .filter_map(|guild| guild.get("id").and_then(|id| id_text(&id)))
       .take(20)
    {
-      let response = get(format!("/guilds/{guild}/channels")).await?;
-      if !(200..300).contains(&response.status) {
-         continue;
+      let response = traffic::get(format!("/guilds/{guild}/channels"), || active(me)).await?;
+      if response.status == 429 {
+         return Err("GET guild channels returned HTTP 429".to_owned());
       }
-      let Some(channels) = Value::parse(&response.body) else {
+      let channels = Value::parse(&response.body).filter(|_| (200..300).contains(&response.status));
+      let Some(channels) = channels else {
+         unread = true;
          continue;
       };
       if let Some(id) = channel_id(&channels.items(), 2) {
          return Ok(format!("guild:{guild}:{id}:{me}"));
       }
    }
-   Err("no DM or voice channel to build a stream key from".to_owned())
+   if unread {
+      return Err("no voice channel found, and some guilds could not be read".to_owned());
+   }
+   Err(NO_CHANNEL.to_owned())
 }
 
 #[cfg(test)]
@@ -745,9 +767,13 @@ mod tests {
    /// Every entry point that can reach a quest route.
    fn drive_every_quest_call(id: u64) {
       running_quest();
+      // Enroll and claim leave only while their settings are on.
+      host::with(|h| for key in ["autoEnroll", "tryToClaimReward"] {
+         h.settings.insert(key.into(), crate::sunbird::plugin::settings::Value::Switch(true));
+      });
       let quest = quest::Quest { id: "q".into(), name: "Quest".into(), enrolled: true, completed: true,
-         claimed: false, orbs: quest::Orbs::default(), tasks: Vec::new(), progress: Vec::new(), sealed: None };
-      let _ = run(quest::fetch());
+         claimed: false, orbs: quest::Orbs::default(), tasks: Vec::new(), progress: Vec::new(), sealed: None, expires: None };
+      let _ = run(quest::fetch(|| true));
       let _ = run(quest::snapshot());
       let _ = run(quest::enroll(&quest, false, id));
       let _ = run(quest::video("q", "WATCH_VIDEO", 1.0));
@@ -763,7 +789,7 @@ mod tests {
          answer(body);
          host::with(|h| { h.events.clear(); h.toasts.clear(); });
          run_state().engine.set(Engine::Running);
-         assert!(run(quest::fetch()).is_err(), "{body}: the scan must report the restriction");
+         assert!(run(quest::fetch(|| true)).is_err(), "{body}: the scan must report the restriction");
          assert!(run_state().engine.get() == Engine::Stopped, "{body}: the queue must stop");
          assert!(host::with(|h| h.toasts.iter().any(|t| t.contains("suspended"))), "{body}");
          host::with(|h| h.clock += 3_600_000);
@@ -783,7 +809,7 @@ mod tests {
       let mut queued = pin!(quest::video("q", "WATCH_VIDEO", 2.0));
       assert!(host::poll(queued.as_mut()).is_pending());
       answer(SUSPENDED);
-      assert!(run(quest::fetch()).is_err());
+      assert!(run(quest::fetch(|| true)).is_err());
       host::with(|h| h.sleep_held = false);
       assert!(matches!(host::poll(queued.as_mut()), std::task::Poll::Ready(Err(_))));
       assert_eq!(sent(), ["GET /quests/@me"]);
@@ -793,14 +819,14 @@ mod tests {
    fn requests_resume_after_the_suspension_ends_and_other_accounts_are_unaffected() {
       account(7);
       answer(BRIEF);
-      assert!(run(quest::fetch()).is_err());
+      assert!(run(quest::fetch(|| true)).is_err());
       account(8);
       answer(CLEAR);
-      assert!(run(quest::fetch()).is_ok());
+      assert!(run(quest::fetch(|| true)).is_ok());
       account(7);
-      assert!(run(quest::fetch()).is_err());
+      assert!(run(quest::fetch(|| true)).is_err());
       host::with(|h| h.clock = 61_000);
-      assert!(run(quest::fetch()).is_ok());
+      assert!(run(quest::fetch(|| true)).is_ok());
       assert!(!traffic::suspended());
    }
 
@@ -809,7 +835,7 @@ mod tests {
       account(7);
       answer(CLEAR);
       run_state().engine.set(Engine::Running);
-      assert!(run(quest::fetch()).is_ok());
+      assert!(run(quest::fetch(|| true)).is_ok());
       drive_every_quest_call(7);
       assert!(sent().len() > 7, "sent: {:?}", sent());
       assert!(run_state().engine.get() == Engine::Running);

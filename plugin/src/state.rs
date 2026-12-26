@@ -45,6 +45,7 @@ pub(crate) struct Active {
    pub(crate) claim_attempted: bool,
    pub(crate) orbs:        quest::Orbs,
    pub(crate) sealed:      Option<String>,
+   pub(crate) expires:     Option<u64>,
    pub(crate) bypass_tried: bool,
    pub(crate) note:        String,
 }
@@ -96,7 +97,7 @@ pub(crate) struct RunState {
    /// Name or ID filters of the quests the user paused.
    paused:                  RefCell<Vec<String>>,
    skipped:                 RefCell<Vec<String>>,
-   stream_key:              RefCell<Option<String>>,
+   stream_key:              RefCell<Option<Result<String, String>>>,
    pub(crate) scan:         Cell<Scan>,
    pub(crate) last_scan:    Cell<u64>,
    pub(crate) initial_starts: Cell<[(usize, u64); 2]>,
@@ -149,11 +150,12 @@ impl RunState {
       self.skipped.replace(ids);
    }
 
-   pub(crate) fn stream_key(&self) -> Option<String> {
+   /// The key, or the finding that there is no channel to build one from.
+   pub(crate) fn stream_key(&self) -> Option<Result<String, String>> {
       self.stream_key.borrow().clone()
    }
 
-   pub(crate) fn set_stream_key(&self, key: Option<String>) {
+   pub(crate) fn set_stream_key(&self, key: Option<Result<String, String>>) {
       self.stream_key.replace(key);
    }
 

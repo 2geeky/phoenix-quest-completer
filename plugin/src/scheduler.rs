@@ -112,6 +112,7 @@ pub(crate) async fn tick() {
          if active.done
             || !active.started
             || paused(&active.id, &active.name)
+            || expired(active, stamp)
             || matches!(
                active.kind,
                quest::Kind::Stream | quest::Kind::Unsupported
@@ -131,6 +132,7 @@ pub(crate) async fn tick() {
          if active.done
             || active.next_due > stamp
             || paused(&active.id, &active.name)
+            || expired(active, stamp)
             || matches!(
                active.kind,
                quest::Kind::Stream | quest::Kind::Unsupported

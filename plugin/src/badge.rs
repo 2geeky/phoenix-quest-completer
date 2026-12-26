@@ -200,8 +200,11 @@ pub fn requested_games(value: i64) -> Result<usize, String> {
       .ok_or_else(|| format!("Choose between 1 and {MAX_REQUESTED_GAMES} games"))
 }
 
-async fn prepare(account: u64, requested: usize) -> Result<(String, Vec<Game>), String> {
+async fn prepare(serial: u64, account: u64, requested: usize) -> Result<(String, Vec<Game>), String> {
    let token = analytics_token().await?;
+   if with_run(serial, |_| ()).is_none() || crate::host::runtime::current_user() != Some(account) {
+      return Err("the badge run ended while it was loading".to_owned());
+   }
    let catalog = load_catalog().await?;
    let games = select(&catalog, &progress::load(account), requested)?;
    Ok((token, games))
@@ -217,7 +220,7 @@ pub async fn start(requested: usize) -> Result<(), String> {
       serial, account, state: State::Loading, token: String::new(), games: Vec::new(),
       total: requested, sent: 0, failed: 0, rate_limits: 0, advice: None, error: None,
    }));
-   let prepared = prepare(account, requested).await;
+   let prepared = prepare(serial, account, requested).await;
    if current_user() != Some(account) {
       with_run(serial, |run| run.state = State::Failed);
       return Err("account changed while the badge run was loading".to_owned());
