@@ -104,7 +104,9 @@ rustup run nightly-2026-11-20 python3 tests/build_regression.py
 
 The Python runners extract production functions into small native Rust test programs. They replace host services with fixtures. The tests do not load the complete Wasm plugin. They do not cover the full JSON parser, complete video and activity flows, OAuth fallback, or reward claims.
 
-Host runtime tests, platform builds, and live client checks are separate. Report them separately in a contribution. A successful local test run does not establish full quest completion.
+[CI](../.github/workflows/check.yml) runs these suites, the component build and Wasm Clippy on Linux and macOS, and uploads the component.
+
+Host runtime tests and live client checks are separate. Report them separately in a contribution. A successful local test run does not establish full quest completion.
 
 ## Build problems
 

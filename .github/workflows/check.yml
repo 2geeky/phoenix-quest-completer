@@ -1,0 +1,72 @@
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TOOLCHAIN: nightly-2026-11-20
+  BINARYEN: version_134.a
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binaryen: x86_64-linux
+            sha256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
+          - os: macos-latest
+            binaryen: arm64-macos
+            sha256: 59b85a599916ea2956cf2cd83d7daf26911b3aa695c2102bb1daf39b818d732c
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the pinned host revision
+        id: host
+        run: echo "revision=$(cat sunbird.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 2geeky/sunbird
+          ref: ${{ steps.host.outputs.revision }}
+          path: host
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$TOOLCHAIN" --profile minimal --component rust-src,clippy --target wasm32-unknown-unknown
+      - name: Install Binaryen
+        run: |
+          archive="binaryen-$BINARYEN-${{ matrix.binaryen }}.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/$archive"
+          echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            host -> target
+            cache/build -> target
+      - name: Regression suites
+        run: |
+          failed=0
+          for suite in tests/*.py; do
+            rustup run "$TOOLCHAIN" python3 "$suite" || { failed=1; echo "::error::$suite failed"; }
+          done
+          exit $failed
+      - name: Build the component
+        run: python3 build.py host
+      - name: Wasm Clippy
+        working-directory: cache/build
+        run: cargo "+$TOOLCHAIN" clippy --release --locked -- -D warnings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phoenix-quests-${{ matrix.os }}
+          path: dist/phoenix-quests.wasm
+          if-no-files-found: error
