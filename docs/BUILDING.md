@@ -86,7 +86,9 @@ The stock edition follows the same steps with `sunbird-stock.rev`, `--stock` and
 
 Open Plugins in the compatible Sunbird client. Select **+ File** and choose the component. Review the requested grants and [first-run settings](USAGE.md#first-run).
 
-The repository provides no prebuilt Wasm downloads. Do not install a raw `cdylib` from an intermediate Cargo output directory. Install the component produced in `dist/`.
+There are no releases. [CI](../.github/workflows/check.yml) uploads both editions as artifacts on each successful run. GitHub requires a login to download them and deletes them after a while.
+
+Do not install a raw `cdylib` from an intermediate Cargo output directory. Install the component produced in `dist/`.
 
 ## Run the tests
 
@@ -113,9 +115,10 @@ The first command needs the same clean host checkout as a build, but not Binarye
 | `traffic` | Write pacing and rate limit cooldowns. |
 | `quest` | No quest requests after Discord restricts the account, including queued writes. |
 | `achievement` | Achievement request handling. |
+| `request_tests` | Request sequences against a scripted fake server: video enrollment, progress and claim, heartbeats, the achievement grant chain, badge batches, rate limits, and dropped writes after pause, stop or an account switch. |
 | Build | Rejection of a wrong revision, a modified host checkout and a missing Binaryen. |
 
-The tests do not load the Wasm component. The fake host parses JSON with `serde_json`, not with the host's parser. The tests do not cover complete video and activity flows, OAuth fallback, or reward claims.
+The tests do not load the Wasm component. The fake host parses JSON with `serde_json`, not with the host's parser. The fake server returns scripted responses, so the tests do not show how Discord answers these requests.
 
 [CI](../.github/workflows/check.yml) runs these tests, the component build and Wasm Clippy on Linux and macOS, for both editions, links both against the stock loader, and uploads both components.
 
@@ -145,9 +148,11 @@ Every Hide Activity notification invalidates the session context, even when queu
 
 The settings, persistent keys, plugin identity, panel controls, quest credit and reward logic retain their existing behavior. Session acquisition or audio failure does not stop REST reporting. A failed presence attempt stays suppressed for that quest until the session context changes. Stop and restart or changing Hide Activity permits a new attempt.
 
-Offline native tests cover delayed acquisition, concurrent starts, both completion orders, cancellation, stale failures, missing identity, account switching, same-account restart, option changes, tails and audio errors. These fixtures use synthetic identities. They do not establish live logout/login behavior. The account-bound presence safeguards do not make all REST operations transactional. Some generic retry paths lack equivalent checks at every wait and response, and Stop cannot recall an in-flight request. See [the account boundary](ARCHITECTURE.md#stop-and-account-changes) for the surrounding request behavior.
+Offline native tests cover delayed acquisition, concurrent starts, both completion orders, cancellation, stale failures, missing identity, account switching, same-account restart, option changes, tails and audio errors. These fixtures use synthetic identities. They do not establish live logout/login behavior. The account-bound presence safeguards do not make all REST operations transactional. Stop cannot recall an in-flight request. See [the account boundary](ARCHITECTURE.md#stop-and-account-changes) for the surrounding request behavior.
 
 ### Recorded verification, 2026-12-18
+
+This is a historical record. It does not cover later changes.
 
 Phoenix 0.1.8 working checkout is based on source revision `4f2eadf7b5881308930e334f82d158bd19197a47`. The matching host revision is `1075d629e7407683896007310f3c3ac5d99f04fd`. The upstream host was checked at `35ee28abfe9cbb7399bf32eb6f5f6635e234a05b`.
 
