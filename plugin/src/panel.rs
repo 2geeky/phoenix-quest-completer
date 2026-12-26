@@ -798,12 +798,11 @@ mod regression_tests {
       start();
       draw_panel();
       let (header, body) = float().expect("panel open");
-      assert_eq!(header, ["running", "· 0/2 · 1 failed · ~2m · 🔮100", "[pause]"]);
+      assert_eq!(header, ["running", "· 0/2 · 1 failed · ~2m · 100 🔮", "[pause]"]);
       assert_eq!(body, ["🍿 0% · one · ~2m", "bar 0/2 · 1 failed · ~2m"]);
       press_float("pause");
       let (header, body) = float().expect("panel open");
-      assert_eq!(header, ["paused", "· 0/2 · 1 failed · 🔮100 left", "[resume]"]);
-      assert_eq!(body.last().unwrap(), "[stop]");
+      assert_eq!(header, ["paused", "· 0/2 · 1 failed · 100 left 🔮", "[resume]", "[stop]"]);
       press_float("stop");
       assert!(float().is_none());
    }

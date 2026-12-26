@@ -12,11 +12,11 @@ pub(crate) struct View {
    pub(crate) state: String,
    /// Done out of total, failed, time left and Orbs.
    pub(crate) counts: String,
-   /// Pause or resume.
-   pub(crate) control: Option<PanelButton>,
+   /// Pause, or resume and stop.
+   pub(crate) controls: Vec<PanelButton>,
    pub(crate) lines: Vec<String>,
    pub(crate) progress: Option<(f32, String)>,
-   /// Stop or close.
+   /// Close.
    pub(crate) actions: Vec<PanelButton>,
 }
 
@@ -35,7 +35,7 @@ pub(crate) fn view(active_list: &[Active]) -> View {
    // Done out of total and the time left, which the bar only reads to screen
    // readers, then the Orbs.
    let done = card.progress.as_ref().map(|bar| [bar.start.as_str(), bar.end.as_str()]);
-   let orbs = orbs.map(|orbs| orbs.replace("🔮 ", "🔮"));
+   let orbs = orbs.map(|orbs| format!("{} 🔮", orbs.trim_start_matches("🔮 ")));
    let counts = done
       .into_iter()
       .flatten()
@@ -44,15 +44,17 @@ pub(crate) fn view(active_list: &[Active]) -> View {
       .map(|part| format!("· {part}"))
       .collect::<Vec<_>>()
       .join(" ");
-   let (control, actions): (Vec<_>, Vec<_>) = card
+   let (mut controls, actions): (Vec<_>, Vec<_>) = card
       .buttons
       .into_iter()
       .filter(|button| button.tag != u32::from(Hook::Details))
-      .partition(|button| button.tag == u32::from(Hook::Pause) || button.tag == u32::from(Hook::Resume));
+      .partition(|button| [Hook::Pause, Hook::Resume, Hook::Stop].into_iter().any(|hook| button.tag == u32::from(hook)));
+   // Resume takes the place pause had, so stop goes after it.
+   controls.sort_by_key(|button| button.tag == u32::from(Hook::Stop));
    View {
       state,
       counts,
-      control: control.into_iter().next(),
+      controls,
       lines: card.subtitle.lines().map(str::to_owned).collect(),
       progress: card.progress.map(|bar| {
          let label = if bar.end.is_empty() { bar.start } else { format!("{} · {}", bar.start, bar.end) };
@@ -149,12 +151,24 @@ fn text(value: String, style: ui::TextStyle) -> (u32, Spec) {
 
 const PAUSE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 5h3v14H7zm7 0h3v14h-3z"/></svg>"#;
 const RESUME_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>"#;
+const STOP_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>"#;
+
+/// Where the panel opens: the bottom right of a window about 1430 by 1000. A
+/// plugin cannot read the window size. The host keeps the card inside a smaller
+/// window, and the user can drag it.
+const OPEN_AT: (f32, f32) = (1080.0, 720.0);
 
 /// A header button's label is larger and heavier than the status text and a
 /// plugin cannot change its size, so the header shows a small muted glyph. The
 /// label is what a build without icons draws.
 fn control(button: PanelButton) -> (u32, Spec) {
-   let svg = if button.tag == u32::from(Hook::Pause) { PAUSE_ICON } else { RESUME_ICON };
+   let svg = if button.tag == u32::from(Hook::Pause) {
+      PAUSE_ICON
+   } else if button.tag == u32::from(Hook::Resume) {
+      RESUME_ICON
+   } else {
+      STOP_ICON
+   };
    let component = ui::Component::Button(ui::Button {
       label: button.label,
       icon: Some(ui::Icon::Svg(svg.to_owned())),
@@ -181,7 +195,7 @@ fn fill(header: &mut Slot, info: &mut Slot, actions: &mut Slot, view: View) -> R
    if !view.counts.is_empty() {
       head.push(text(view.counts, ui::TextStyle::Label));
    }
-   head.extend(view.control.map(control));
+   head.extend(view.controls.into_iter().map(control));
    header.fill(head)?;
    // Rows are as small as the header counts.
    let mut body: Vec<_> = view.lines.into_iter().map(|line| text(line, ui::TextStyle::Label)).collect();
@@ -201,7 +215,7 @@ fn open(view: View) -> Result<Open, ui::UiError> {
    root.node.insert(&actions.node, None);
    fill(&mut header, &mut info, &mut actions, view)?;
    let look = ui::FloatingPanel {
-      at: None,
+      at: Some(OPEN_AT),
       minimized: true,
       drag_anywhere: false,
       minimizable: true,
