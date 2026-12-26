@@ -178,11 +178,11 @@ The host owns Discord authentication. The optional achievement flow holds codes,
 
 ## Build boundaries
 
-[build.py](../build.py) creates a separate plugin workspace and points it at the compatible host SDK. It starts from the host's plugin lockfile, then resolves the smaller workspace offline. The standalone tree does not pin a separate Cargo lockfile.
+[build.py](../build.py) creates a separate plugin workspace and points it at the host SDK. It accepts only a clean checkout at the revision in [`sunbird.rev`](../sunbird.rev). It uses the committed [`Cargo.lock`](../Cargo.lock) and fails if the build changes it.
 
-The script uses the host's packager for component creation and validation. It temporarily skips Binaryen optimization and adds a locked build flag. It restores the packager source when the invocation exits normally or raises a Python exception. Forced termination can bypass that restoration.
+The script runs the host's packager without edits. The packager optimizes the module with Binaryen `wasm-opt`, creates the component and validates it.
 
-The build depends on the host's source layout and packager text. It is not a general adapter for arbitrary Sunbird versions. Keep a compatible, dedicated host checkout and inspect its diff after an interrupted build.
+The build depends on the host's source layout. It is not a general adapter for arbitrary Sunbird versions.
 
 ## Verification boundaries
 
