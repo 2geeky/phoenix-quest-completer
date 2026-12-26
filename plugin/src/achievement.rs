@@ -20,7 +20,7 @@ use crate::{
          write,
       },
    },
-   traffic::send_json,
+   traffic::{send_json, send_once},
 };
 
 /// Upstream's authorize body. The fake location context keeps Discord from
@@ -104,17 +104,19 @@ async fn snapshot(app_id: &str) -> Result<Vec<String>, String> {
    Ok(ids)
 }
 
+/// Posts one step of the chain, unless the run ends while the write waits for
+/// its slot. Cleanup does not use this: it must run after a stop.
+async fn send_for_run(path: &str, body: &str) -> Result<crate::host::discord::Response, String> {
+   let account = current_user().ok_or("no confirmed account for the OAuth flow")?;
+   send_once(account, WriteMethod::Post, path, Some(body.to_owned()), crate::tick_active).await
+}
+
 /// Runs the OAuth authorize and returns the `code` from its redirect location.
 async fn authorize(app_id: &str) -> Result<String, String> {
    let path = format!(
       "/oauth2/authorize?response_type=code&client_id={app_id}&scope=identify%20applications.commands%20applications.entitlements"
    );
-   let response = send_json(
-      WriteMethod::Post,
-      &path,
-      Some(AUTHORIZE_BODY.to_owned()),
-   )
-   .await?;
+   let response = send_for_run(&path, AUTHORIZE_BODY).await?;
    if !(200..300).contains(&response.status) {
       return Err(format!("authorize returned HTTP {}", response.status));
    }
@@ -127,7 +129,7 @@ async fn authorize(app_id: &str) -> Result<String, String> {
 /// Exchanges the grant for the discordsays proxy ticket.
 async fn proxy_ticket(app_id: &str) -> Result<String, String> {
    let path = format!("/applications/{app_id}/proxy-tickets");
-   let response = send_json(WriteMethod::Post, &path, Some("{}".to_owned())).await?;
+   let response = send_for_run(&path, "{}").await?;
    if response.status == 403 && error_code(&response.body) == Some(50165) {
       return Err("quest is age-gated or delisted".to_owned());
    }

@@ -31,6 +31,8 @@ pub(crate) async fn cached_stream_key() -> Result<String, String> {
 /// from, cannot credit the task. Use the OAuth fallback when enabled, or mark
 /// a terminal failure when it is disabled.
 pub(crate) async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
+   // A paused quest starts no new chain.
+   if paused(&active.id, &active.name) { return; }
    if !bypass {
       // The heartbeat path has already exhausted its retries. Keep this
       // terminal when bypass is disabled so the queue cannot spin forever at
@@ -214,7 +216,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             terminal,
          )
          .await;
-         if !tick_active() { return; }
+         if !tick_active() || paused(&active.id, &active.name) { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
@@ -262,7 +264,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             terminal,
          )
          .await;
-         if !tick_active() { return; }
+         if !tick_active() || paused(&active.id, &active.name) { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
