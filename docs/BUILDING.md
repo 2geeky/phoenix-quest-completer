@@ -82,15 +82,13 @@ The first command needs the same clean host checkout as a build, but not Binarye
 
 | Module | Coverage |
 | --- | --- |
-| Panel, `regression_tests` | Base Orb totals, per-run counts, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, the floating panel and its docked fallback, badge card states and UTC expiry. |
+| Panel, `regression_tests` | Base Orb totals, per-run counts, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, the floating panel and its docked fallback, UTC expiry. |
 | Engine, `engine_tests` | Achievement fallback retry state, a late video response after pause and resume, and initial start timing after a delayed scan. |
 | Desktop play, `play_tests` | Opening heartbeat, request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
-| `badge` | Title selection, batching, request JSON, rate limits, pause, stop, late responses and account changes. |
-| `progress` | Account-scoped saved game IDs. |
 | `traffic` | Write pacing and rate limit cooldowns. |
 | `quest` | No quest requests after Discord restricts the account, including queued writes. |
 | `achievement` | Achievement request handling. |
-| `request_tests` | Request sequences against a scripted fake server: video enrollment, progress and claim, heartbeats, the achievement grant chain, badge batches, rate limits, and dropped writes after pause, stop or an account switch. |
+| `request_tests` | Request sequences against a scripted fake server: video enrollment, progress and claim, heartbeats, the achievement grant chain, rate limits, and dropped writes after pause, stop or an account switch. |
 | Build tool | Rejection of a wrong revision, a modified host checkout and a missing Binaryen. |
 
 The native tests do not load the Wasm component. The fake host parses JSON with `serde_json`, not with the host's parser. The fake server returns scripted responses, so the tests do not show how Discord answers these requests.

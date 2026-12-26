@@ -24,18 +24,16 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | File | Responsibility | Main dependencies |
 | --- | --- | --- |
 | [lib.rs](../plugin/src/lib.rs) | Plugin manifest, settings, lifecycle, and command handler. | All local modules and the SDK. |
-| [commands.rs](../plugin/src/commands.rs) | Start, pause, resume, stop, badge start, and panel button events. | `state`, `badge`, `quest`, and `panel`. |
+| [commands.rs](../plugin/src/commands.rs) | Start, pause, resume, stop, and panel button events. | `state`, `badge`, `quest`, and `panel`. |
 | [state.rs](../plugin/src/state.rs) | `RunState`: the engine, queue, filters, account and scan state, and their transitions. | `quest`. |
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
 | [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement fallback. | `quest`, `traffic`, and `achievement`. |
-| [panel.rs](../plugin/src/panel.rs) | Panel content and status command text. Draws the docked card when the floating panel is refused. | `state`, `badge`, `floating`, and host UI. |
-| [floating.rs](../plugin/src/floating.rs) | The floating panel: layout, in-place redraw, and the closed state. | `panel`, `badge`, and host UI. |
+| [panel.rs](../plugin/src/panel.rs) | Panel content and status command text. Draws the docked card when the floating panel is refused. | `state`, `floating`, and host UI. |
+| [floating.rs](../plugin/src/floating.rs) | The floating panel: layout, in-place redraw, and the closed state. | `panel` and host UI. |
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
 | [traffic.rs](../plugin/src/traffic.rs) | Shared write pacing, rate-limit cooldowns, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
-| [badge.rs](../plugin/src/badge.rs) | The `badge` command: catalog selection, forged `/science` batches, and run state. | Host generic HTTP and JSON, Discord reads, and `traffic`. |
-| [progress.rs](../plugin/src/progress.rs) | Badge title IDs already sent, stored by account. | Host plugin storage. |
 | [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
 | [host.rs](../plugin/src/host.rs) | The single entry point for host calls. A native test build gets [a fake host](../plugin/src/host/fake.rs). | The SDK bindings. |
 
@@ -47,7 +45,7 @@ Initialization declares `/orion` and `/phoenix`, attempts to create the docked c
 
 The callback runs a one-second loop. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
 
-`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped. Badge runs keep their own state.
+`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped.
 
 The queue is an in-memory vector of `Active` entries. Each entry holds the selected task, application ID, target, progress, next due time, failure count, lane state, completion state, claim state, and a status note.
 

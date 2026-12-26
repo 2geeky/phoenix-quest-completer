@@ -14,7 +14,7 @@ Auto-start and automatic enrollment are off by default. With enrollment on, star
 
 ## Commands
 
-These are local Sunbird commands. `action` is the first argument. `pause` and `resume` take an optional `quest`, and `badge` takes `games`.
+These are local Sunbird commands. `action` is the first argument. `pause` and `resume` take an optional `quest`.
 
 | Command | Effect |
 | --- | --- |
@@ -24,7 +24,6 @@ These are local Sunbird commands. `action` is the first argument. `pause` and `r
 | `/phoenix stop` | Ends the run immediately and clears the local queue and filters. |
 | `/phoenix status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
 | `/phoenix preview` | Shows the status panel for 15 seconds. Does not start quest work. |
-| `/phoenix badge games:<count>` | Sends game telemetry for that many distinct games, from 1 to 500. See [the badge command](#badge-command). |
 | `/phoenix types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/phoenix debug` | Fetches a read-only summary and a sample configuration shape. |
 | `/phoenix pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
@@ -33,23 +32,6 @@ These are local Sunbird commands. `action` is the first argument. `pause` and `r
 A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. Stop and account changes clear them.
 
 Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
-
-## Badge command
-
-`badge` downloads the public detectable-games catalog, reads the account's
-analytics token, and posts forged game events to Discord's `/science` endpoint.
-No game starts. Each title gets an opening
-heartbeat, a launch event and a final heartbeat that reports one hour. One
-request carries 50 titles.
-
-Discord's terms forbid this, so the account can be penalized. Discord does not
-confirm that an accepted event counts toward a badge.
-
-A run takes only titles with a Windows executable that this account has not
-sent before. The plugin saves sent IDs after each accepted batch, so a repeated
-command continues with new titles. A rate-limited batch is sent again up to
-three times. Any other error ends the run. Stop cannot recall a request already
-sent. Stop the quest queue before starting a run.
 
 ## Settings
 

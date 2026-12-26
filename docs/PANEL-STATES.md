@@ -26,7 +26,7 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
   the bottom right of a window about 1430 by 1000 points, for example after
   `stop`, a reload or a restart. A plugin cannot read the window size.
 - `×` closes the panel and leaves the run alone. A toast names
-  `/phoenix status`, which opens the panel again. `start`, `resume`, `badge` and
+  `/phoenix status`, which opens the panel again. `start`, `resume` and
   `preview` open it too.
 
 ## Queue panel
@@ -56,18 +56,6 @@ count. `stop` clears the queue. The next run counts from zero.
 
 Automatic reward claiming is one attempt per quest. A CAPTCHA or claim error
 does not keep the queue scanning. Full failure notes remain in `/orion status`.
-
-## Badge panel
-
-These states apply to a `badge` run. The panel has no rows.
-
-| State | Header text | Header icons | Body |
-| --- | --- | --- | --- |
-| Loading the token and catalog | `badge · loading` with a count | pause | progress bar |
-| Running | `badge · running  · 50/500 · ~17s` | pause | `[ 50/500 · ~17s ]` |
-| Paused | `badge · paused  · 50/500` | stop, resume | `[ 50/500 ]` |
-| Failed batch | `badge · failed  · 50/500 · 50 failed` | none | advice, `[ 50/500 · 50 failed ]`, `close` |
-| Completed | `badge · completed  · 500/500` | none | `[ 500/500 ]`, `close` |
 
 ## Docked card fallback
 
