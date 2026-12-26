@@ -193,7 +193,6 @@ pub(crate) async fn refresh() -> Result<bool, String> {
       }
    });
    run_state().set_queue(active_list);
-   for id in newly_completed { sessions::completed(&id); }
    let queued = run_state().queue(Vec::len);
    log(
       Level::Info,

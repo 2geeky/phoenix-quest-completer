@@ -93,14 +93,12 @@ pub(crate) async fn tick() {
    let options = Options::load();
    if settled_scan && run_state().queue(|items| queue_finished(items)) {
       run_state().engine.set(Engine::Finished);
-      sessions::clear();
       draw_panel();
       return;
    }
    let video_limit = lane_limit(options.video_concurrency, MAX_VIDEO_CONCURRENCY);
    let game_limit = lane_limit(options.game_concurrency, MAX_GAME_CONCURRENCY);
    let mut jobs: Vec<Job> = Vec::new();
-   let mut starts = 0;
    let mut initial = run_state().initial_starts.get();
    run_state().queue_mut(|active_list| {
       // A quest holds its lane slot until it settles, as upstream's lanes do,
@@ -153,13 +151,11 @@ pub(crate) async fn tick() {
             record_initial_start(&mut initial[lane], limit, stamp, random_delay_ms(options.random_delay));
             *free -= 1;
             active.start_slot(stamp);
-            starts += 1;
          }
          jobs.push(Box::pin(process(index, stamp)));
       }
    });
    run_state().initial_starts.set(initial);
-   for _ in 0..starts { sessions::started(); }
    if jobs.is_empty() { return; }
    draw_panel();
    join_all(jobs).await;
@@ -198,9 +194,6 @@ mod engine_tests {
    #[test]
    fn disabled_bypass_marks_the_achievement_failed_and_shows_the_hint() {
       let active = failing_achievement();
-      host::with(|host| {
-         host.settings.insert("playSound".into(), sunbird::plugin::settings::Value::Switch(true));
-      });
       host::run(achievement_fallback(&active, false, "heartbeat credited nothing"));
       let next = first();
       assert!(next.done, "the quest must leave the active lane");
@@ -209,8 +202,6 @@ mod engine_tests {
       assert!(!next.note.contains("enable the achievement bypass"));
       let banners = host::with(|host| host.banners.clone());
       assert_eq!(banners, [format!("werewolf failed: {}", next.note)]);
-      let sounds = host::with(|host| host.events.iter().filter(|event| event.starts_with("sound")).count());
-      assert_eq!(sounds, usize::from(cfg!(feature = "presence")));
    }
 
    #[test]

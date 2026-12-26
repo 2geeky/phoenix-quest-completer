@@ -1,5 +1,5 @@
 /cache/
 /dist/
-__pycache__/
+/xtask/target/
 
 .DS_Store

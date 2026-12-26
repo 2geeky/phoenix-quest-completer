@@ -27,14 +27,12 @@ pub(crate) fn pause_queue() {
       return;
    }
    if run_state().pause(now()) {
-      sessions::clear();
       draw_panel();
    }
 }
 
 pub(crate) fn stop() {
    run_state().stop();
-   sessions::clear();
    badge::clear();
    PREVIEW_UNTIL.set(0);
    draw_panel();
