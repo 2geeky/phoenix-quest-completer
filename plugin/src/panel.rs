@@ -326,6 +326,7 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
       Engine::Running if total > 0 && left == 0 => "completed",
       Engine::Running => "running",
    }.to_owned();
+   let word = title.clone();
    let eta = if running() && left > 0 && queue.paused.is_empty() {
       queue.video.duration(queue.video_limit, stamp)
          .zip(queue.game.duration(queue.game_limit, stamp))
@@ -340,6 +341,8 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
    }
    let mut lines = Vec::new();
    let has_rows = !queue.game.held.is_empty() || !queue.video.held.is_empty();
+   let collapsed = has_rows && !expanded
+      && matches!(run_state().engine.get(), Engine::Running | Engine::Paused(_));
    if expanded {
       for active in queue.game.held.iter().chain(&queue.video.held) {
          lines.push(slot_line(active, stamp));
@@ -347,6 +350,10 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
    }
    if wait > 0 && running() {
       lines.push(format!("🔒 signups in {}", estimate(wait)));
+   }
+   if collapsed {
+      let notice = lines.pop().or_else(|| bypass_hint.then(|| "turn off achievement bypass".to_owned()));
+      return collapsed_panel(&queue, word, notice);
    }
    Panel {
       image: None,
@@ -361,6 +368,32 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
          end: eta.unwrap_or_default(),
       }),
       buttons: panel_buttons(run_state().engine.get(), has_rows.then_some(expanded)),
+   }
+}
+
+/// The status sits in the button row, between `more` and the run controls.
+/// The host always reserves a title line and a subtitle line, so both get a
+/// space to hold the row at the bottom of the card.
+fn collapsed_panel(queue: &Queue, mut status: String, notice: Option<String>) -> Panel {
+   if running() {
+      status.push_str(&format!(" 🍿{}/{} 🎮{}/{}",
+         queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit));
+   }
+   if queue.orbs > 0 { status.push_str(&format!(" 🔮{}", queue.orbs)); }
+   let mut buttons = panel_buttons(run_state().engine.get(), Some(false));
+   // Pressing the status does what `more` does.
+   buttons.insert(1, PanelButton {
+      tag: Hook::Details.into(),
+      label: status,
+      icon: None,
+      active: false,
+   });
+   Panel {
+      image: None,
+      title: " ".to_owned(),
+      subtitle: notice.unwrap_or_else(|| " ".to_owned()),
+      progress: None,
+      buttons,
    }
 }
 
@@ -548,6 +581,10 @@ mod regression_tests {
       host::with(|host| host.toasts.clone())
    }
 
+   fn labels(panel: &Panel) -> Vec<&str> {
+      panel.buttons.iter().map(|button| button.label.as_str()).collect()
+   }
+
    fn item(id: &str, kind: quest::Kind, completed: bool) -> Active {
       Active {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
@@ -598,7 +635,11 @@ mod regression_tests {
       for expanded in [false, true] {
          DETAILS.set(expanded);
          let panel = panel_view(&tasks);
-         assert_eq!(panel.title, "running · 🍿 1/2 · 🎮 0/1 · 🔮 350");
+         if expanded {
+            assert_eq!(panel.title, "running · 🍿 1/2 · 🎮 0/1 · 🔮 350");
+         } else {
+            assert_eq!(panel.buttons[1].label, "running 🍿1/2 🎮0/1 🔮350");
+         }
          assert!(!panel.subtitle.contains("boosted"));
       }
       run_state().set_queue(tasks);
@@ -640,11 +681,9 @@ mod regression_tests {
       assert_eq!(videos.progress.unwrap().end, "~4m");
       DETAILS.set(false);
       let compact = panel_view(&tasks);
-      assert_eq!(compact.title, panel.title);
-      assert_eq!(compact.subtitle, "");
-      assert_eq!(compact.progress.unwrap().end, "~5m");
-      assert_eq!(compact.buttons[0].label, "more");
-      assert_eq!(compact.buttons[1].label, "pause");
+      assert_eq!((compact.title.as_str(), compact.subtitle.as_str()), (" ", " "));
+      assert!(compact.progress.is_none());
+      assert_eq!(labels(&compact), ["more", "running 🍿2/2 🎮1/1", "pause"]);
    }
 
    #[test]
@@ -715,10 +754,8 @@ mod regression_tests {
       press(Hook::Pause);
       assert!(!running() && PANEL_SHOWN.get() && !tick_active());
       let compact = run_state().queue(|items| panel_view(items));
-      assert!(compact.title.starts_with("paused · 🔮 "));
-      assert_eq!(compact.subtitle, "");
-      assert_eq!(compact.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
-         ["more", "stop", "resume"]);
+      assert_eq!(labels(&compact), ["more", "paused 🔮100", "stop", "resume"]);
+      assert_eq!(compact.buttons[1].tag, u32::from(Hook::Details));
       press(Hook::Details);
       let expanded = run_state().queue(|items| panel_view(items));
       assert_eq!(expanded.subtitle, "🎮 0% · two\n🍿 0% · one");
@@ -786,7 +823,7 @@ mod regression_tests {
       assert_eq!(panel.subtitle, "🍿 0% · clip · ~2m\n🔒 signups in ~15m");
       DETAILS.set(false);
       let compact = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
-      assert_eq!(compact.title, panel.title);
+      assert_eq!(compact.buttons[1].label, "running 🍿1/2 🎮0/1");
       assert_eq!(compact.subtitle, "🔒 signups in ~15m");
       assert!(!panel.subtitle.contains("Enrolled quests"));
       run_state().scan.set(Scan::Failed);
@@ -977,6 +1014,7 @@ mod regression_tests {
       assert!(queue_finished(std::slice::from_ref(&old)));
       assert!(panel_view(std::slice::from_ref(&old)).progress.is_none());
       let tasks = [old, pending("New", quest::Kind::Video, 120, true)];
+      DETAILS.set(true);
       let bar = panel_view(&tasks).progress.unwrap();
       assert_eq!((bar.start.as_str(), bar.value), ("0/1", 0.0));
    }

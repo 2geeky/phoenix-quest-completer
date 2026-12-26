@@ -4,8 +4,10 @@ This document defines the visible states of the Phoenix Quest panel. The host
 places the card beside the Discord account controls. The examples show the
 content and button order. The host controls the final width and clipping.
 
-Both panels use one header in both sizes. `more` adds rows under it and `less`
-removes them. All panel text is lowercase. A part with no content takes no row.
+The queue panel has two sizes. The collapsed card is one row with `more`, the
+status and the run controls. `more` opens the header, one row per occupied slot
+and the progress bar, and `less` collapses the card again. All panel text is
+lowercase.
 
 Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
@@ -41,19 +43,21 @@ progress.
 
 ### Running
 
-The header shows held slots, lane limits and the Orbs that are left. The count
-covers only this run.
+The collapsed row shows held slots, lane limits and the Orbs that are left.
+Pressing the status does what `more` does. The host reserves a title line and a
+subtitle line in every card, so the row sits under that empty space. A signup
+cooldown or the achievement bypass hint uses the subtitle line.
 
 ```text
 +--------------------------------------+
-| running · 🍿 1/2 · 🎮 1/1 · 🔮 700    |
-| [ 0/9 ]                        [~7m] |
-| [more]                       [pause] |
+|                                      |
+|                                      |
+| [more] running 🍿1/2 🎮1/1 [pause] |
 +--------------------------------------+
 ```
 
-`more` adds one row per occupied slot. Game rows appear before video rows. A
-signup cooldown adds a row in both sizes.
+The expanded card shows one row per occupied slot. Game rows appear before video
+rows. The progress count covers only this run.
 
 ```text
 +--------------------------------------+
@@ -85,9 +89,9 @@ clears the queue. The next run counts from zero.
 
 ```text
 +--------------------------------------+
-| paused · 🔮 700                      |
-| [ 2/9 ]                              |
-| [more]               [stop] [resume] |
+|                                      |
+|                                      |
+| [more] paused 🔮700 [stop] [resume] |
 +--------------------------------------+
 ```
 
