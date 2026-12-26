@@ -49,8 +49,8 @@ pub(crate) fn view(active_list: &[Active]) -> View {
       .into_iter()
       .filter(|button| button.tag != u32::from(Hook::Details))
       .partition(|button| [Hook::Pause, Hook::Resume, Hook::Stop].into_iter().any(|hook| button.tag == u32::from(hook)));
-   // Resume takes the place pause had, so stop goes after it.
-   controls.sort_by_key(|button| button.tag == u32::from(Hook::Stop));
+   // Resume takes the place pause had. The controls sit right after the counts, so stop goes first.
+   controls.sort_by_key(|button| button.tag == u32::from(Hook::Resume));
    View {
       state,
       counts,
