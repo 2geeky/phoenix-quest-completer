@@ -10,7 +10,7 @@ use crate::{host::ui, *};
 pub(crate) struct View {
    /// The state word, drawn where a panel title would be.
    pub(crate) state: String,
-   /// Slot, Orb and failed counts.
+   /// Done out of total, failed, time left and Orbs.
    pub(crate) counts: String,
    /// Pause or resume.
    pub(crate) control: Option<PanelButton>,
@@ -23,25 +23,27 @@ pub(crate) struct View {
 /// The expanded card's content, rearranged for a header and a body.
 pub(crate) fn view(active_list: &[Active]) -> View {
    let card = card(active_list, true);
-   let run = badge::snapshot();
-   let failed = match &run {
-      Some(run) => run.failed,
-      None => Queue::new(active_list).failed.len(),
-   };
    // A badge title is one state, "badge · paused". A queue title is the state
-   // followed by its counts.
-   let (state, rest) = match card.title.split_once(" · ") {
-      Some((state, rest)) if run.is_none() => (state, rest),
-      _ => (card.title.as_str(), ""),
+   // followed by its slot counts and Orbs, and only the Orbs stay.
+   let (state, orbs) = match card.title.split_once(" · ") {
+      Some((state, rest)) if badge::snapshot().is_none() => {
+         (state, rest.split(" · ").find(|part| part.starts_with('🔮')))
+      },
+      _ => (card.title.as_str(), None),
    };
    let state = state.to_owned();
-   let mut counts = rest.replace("🍿 ", "🍿").replace("🎮 ", "🎮").replace("🔮 ", "🔮");
-   // The two slot counts read as one group, the Orbs as the next.
-   counts = counts.replace(" · 🎮", " 🎮");
-   if failed > 0 {
-      let dot = if counts.is_empty() { "" } else { " · " };
-      counts.push_str(&format!("{dot}{failed} failed"));
-   }
+   // Done out of total and the time left, which the bar only reads to screen
+   // readers, then the Orbs.
+   let done = card.progress.as_ref().map(|bar| [bar.start.as_str(), bar.end.as_str()]);
+   let orbs = orbs.map(|orbs| orbs.replace("🔮 ", "🔮"));
+   let counts = done
+      .into_iter()
+      .flatten()
+      .chain(orbs.as_deref())
+      .filter(|part| !part.is_empty())
+      .map(|part| format!("· {part}"))
+      .collect::<Vec<_>>()
+      .join(" ");
    let (control, actions): (Vec<_>, Vec<_>) = card
       .buttons
       .into_iter()
@@ -181,7 +183,8 @@ fn fill(header: &mut Slot, info: &mut Slot, actions: &mut Slot, view: View) -> R
    }
    head.extend(view.control.map(control));
    header.fill(head)?;
-   let mut body: Vec<_> = view.lines.into_iter().map(|line| text(line, ui::TextStyle::Body)).collect();
+   // Rows are as small as the header counts.
+   let mut body: Vec<_> = view.lines.into_iter().map(|line| text(line, ui::TextStyle::Label)).collect();
    if let Some((value, label)) = view.progress {
       body.push((Hook::Window.into(), Spec::Bar(ui::Progress { value, label })));
    }

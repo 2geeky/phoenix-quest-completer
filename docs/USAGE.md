@@ -81,7 +81,7 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the slot and Orb counts, and a pause or resume icon. Expanded, it shows one row per running quest with the time it has left, the progress bar, and **stop** while paused. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
+The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the number of finished quests out of the total, the estimated time left, the Orbs, and a pause or resume icon. Expanded, it shows one row per running quest with the time it has left, the progress bar, and **stop** while paused. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
 The close control hides the panel without stopping the run. `/phoenix status` opens it again. The panel's position and collapsed state are not saved: it opens collapsed in its default corner each time. A Discord build without floating panels shows a card beside the account controls instead. See [panel states](PANEL-STATES.md).
 
@@ -94,7 +94,7 @@ While stopped, `/phoenix preview` shows the panel for 15 seconds. **Close** dism
 | Left | Unfinished supported quests, including paused ones. |
 | ~5m | Estimated time for the queue. Video time counts toward the total. Active timed rows use the same `~` form. Unknown estimates stay hidden. |
 | Scan in | Time until the next scan is due. A busy engine can start it later. |
-| 🍿 and 🎮 | Used slots and limits for videos and games. Desktop play, activities and achievements share game slots. |
+| 🍿 and 🎮 | Video and game quests. The card beside the account controls also shows used slots and limits. Desktop play, activities and achievements share game slots. |
 | 🔮 | Remaining base Orbs for active and waiting quests. Discord determines any bonus. |
 | 🔒 Signups in | Time until the next enrollment attempt after a rate limit. Enrolled quests can continue. |
 | Done and failed | Completed quests appear on the left. Failures appear on the right and count toward the total. Unsupported tasks stay outside the bar. |
