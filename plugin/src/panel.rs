@@ -352,8 +352,8 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
       lines.push(format!("🔒 signups in {}", estimate(wait)));
    }
    if collapsed {
-      let notice = lines.pop().or_else(|| bypass_hint.then(|| "turn off achievement bypass".to_owned()));
-      return collapsed_panel(&queue, word, notice);
+      if bypass_hint { lines.push("turn off achievement bypass".to_owned()); }
+      return collapsed_panel(&queue, word, &lines);
    }
    Panel {
       image: None,
@@ -374,7 +374,7 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
 /// The status sits in the button row, between `more` and the run controls.
 /// The host always reserves a title line and a subtitle line, so both get a
 /// space to hold the row at the bottom of the card.
-fn collapsed_panel(queue: &Queue, mut status: String, notice: Option<String>) -> Panel {
+fn collapsed_panel(queue: &Queue, mut status: String, notices: &[String]) -> Panel {
    if running() {
       status.push_str(&format!(" 🍿{}/{} 🎮{}/{}",
          queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit));
@@ -391,7 +391,7 @@ fn collapsed_panel(queue: &Queue, mut status: String, notice: Option<String>) ->
    Panel {
       image: None,
       title: " ".to_owned(),
-      subtitle: notice.unwrap_or_else(|| " ".to_owned()),
+      subtitle: if notices.is_empty() { " ".to_owned() } else { notices.join("\n") },
       progress: None,
       buttons,
    }
@@ -825,6 +825,13 @@ mod regression_tests {
       let compact = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
       assert_eq!(compact.buttons[1].label, "running 🍿1/2 🎮0/1");
       assert_eq!(compact.subtitle, "🔒 signups in ~15m");
+      run_state().bypass_hint_until.set(now() + 60_000);
+      let mut blocked = item("Locked", quest::Kind::Game, false);
+      blocked.done = true;
+      blocked.note = "turn off achievement bypass".to_owned();
+      let hinted = panel_view(&[pending("Clip", quest::Kind::Video, 120, true), blocked]);
+      assert_eq!(hinted.subtitle, "🔒 signups in ~15m\nturn off achievement bypass");
+      run_state().bypass_hint_until.set(0);
       assert!(!panel.subtitle.contains("Enrolled quests"));
       run_state().scan.set(Scan::Failed);
       run_state().last_scan.set(now());

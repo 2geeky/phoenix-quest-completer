@@ -46,7 +46,7 @@ progress.
 The collapsed row shows held slots, lane limits and the Orbs that are left.
 Pressing the status does what `more` does. The host reserves a title line and a
 subtitle line in every card, so the row sits under that empty space. A signup
-cooldown or the achievement bypass hint uses the subtitle line.
+cooldown and the achievement bypass hint use the subtitle line.
 
 ```text
 +--------------------------------------+
