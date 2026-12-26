@@ -1,6 +1,6 @@
 # Architecture
 
-Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI. Native IPC and sound live in the host.
+Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI.
 
 The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` and `/phoenix` commands, and the settings and panel handlers.
 
@@ -11,12 +11,11 @@ flowchart LR
     User[Commands and settings] --> Engine[Quest engine in Wasm]
     Engine --> Host[Sunbird SDK and host]
     Host --> REST[Discord REST: quest state and progress]
-    Host --> IPC[Local Discord RPC: optional presence]
-    Host --> UI[Panel, toasts, and sound]
+    Host --> UI[Panel and toasts]
     Host --> Storage[Plugin settings and cooldown storage]
 ```
 
-REST progress and RPC presence have different lifetimes. REST responses supply quest credit. RPC supplies local Rich Presence. RPC does not create a native detected-game entry, report quest progress, or confirm a reward.
+REST responses supply quest credit. The plugin starts no game and opens no local RPC connection.
 
 The [build guide](BUILDING.md#host-requirements) owns the compatible host revision and required interfaces. The [usage guide](USAGE.md#commands) owns the command reference. [Settings](USAGE.md#settings) lists every storage key and default.
 
@@ -35,8 +34,6 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
 | [traffic.rs](../plugin/src/traffic.rs) | Shared write pacing, rate-limit cooldowns, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
-| [sessions.rs](../plugin/src/sessions.rs) | Local RPC handles, activity suppression, session tails, and completion cues. | Host account-bound session resources and sound. |
-| [sessions_off.rs](../plugin/src/sessions_off.rs) | Empty replacement for `sessions` in the [stock edition](BUILDING.md#stock-edition). | None. |
 | [badge.rs](../plugin/src/badge.rs) | The `badge` command: catalog selection, forged `/science` batches, and run state. | Host generic HTTP and JSON, Discord reads, and `traffic`. |
 | [progress.rs](../plugin/src/progress.rs) | Badge title IDs already sent, stored by account. | Host plugin storage. |
 | [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
@@ -46,16 +43,11 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
+Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules a deferred callback. Auto-start decides whether the engine starts immediately.
 
-Each callback runs its own one-second loop:
+The callback runs a one-second loop. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
 
-- The engine loop scans when due, attempts configured reward claims, processes ready quests, and redraws the panel.
-- The session loop releases expired or inactive presence handles, maintains activity suppression, and detects the end of a queue for sound cues.
-
-A long request can delay an engine iteration. The separate session loop can still expire a tail while the engine waits. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if a deferred loop traps.
-
-`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped. Badge runs and presence sessions keep their own state.
+`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped. Badge runs keep their own state.
 
 The queue is an in-memory vector of `Active` entries. Each entry holds the selected task, application ID, target, progress, next due time, failure count, lane state, completion state, claim state, and a status note.
 
@@ -69,7 +61,7 @@ The [status panel](USAGE.md#status-panel) and status command share a read-only v
 
 For timed tasks, the estimate uses the larger of remaining target seconds and the delay until the next scheduled update. Each lane reserves held slots first. Waiting tasks go to the earliest free slot in queue order. The slower lane determines the queue estimate. Unknown durations and over-capacity lanes suppress the total. The account enrollment deadline is independent of this estimate.
 
-Queue entries, pause filters, skipped quest IDs, cached stream keys, and RPC handles are transient. Enrollment cooldowns use persistent plugin storage under `enroll-after:<account>`. Settings use the host's settings storage. The plugin does not store a separate authentication token.
+Queue entries, pause filters, skipped quest IDs, and cached stream keys are transient. Enrollment cooldowns use persistent plugin storage under `enroll-after:<account>`. Settings use the host's settings storage. The plugin does not store a separate authentication token.
 
 ## Discovery and parsing
 
@@ -145,25 +137,13 @@ Reads that the queue makes on its own (quest scan, OAuth grant listing, channel 
 
 ## Stop and account changes
 
-Pause suspends scheduling and releases local sessions. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
+Pause suspends scheduling. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
 
-Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle startup identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
+Stop clears queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle startup identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
 
-Every Discord write checks the account and whether the write is still wanted, after its pacing wait. A write queued before a pause, a stop or an account switch is dropped. A reward claim queued across a pause is sent after the resume. Desktop play also checks before it prepares presence and after the response, and a response for another account does not update the queue.
+Every Discord write checks the account and whether the write is still wanted, after its pacing wait. A write queued before a pause, a stop or an account switch is dropped. A reward claim queued across a pause is sent after the resume. Desktop play also checks before the request and after the response, and a response for another account does not update the queue.
 
 These checks are not a transaction boundary. Pause and Stop cannot recall a request that was already sent. The achievement flow sends its `discordsays.com` requests directly, outside write pacing, and checks identity between stages. Stop the plugin and let outstanding work settle before switching accounts.
-
-## Session resources
-
-`sessions::prepare` attempts local RPC presence for a desktop play quest. A host handle owns the connection. The host checks both the IPC server process and the account in its `READY` response before setting activity.
-
-If Hide Activity is enabled, the plugin uses account-bound host suppression and protected RPC creation. It does not read cached user settings. If suppression fails, local presence stays off. REST reporting can continue. See [account-bound presence](BUILDING.md#account-bound-presence-repair) for ownership, cancellation and supported native layouts.
-
-The host shares suppression ownership per original client. The host captures the current native value for the first holder. The last holder restores it during normal release. Restoration targets that client even if the front account changes. A process crash, unavailable client, or rejected setter can prevent restoration. A successful explicit disable during suppression prevents the last release from restoring a stale shown value.
-
-A completed desktop play quest can retain its RPC handle for a session tail. Tails send no quest heartbeats. The session loop releases expired tails. Stop clears all tails immediately. A failed IPC attempt is remembered so each heartbeat does not repeat it. Clearing sessions permits another attempt.
-
-Sound cues are optional host UI requests. A soft cue marks an activity start or completion. Another marks a queue that has ended after at least one completion. Failed entries can be present in that ended queue. A queue cue therefore does not prove that every quest succeeded.
 
 ## Achievement authorization
 
@@ -179,26 +159,24 @@ Cleanup is best effort. Network errors, account changes, process termination, an
 
 The manifest requests three grants:
 
-- `discord_write` permits enrollment, progress and claim writes, and the host's local session and visibility operations.
+- `discord_write` permits enrollment, progress and claim writes.
 - `http` supports requests to the activity proxy in the optional achievement flow.
-- `gateway` remains granted for compatibility with existing plugin permissions. The session path no longer reads user settings through it.
+- `gateway` remains granted for compatibility with existing plugin permissions. The plugin does not read user settings through it.
 
 The host owns Discord authentication. The optional achievement flow holds codes, tickets, and activity tokens in memory while it runs. The plugin has no telemetry service. Diagnostics can include quest names, task keys, and grant identifiers. Review and redact diagnostics before sharing them.
 
 ## Build boundaries
 
-[build.py](../build.py) creates a separate plugin workspace and points it at the host SDK. It accepts only a clean checkout at the revision in [`sunbird.rev`](../sunbird.rev). It uses the committed [`Cargo.lock`](../Cargo.lock) and fails if the build changes it.
+The [build tool](../xtask/src/main.rs) creates a separate plugin workspace and points it at the host SDK. It accepts only a clean checkout at the revision in [`sunbird.rev`](../sunbird.rev). It uses the committed [`Cargo.lock`](../Cargo.lock) and fails if the build changes it.
 
-The script runs the host's packager without edits. The packager optimizes the module with Binaryen `wasm-opt`, creates the component and validates it.
+The tool runs the host's packager without edits. The packager optimizes the module with Binaryen `wasm-opt`, creates the component and validates it.
 
 The build depends on the host's source layout. It is not a general adapter for arbitrary Sunbird versions.
 
 ## Verification boundaries
 
-[Recorded presence validation](BUILDING.md#recorded-verification-2026-12-18) separates synthetic account-switch and Stop/restart regressions from real-client native privacy and bounded REST observations. Live account switching was not performed. These results do not extend the per-request guarantees described in the Stop and account changes section.
-
 [The native tests](BUILDING.md#run-the-tests) run the plugin code against a fake host. They check state and request behavior without a Discord connection.
 
-A complete Wasm build checks SDK and interface compatibility. Host tests check host implementation details. Neither proves live quest credit, full quest completion, visible UI placement, audible sound, or operating-system compatibility.
+A complete Wasm build checks SDK and interface compatibility. Host tests check host implementation details. Neither proves live quest credit, full quest completion, visible UI placement, or operating-system compatibility.
 
-The repository does not claim complete integration coverage. Report new test results separately from historical client observations. Keep that distinction in bug reports and pull requests.
+The repository does not claim complete integration coverage. Report new test results separately from older client observations. Keep that distinction in bug reports and pull requests.

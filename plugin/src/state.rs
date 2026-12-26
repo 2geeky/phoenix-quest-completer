@@ -263,7 +263,6 @@ pub(crate) fn skipped(id: &str) -> bool {
 fn report_failure(name: &str, note: &str) {
    log(Level::Warn, &format!("{name} failed: {note}"));
    alert(&format!("{name} failed"), note);
-   sessions::failed();
 }
 
 /// An error banner that stays until the user closes it.
@@ -273,20 +272,18 @@ pub(crate) fn alert(title: &str, body: &str) {
 
 pub(crate) fn store(active: Active) {
    if !tick_active() { return; }
-   let (completed, failed) = run_state().queue_mut(|active_list| {
+   let failed = run_state().queue_mut(|active_list| {
       if let Some(slot) = active_list.iter_mut().find(|item| item.id == active.id) {
          // A stale response must not reclaim a slot released by a quest filter.
          let started = slot.started;
-         let completed = (active.completed && !slot.completed).then(|| active.id.clone());
          let failed = (active.done && !active.completed && !slot.done)
             .then(|| (active.name.clone(), active.note.clone()));
          *slot = active;
          slot.started = started;
-         return (completed, failed);
+         return failed;
       }
-      (None, None)
+      None
    });
-   if let Some(id) = completed { sessions::completed(&id); }
    if let Some((name, note)) = failed { report_failure(&name, &note); }
 }
 
@@ -294,19 +291,15 @@ pub(crate) fn done(id: &str, note: &str, completed: bool) {
    if !tick_active() { return; }
    let mut newly_failed = false;
    let mut failed_name = String::new();
-   let newly_completed = run_state().queue_mut(|active_list| {
+   run_state().queue_mut(|active_list| {
       if let Some(active) = active_list.iter_mut().find(|item| item.id == id) {
-         let newly_completed = completed && !active.completed;
          newly_failed = !completed && !active.done;
          active.done = true;
          active.completed |= completed;
          active.note = note.to_owned();
          if newly_failed { failed_name = active.name.clone(); }
-         return newly_completed;
       }
-      false
    });
-   if newly_completed { sessions::completed(id); }
    if newly_failed { report_failure(&failed_name, note); }
 }
 

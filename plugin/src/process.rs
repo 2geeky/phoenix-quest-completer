@@ -101,7 +101,6 @@ fn confirm_completed(active: &Active, account: Option<u64>, notify: bool) {
       true
    });
    if !newly { return; }
-   sessions::completed(&active.id);
    if notify {
       toast(&format!("Completed · {}", short_name(&active.name, 24)));
    }
@@ -136,8 +135,6 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
       done(&active.id, "desktop play needs a valid application id", false);
       return;
    };
-   sessions::prepare(&active.id, app_id.parse().unwrap_or(0), account).await;
-   if !game_active(&active.id, account) { return; }
    let response = quest::play(&active.id, &active.key, app_id, account, false).await;
    let notify = Options::load().notify;
    if !game_active(&active.id, account) {
@@ -432,7 +429,6 @@ mod play_tests {
 
    fn setup() -> Active {
       host::with(|h| h.user = Some(11));
-      host::with(|h| h.settings.insert("playSound".into(), sunbird::plugin::settings::Value::Switch(true)));
       run_state().engine.set(Engine::Running);
       run_state().begin_tick();
       let mut active = item("quest", quest::Kind::Game);
@@ -453,7 +449,6 @@ mod play_tests {
    fn writes() -> Vec<String> {
       host::with(|h| h.events.iter().filter_map(|e| e.strip_prefix("WriteMethod::")).map(str::to_owned).collect())
    }
-   fn cues() -> usize { host::with(|h| h.events.iter().filter(|e| e.starts_with("sound")).count()) }
 
    #[test]
    fn desktop_play_sends_only_the_selected_application_without_a_channel() {
@@ -497,7 +492,6 @@ mod play_tests {
          }
          assert!(queued().done);
          assert!(queued().note.contains("did not confirm"));
-         assert_eq!(cues(), usize::from(cfg!(feature = "presence")));
    }
    #[test]
    fn server_completion_sends_a_terminal_beat_and_finishes() {

@@ -4,7 +4,7 @@
 
 use std::{cell::{Cell, RefCell}, collections::HashSet};
 
-use crate::{current_user, now, progress, sessions, traffic};
+use crate::{current_user, now, progress, traffic};
 use crate::host::{
    discord::get,
    discord_write::WriteMethod,
@@ -260,7 +260,7 @@ pub async fn tick() {
       let mut ids = progress::load(account);
       ids.extend(batch.iter().map(|game| game.id));
       let saved = progress::save(account, &ids);
-      let finished = with_run(serial, |run| {
+      with_run(serial, |run| {
          run.sent += batch.len();
          run.rate_limits = 0;
          if let Err(error) = saved {
@@ -268,18 +268,16 @@ pub async fn tick() {
             run.error = Some(error);
          }
          if run.sent >= run.total { run.state = State::Completed; }
-         run.state == State::Completed
       });
-      if finished == Some(true) { sessions::badge_finished(); }
       return;
    }
 
-   let failed = with_run(serial, |run| {
+   with_run(serial, |run| {
       // A paused run keeps the batch and sends it again on resume.
-      if run.state != State::Running { return false; }
+      if run.state != State::Running { return; }
       if matches!(status, Ok(429)) && run.rate_limits < MAX_RATE_LIMITS {
          run.rate_limits += 1;
-         return false;
+         return;
       }
       run.state = State::Failed;
       run.failed = batch.len();
@@ -288,9 +286,7 @@ pub async fn tick() {
          Ok(status) => format!("science endpoint returned HTTP {status}"),
          Err(error) => error,
       });
-      true
    });
-   if failed == Some(true) { sessions::badge_failed(); }
 }
 
 pub fn present() -> bool { RUN.with_borrow(Option::is_some) }
@@ -347,7 +343,6 @@ mod tests {
       host::with(|h| {
          h.user = Some(7);
          h.clock = 10_000_000;
-         h.settings.insert("playSound".into(), crate::sunbird::plugin::settings::Value::Switch(true));
       });
    }
 
@@ -376,7 +371,6 @@ mod tests {
    }
    fn sent() -> usize { bodies().len() }
    fn view() -> Snapshot { snapshot().unwrap() }
-   fn cues() -> usize { host::with(|h| h.events.iter().filter(|e| e.starts_with("sound")).count()) }
 
    #[test]
    fn requested_count_is_bounded() {
@@ -401,7 +395,6 @@ mod tests {
       let saved = progress::load(7);
       assert_eq!(saved.len(), 61);
       assert!(!saved.contains(&2));
-      assert_eq!(cues(), usize::from(cfg!(feature = "presence")));
       // The request body is built by hand, so prove that it is valid JSON.
       let bodies: Vec<serde_json::Value> = bodies().iter().map(|body| serde_json::from_str(body).unwrap()).collect();
       let sizes: Vec<usize> = bodies.iter().map(|body| body["events"].as_array().unwrap().len()).collect();

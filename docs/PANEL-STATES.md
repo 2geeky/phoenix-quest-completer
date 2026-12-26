@@ -11,8 +11,8 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
 - The panel opens collapsed to its header. Drag the header to move it.
 - Collapsed, it shows the state, the finished count out of the total, the failed
-  count, the time left, the Orbs, and a pause (`‖`) icon, or stop (`□`) and
-  resume (`▷`) icons while paused. Expanded, it adds the rows, the progress bar,
+  count, the time left, the Orbs, and a pause (`‖`) button, or a stop (`■`) and
+  a resume (`▶`) button while paused. Expanded, it adds the rows, the progress bar,
   and `close` when a run ends.
 - The panel has no title. The state is drawn in the header in its place, because
   a title cannot change while the panel is open.
@@ -33,21 +33,7 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
 ### Running
 
-```text
-+-----------------------------------------------+
-| running  · 0/9 · ~7m · 700 🔮  ‖       □  × |
-+-----------------------------------------------+
-```
-
-```text
-+-----------------------------------------------+
-| running  · 0/9 · ~7m · 700 🔮  ‖       –  × |
-| 🎮 18% · werewolf · ~4m                       |
-| 🍿 62% · trailer · <1m                        |
-| 🔒 signups in <1m                             |
-| [ 0/9 · ~7m ]                                 |
-+-----------------------------------------------+
-```
+![Mockup of the quest panel. Running: the header ends with a pause button. Paused: the header ends with a stop button and then a resume button.](panel.svg)
 
 The expanded panel shows one row per occupied slot. Game rows appear before
 video rows. The progress count covers only this run.
@@ -65,7 +51,7 @@ video rows. The progress count covers only this run.
 | Ended with failures | `queue ended  · 8/9 · 1 failed` | none | `close` |
 
 `/orion preview` opens the panel for 15 seconds. It does not scan or send
-progress. Pause releases local sessions and preserves the queue and the run
+progress. Pause preserves the queue and the run
 count. `stop` clears the queue. The next run counts from zero.
 
 Automatic reward claiming is one attempt per quest. A CAPTCHA or claim error

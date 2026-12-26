@@ -19,7 +19,7 @@ These are local Sunbird commands. `action` is the first argument. `pause` and `r
 | Command | Effect |
 | --- | --- |
 | `/phoenix start` | Starts the engine. A later tick scans and processes eligible quests. |
-| `/phoenix pause` | Suspends the whole queue and releases local session resources. |
+| `/phoenix pause` | Suspends the whole queue. |
 | `/phoenix resume` | Continues a paused queue. |
 | `/phoenix stop` | Ends the run immediately and clears the local queue and filters. |
 | `/phoenix status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
@@ -38,7 +38,7 @@ Pause and Stop cannot recall an HTTP request already sent. See [stop and account
 
 `badge` downloads the public detectable-games catalog, reads the account's
 analytics token, and posts forged game events to Discord's `/science` endpoint.
-It starts no game session and shows no presence. Each title gets an opening
+No game starts. Each title gets an opening
 heartbeat, a launch event and a final heartbeat that reports one hour. One
 request carries 50 titles.
 
@@ -55,27 +55,20 @@ sent. Stop the quest queue before starting a run.
 
 Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing installations keep their saved values.
 
-The [stock edition](BUILDING.md#stock-edition) has no Hide Activity, Play Session Tail or Play Sound settings, shows no local game presence and plays no sounds.
-
 | Setting | Storage key | Default | Behavior |
 | --- | --- | --- | --- |
 | Start on load | `autoStart` | `false` | Starts the engine when the plugin loads. |
 | Enroll quests | `autoEnroll` | `false` | Accepts eligible quests during a scan. |
 | Orb quests only | `orbQuestsOnly` | `false` | Filters out quests without an Orb reward. |
-| Hide Activity | `hideActivity` | `false` | Temporarily hides game activity during desktop play and session tails. |
-| Random Delay | `randomDelay` | `15` seconds | Maximum extra delay added to initial parallel starts and enabled session tails. Values are clamped to 0-3600 seconds. |
-| Play Session Tail | `playSessionTail` | `2.0` minutes | Keeps local RPC presence after desktop play completes. Duration is 40-100% of the value plus Random Delay. Values are clamped to 0-8 minutes. Zero disables tails. |
+| Random Delay | `randomDelay` | `15` seconds | Maximum extra delay added to initial parallel starts. Values are clamped to 0-3600 seconds. |
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
 | Achievement bypass | `achievementBypass` | `false` | Enables the OAuth fallback for activity achievements. It can create an application grant and attempts to remove newly created grants afterward. |
 | Verbose Logging | `verbose` | `false` | Adds per-task write diagnostics. |
-| Play Sound | `playSound` | `false` | Requests soft sound cues when activities start, complete, or fail, plus the queue-finished cue, from the host. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims. |
 
 Video Concurrency (1-4) and Game Concurrency (1-3) are sliders. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus the random delay. Later replacements start when their slot is available.
-
-Hide activity restores the value supplied when the host acquired its first suppression handle. A whole-process crash can prevent restoration. A manual setting change during suppression does not replace that saved value. See [session resources](ARCHITECTURE.md#session-resources).
 
 The achievement fallback uses a separate network path and has narrower cleanup guarantees. Read [achievement authorization](ARCHITECTURE.md#achievement-authorization) before enabling it.
 
@@ -116,10 +109,7 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | Nothing is queued | Check `/phoenix debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
 | Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue stops and sends no more quest requests until the end time. Without a readable end time, restart Sunbird to check again. |
 | New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. |
-| Local game session unavailable | RPC IPC failed or its identity checks failed. Desktop REST reporting can continue without local presence. |
-| Activity could not be hidden | The plugin could not obtain the setting or suppression resource. It leaves local presence off. REST reporting can continue. |
 | No channel for a stream key | Activity tasks need a suitable DM or guild voice channel in the account's accessible channel lists. Desktop play does not. |
-| No sound | Turn on **Play Sound**. The stock edition has no sounds. Check mute and output settings. Linux requires `aplay`. A successful API call does not prove audible playback. |
 | Reward needs a CAPTCHA | Complete the claim through Discord. The plugin does not solve CAPTCHAs. |
 | Account changed | The plugin stops and clears its queue. Restart Sunbird before starting again, as the plugin's message instructs. |
 | Loop stops after an error | Reload the plugin. Start and Stop do not recreate deferred loops after a trap. |

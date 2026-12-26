@@ -100,8 +100,6 @@ mod sunbird {
 mod progress;
 mod quest;
 mod traffic;
-#[cfg_attr(not(feature = "presence"), path = "sessions_off.rs")]
-mod sessions;
 mod commands;
 mod panel;
 mod process;
@@ -125,7 +123,6 @@ use {
 enum Hook {
    Command,
    Tick,
-   Sessions,
    Pause,
    Resume,
    Stop,
@@ -158,29 +155,13 @@ struct Options {
       default = false
    )]
    orb_quests_only:     bool,
-   #[cfg(feature = "presence")]
-   #[setting(
-      key = "hideActivity",
-      title = "Hide Activity",
-      description = "Hide game activity while game quests and session tails run. Restore the previous value after Stop or plugin unload",
-      default = false
-   )]
-   hide_activity: bool,
    #[setting(
       key = "randomDelay",
       title = "Random Delay",
-      description = "Maximum extra delay in seconds for parallel starts and session tails (0-3600)",
+      description = "Maximum extra delay in seconds for parallel starts (0-3600)",
       default = 15.0
    )]
    random_delay: f64,
-   #[cfg(feature = "presence")]
-   #[setting(
-      key = "playSessionTail",
-      title = "Play Session Tail",
-      description = "Keep local Rich Presence after a game quest completes for 40-100% of this many minutes (0-8). Sends no additional progress requests. Stop clears it immediately",
-      default = 2.0
-   )]
-   play_session_tail: f64,
    #[setting(
       key = "gameConcurrency",
       title = "Game Concurrency",
@@ -222,14 +203,6 @@ struct Options {
       default = false
    )]
    verbose:             bool,
-   #[cfg(feature = "presence")]
-   #[setting(
-      key = "playSound",
-      title = "Play Sound",
-      description = "Play a soft tone when an activity starts, completes or fails and three ascending tones when the queue finishes",
-      default = false
-   )]
-   play_sound: bool,
    #[setting(
       key = "notify",
       title = "Notify",
@@ -267,46 +240,19 @@ fn on_account_switched(user: u64) {
    }
 }
 
-#[cfg_attr(not(feature = "presence"), allow(unused_variables))]
-async fn on_setting_changed(key: OptionsKey) {
-   #[cfg(feature = "presence")]
-   if key == OptionsKey::HideActivity {
-      sessions::hiding_changed();
-      sessions::sync().await;
-   }
-}
-
 #[cfg(target_arch = "wasm32")]
 struct PhoenixQuests;
 
 #[cfg(target_arch = "wasm32")]
-// Upstream Sunbird does not know the `source` field, so the stock edition omits it.
-#[cfg_attr(
-   feature = "presence",
-   sunbird_sdk::plugin(
-      tags: Hook,
-      settings: Options,
-      grants: [discord_write, http, gateway],
-      description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-      version: "0.3.6",
-      min_sunbird: "2026.12.19.2012",
-      author: "2geeky (Rust fork)",
-      source: "https://github.com/2geeky/phoenix-quest-completer",
-      platform: "desktop",
-   )
-)]
-#[cfg_attr(
-   not(feature = "presence"),
-   sunbird_sdk::plugin(
-      tags: Hook,
-      settings: Options,
-      grants: [discord_write, http, gateway],
-      description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-      version: "0.3.6",
-      min_sunbird: "2026.12.19.2012",
-      author: "2geeky (Rust fork)",
-      platform: "desktop",
-   )
+#[sunbird_sdk::plugin(
+   tags: Hook,
+   settings: Options,
+   grants: [discord_write, http, gateway],
+   description: "Desktop play, video and activity quest progress (OrionQuests fork)",
+   version: "0.3.6",
+   min_sunbird: "2026.12.19.2012",
+   author: "2geeky (Rust fork)",
+   platform: "desktop",
 )]
 impl Plugin for PhoenixQuests {
    async fn init() -> Result<(), String> {
@@ -373,19 +319,12 @@ impl Plugin for PhoenixQuests {
       if options.auto_start {
          start();
       }
-      // All queue states share one pair of deferred loops.
+      // All queue states share one deferred loop.
       defer(Hook::Tick.into(), 0);
-      defer(Hook::Sessions.into(), 0);
       Ok(())
    }
 
    async fn deferred(tag: Hook, _id: u64) {
-      if tag == Hook::Sessions {
-         loop {
-            sleep(1_000).await;
-            sessions::sync().await;
-         }
-      }
       if tag != Hook::Tick {
          return;
       }
@@ -477,7 +416,6 @@ impl Plugin for PhoenixQuests {
                   }
                }
             });
-            sessions::sync().await;
             draw_panel();
             Outcome::Reply(format!("Paused {}", target.trim()))
          },
@@ -524,10 +462,6 @@ impl Plugin for PhoenixQuests {
 
    async fn account_switched(user: u64) {
       on_account_switched(user);
-   }
-
-   async fn setting_changed(key: OptionsKey, _options: Options) {
-      on_setting_changed(key).await;
    }
 
    async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
