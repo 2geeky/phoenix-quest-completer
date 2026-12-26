@@ -291,9 +291,13 @@ pub(crate) fn queue_finished(items: &[Active]) -> bool {
 
 /// The card's text is all lowercase, quest and game names included.
 pub(crate) fn panel_view(active_list: &[Active]) -> Panel {
+   card(active_list, DETAILS.get())
+}
+
+pub(crate) fn card(active_list: &[Active], expanded: bool) -> Panel {
    let mut panel = match badge::snapshot() {
       Some(run) => badge_panel(&run),
-      None => queue_panel(active_list),
+      None => queue_panel(active_list, expanded),
    };
    panel.title = panel.title.to_lowercase();
    panel.subtitle = panel.subtitle.to_lowercase();
@@ -303,8 +307,7 @@ pub(crate) fn panel_view(active_list: &[Active]) -> Panel {
    panel
 }
 
-pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
-   let expanded = DETAILS.get();
+pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
    let stamp = now();
    let queue = Queue::new(active_list);
    let (_, total) = queue.counts();
@@ -465,6 +468,9 @@ pub(crate) fn draw_panel() {
       DETAILS.set(false);
    }
    PANEL_SHOWN.set(visible);
+   if floating::draw(visible.then(|| run_state().queue(|items| floating::view(items)))) {
+      return;
+   }
    PANEL.with_borrow(|panel| {
       let Some(panel) = panel else {
          return;
@@ -766,6 +772,66 @@ mod regression_tests {
       press(Hook::Stop);
       assert!(!running() && !PANEL_SHOWN.get() && run_state().queue(Vec::is_empty));
       assert_eq!(status_text(), "Phoenix Quests · Stopped\nQueue empty");
+   }
+
+   fn float() -> Option<(Vec<String>, Vec<String>)> {
+      host::with(|host| host.float.as_ref().map(|(header, body)| (header.texts(), body.texts())))
+   }
+
+   fn press_float(label: &str) {
+      let tag = host::with(|host| {
+         let (header, body) = host.float.as_ref().expect("panel open");
+         header.button(label).or_else(|| body.button(label)).expect("button shown")
+      });
+      let tag = [Hook::Pause, Hook::Resume, Hook::Stop, Hook::Close]
+         .into_iter()
+         .find(|hook| u32::from(*hook) == tag)
+         .expect("a panel control");
+      on_ui_event(tag, ui_handler::Event::Press);
+   }
+
+   #[test]
+   fn floating_panel_follows_the_run() {
+      let mut video = pending("One", quest::Kind::Video, 120, true);
+      video.orbs.add(100, 120);
+      run_state().set_queue(vec![video, item("Broken", quest::Kind::Game, false)]);
+      start();
+      draw_panel();
+      let (header, body) = float().expect("panel open");
+      assert_eq!(header, ["running · 🍿 1/2 · 🎮 0/1 · 🔮 100 · 1 failed", "[pause]"]);
+      assert_eq!(body, ["🍿 0% · one · ~2m", "bar 0/2 · 1 failed · ~2m"]);
+      press_float("pause");
+      let (header, body) = float().expect("panel open");
+      assert_eq!(header, ["paused · 🔮 100 left · 1 failed", "[resume]"]);
+      assert_eq!(body.last().unwrap(), "[stop]");
+      press_float("stop");
+      assert!(float().is_none());
+   }
+
+   #[test]
+   fn a_closed_panel_stays_closed_until_asked_for() {
+      run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
+      start();
+      draw_panel();
+      on_ui_event(Hook::Window, ui_handler::Event::Dismissed);
+      draw_panel();
+      assert!(float().is_none());
+      assert!(running(), "closing the panel leaves the run alone");
+      assert_eq!(host::with(|host| host.toasts.last().cloned()).unwrap(), "Panel closed. /phoenix status opens it again.");
+      floating::reopen();
+      draw_panel();
+      assert!(float().is_some());
+   }
+
+   #[test]
+   fn a_build_without_floating_panels_keeps_the_docked_card() {
+      host::with(|host| host.float_refused = true);
+      PANEL.with_borrow_mut(|slot| *slot = host::ui::add_user_panel(None).ok());
+      run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
+      start();
+      draw_panel();
+      assert!(float().is_none());
+      assert!(host::with(|host| host.events.iter().any(|event| event.starts_with("panel "))));
    }
 
    #[test]

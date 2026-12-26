@@ -81,11 +81,13 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The badge card shows sent and requested titles. While quests run or wait in a pause, the quest card is one row: **more**, the status with the slot and Orb counts, and the run controls. Select **more** for the header, one row per running quest with the time it has left, and the progress bar. Select **less** to collapse the card. The button is absent while there is no row to show. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and hides the card. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
+The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the status, the slot and Orb counts, and **pause** or **resume**. Expanded, it shows one row per running quest with the time it has left, the progress bar, and **stop** while paused. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
-The card only counts failed quests. The reason for each failure shows in an error banner in the bottom right corner, which stays until you close it. The same banner reports a stop caused by an account change or a quest suspension. The **Notify** setting does not turn these banners off.
+The close control hides the panel without stopping the run. `/phoenix status` opens it again. The panel's position and collapsed state are not saved: it opens collapsed in its default corner each time. A Discord build without floating panels shows a card beside the account controls instead. See [panel states](PANEL-STATES.md).
 
-While stopped, `/phoenix preview` shows the card for 15 seconds. **Close** dismisses it. The preview does not start the engine.
+The panel only counts failed quests. The reason for each failure shows in an error banner in the bottom right corner, which stays until you close it. The same banner reports a stop caused by an account change or a quest suspension. The **Notify** setting does not turn these banners off.
+
+While stopped, `/phoenix preview` shows the panel for 15 seconds. **Close** dismisses it. The preview does not start the engine.
 
 | Label | Meaning |
 | --- | --- |
