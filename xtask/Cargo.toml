@@ -3,6 +3,7 @@ name    = "xtask"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "EUPL-1.2"
 
 # Its own workspace: the plugin builds in the workspace that xtask generates.
 [workspace]
