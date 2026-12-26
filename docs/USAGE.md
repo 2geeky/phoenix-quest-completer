@@ -55,6 +55,10 @@ sent. Stop the quest queue before starting a run.
 
 Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing installations keep their saved values.
 
+![Plugin settings dialog in Sunbird.](images/settings.png)
+
+*The screenshot shows the saved values of one installation, not the defaults.*
+
 | Setting | Storage key | Default | Behavior |
 | --- | --- | --- | --- |
 | Start on load | `autoStart` | `false` | Starts the engine when the plugin loads. |
