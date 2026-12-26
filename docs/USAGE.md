@@ -60,13 +60,13 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 ## Status panel
 
-The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the number of finished quests out of the total, the failed count, the estimated time left, the Orbs, and a pause icon, or stop and resume icons while paused. Expanded, it shows one row per running quest with the time it has left, the progress bar, and **close** when a run ends. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
+The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the number of finished quests out of the total, the failed count, the estimated time left, the Orbs, and a pause icon, or stop and resume icons while paused. Expanded, it shows one row per running quest with the time it has left, and the progress bar. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
 The close control (×) hides the panel without stopping the run. `/phoenix status` opens it again. The panel's position and collapsed state are not saved: it opens collapsed each time, at the bottom right of a window about 1430 by 1000 points. A Discord build without floating panels shows a card beside the account controls instead. On that card, **more** and **less** expand and collapse it. See [panel states](PANEL-STATES.md).
 
 The panel only counts failed quests. The reason for each failure shows in an error banner in the bottom right corner, which stays until you close it. The same banner reports a stop caused by an account change or a quest suspension. The **Notify** setting does not turn these banners off.
 
-`/phoenix preview` shows the panel for 15 seconds. When the engine is stopped, **close** dismisses it. The preview does not start the engine.
+`/phoenix preview` shows the panel for 15 seconds. When the engine is stopped, **×** dismisses it sooner. The preview does not start the engine.
 
 | On the panel | Meaning |
 | --- | --- |

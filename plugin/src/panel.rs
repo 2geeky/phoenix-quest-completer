@@ -739,6 +739,8 @@ mod regression_tests {
       assert!(preview.title.contains("stopped"));
       assert!(preview.subtitle.is_empty());
       assert_eq!(preview.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["close"]);
+      let (header, body) = float().expect("panel open");
+      assert!(!header.iter().chain(&body).any(|text| text == "[close]"), "× already closes the floating panel");
       press(Hook::Resume);
       assert!(!running());
       press(Hook::Close);

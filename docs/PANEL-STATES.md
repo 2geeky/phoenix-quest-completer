@@ -12,8 +12,8 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 - The panel opens collapsed to its header. Drag the header to move it.
 - Collapsed, it shows the state, the finished count out of the total, the failed
   count, the time left, the Orbs, and a pause (`‖`) button, or a stop (`■`) and
-  a resume (`▶`) button while paused. Expanded, it adds the rows, the progress bar,
-  and `close` when a run ends.
+  a resume (`▶`) button while paused. Expanded, it adds the rows and the progress
+  bar. It has no `close` button: `×` does that.
 - The panel has no title. The state is drawn in the header in its place, because
   a title cannot change while the panel is open.
 - The icons stand for the words `pause`, `stop` and `resume`: the host draws a
@@ -46,13 +46,13 @@ video rows. The progress count covers only this run.
 
 | State | Header text | Header icons | Body buttons |
 | --- | --- | --- | --- |
-| Preview while stopped | `stopped` | none | `close` |
+| Preview while stopped | `stopped` | none | none |
 | First scan | `scanning…` | pause | none |
 | Empty queue | `no quests` | pause | none |
 | Last scan failed | `retrying  · 0/9` | pause | none |
 | Paused | `paused  · 3/9 · 700 left 🔮` | stop, resume | none |
-| All done | `completed  · 9/9` | none | `close` |
-| Ended with failures | `queue ended  · 8/9 · 1 failed` | none | `close` |
+| All done | `completed  · 9/9` | none | none |
+| Ended with failures | `queue ended  · 8/9 · 1 failed` | none | none |
 
 `/orion preview` opens the panel for 15 seconds. It does not scan or send
 progress. Pause preserves the queue and the run
@@ -67,7 +67,8 @@ A Discord build without floating panels gets the card beside the account
 controls instead. The two never show together. Collapsed, that card is one row:
 `more`, the status and the run controls. The host reserves a title line and a
 subtitle line in it, so the row sits under that empty space. `more` shows the
-rows and the progress bar, and `less` hides them.
+rows and the progress bar, and `less` hides them. That card has no `×`, so it
+shows `close` once a run is over and during a preview.
 
 ## Command status
 
