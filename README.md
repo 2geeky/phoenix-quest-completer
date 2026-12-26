@@ -1,18 +1,17 @@
 # Phoenix Quest Completer
 
-A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/sunbird), written in Rust and built as a WebAssembly component. It works through the quests on the account you are signed in to and shows its progress on a small card next to your account controls.
+A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/sunbird), written in Rust and built as a WebAssembly component. It works through the quests on the account you are signed in to and shows its progress in a floating panel that you can drag.
 
 > [!WARNING]
 > Automating quests breaks Discord's terms and can get your account restricted. The same applies to the `badge` command, which sends forged telemetry.
 
 ```text
-+---------------------------------------+
-| running · 🍿 1/2 · 🎮 1/1 · 🔮 700    |
-| 🎮 18% · werewolf · ~4m               |
-| 🍿 62% · trailer · <1m                |
-| [ 0/9 ]                         [~7m] |
-| [less]                        [pause] |
-+---------------------------------------+
++-----------------------------------------------------------------+
+| phoenix   running · 🍿 1/2 · 🎮 1/1 · 🔮 700  [pause]     –  × |
+| 🎮 18% · werewolf · ~4m                                         |
+| 🍿 62% · trailer · <1m                                          |
+| [ 0/9 · ~7m ]                                                   |
++-----------------------------------------------------------------+
 ```
 
 ## What it does
@@ -26,8 +25,8 @@ A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/su
 | Streaming, console, in-game achievement | Skips the task. `/phoenix status` lists it with the reason. |
 
 - **Parallel slots.** Up to 4 video quests and 3 game quests run at the same time.
-- **Quest card.** See what runs, the time left and the Orbs still to earn. Pause, resume or stop from the card.
-- **Rate limit handling.** When Discord refuses new signups, the card counts down and accepted quests keep running.
+- **Quest panel.** See what runs, the time left and the Orbs still to earn. Drag the panel, collapse it, and pause or resume from its header.
+- **Rate limit handling.** When Discord refuses new signups, the panel counts down and accepted quests keep running.
 - **Opt-in actions.** Automatic enrollment, auto-start, reward claims and the achievement fallback are all off until you turn them on.
 - **Badge run.** `/phoenix badge games:<1-500>` sends play telemetry for titles this account has not sent before. No game starts. Discord does not confirm that these events count toward a badge. [Details](docs/USAGE.md#badge-command).
 
@@ -63,7 +62,7 @@ Then:
 
 1. In Sunbird, open Plugins, select **+ File** and choose the `.wasm` file.
 2. Review the requested grants and the [settings](docs/USAGE.md#settings).
-3. Run `/phoenix preview` to check that the card appears.
+3. Run `/phoenix preview` to check that the panel appears.
 4. Run `/phoenix start`.
 
 Automatic enrollment is off, so a first run works only on quests you already accepted.
@@ -79,16 +78,18 @@ Automatic enrollment is off, so a first run works only on quests you already acc
 | `/phoenix resume` | Continues the queue. Add a quest name to resume only that quest. |
 | `/phoenix stop` | Ends the run and clears the queue. |
 | `/phoenix status` | Lists quests by state, with failure reasons. |
-| `/phoenix preview` | Shows the card for 15 seconds without doing any work. |
+| `/phoenix preview` | Shows the panel for 15 seconds without doing any work. |
 | `/phoenix badge games:<1-500>` | Starts a badge run. Stop the quest queue first. |
 | `/phoenix types` | Lists unsupported task types. |
 | `/phoenix debug` | Shows a read-only summary. |
 
 The [usage guide](docs/USAGE.md#commands) has the exact arguments.
 
-## Quest card
+## Quest panel
 
-The card starts as one row with **more**, the slot and Orb counts, and **pause**. Select **more** to see one row per running quest and the progress bar, as in the mockup at the top. A paused card offers **stop** and **resume**. Failure reasons appear in error banners. See [every card state](docs/PANEL-STATES.md).
+The panel is a floating window. It opens collapsed to its header, which shows the status, the slot and Orb counts, the failed count and **pause** or **resume**. Expand it to see one row per running quest and the progress bar, as in the mockup at the top. **stop** appears while paused, and **close** appears when a run ends.
+
+The close control (×) hides the panel and leaves the run alone. `/phoenix status` opens it again. A Discord build without floating panels shows a card next to your account controls instead. Failure reasons appear in error banners. See [every panel state](docs/PANEL-STATES.md).
 
 ## Known limitations
 
@@ -97,19 +98,19 @@ The card starts as one row with **more**, the slot and Orb counts, and **pause**
 - The plugin does not solve CAPTCHAs. A claim that asks for one is yours to finish.
 - **Hide Activity** works only on the arm64 desktop layouts that the host recognizes. On other layouts, the plugin leaves presence off.
 - **Stop** and **pause** cannot recall a request that was already sent. Read [stop and account changes](docs/ARCHITECTURE.md#stop-and-account-changes) before you switch accounts during a run.
-- The card can overlap Discord's own quest card. This report has not been reproduced live.
+- The panel does not save its position or collapsed state. A new panel opens collapsed in its default corner.
 
 ## What was verified
 
 Tests run the plugin code against a fake host and never contact Discord. CI builds both editions on Linux and macOS.
 
-Live checks are limited. The [recorded client run](docs/BUILDING.md#recorded-verification-2026-12-18) used macOS on arm64 and an older plugin version. The current card, the stock edition, Windows, Linux and audible sound have not been verified live.
+Live checks are limited. The [recorded client run](docs/BUILDING.md#recorded-verification-2026-12-18) used macOS on arm64 and an older plugin version. The floating panel, the stock edition, Windows, Linux and audible sound have not been verified live.
 
 ## Documentation
 
-- [Usage](docs/USAGE.md): commands, settings, the card and troubleshooting
+- [Usage](docs/USAGE.md): commands, settings, the panel and troubleshooting
 - [Building](docs/BUILDING.md): toolchain, host requirements and tests
-- [Panel states](docs/PANEL-STATES.md): the card in each state
+- [Panel states](docs/PANEL-STATES.md): the panel in each state
 - [Architecture](docs/ARCHITECTURE.md): modules, scheduling, requests and limits
 - [Glossary](GLOSSARY.md)
 - [Contributing](CONTRIBUTING.md)

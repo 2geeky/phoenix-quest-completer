@@ -30,7 +30,8 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
 | [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement fallback. | `quest`, `traffic`, and `achievement`. |
-| [panel.rs](../plugin/src/panel.rs) | Status panel and status command text. | `state`, `badge`, and host UI. |
+| [panel.rs](../plugin/src/panel.rs) | Panel content and status command text. Draws the docked card when the floating panel is refused. | `state`, `badge`, `floating`, and host UI. |
+| [floating.rs](../plugin/src/floating.rs) | The floating panel: layout, in-place redraw, and the closed state. | `panel`, `badge`, and host UI. |
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
 | [traffic.rs](../plugin/src/traffic.rs) | Shared write pacing, rate-limit cooldowns, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
@@ -45,7 +46,7 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion` and `/phoenix`, attempts to create a status panel, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
+Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules two deferred callbacks. Auto-start decides whether the engine starts immediately.
 
 Each callback runs its own one-second loop:
 
@@ -146,7 +147,7 @@ Reads that the queue makes on its own (quest scan, OAuth grant listing, channel 
 
 Pause suspends scheduling and releases local sessions. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
 
-Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It hides the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle startup identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
+Stop clears local sessions, queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle startup identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
 
 Every Discord write checks the account and whether the write is still wanted, after its pacing wait. A write queued before a pause, a stop or an account switch is dropped. A reward claim queued across a pause is sent after the resume. Desktop play also checks before it prepares presence and after the response, and a response for another account does not update the queue.
 

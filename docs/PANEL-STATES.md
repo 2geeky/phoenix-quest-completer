@@ -1,161 +1,86 @@
 # Phoenix panel states
 
-This document defines the visible states of the Phoenix Quest panel. The host
-places the card beside the Discord account controls. The examples show the
-content and button order. The host controls the final width and clipping.
-
-The queue panel has two sizes. The collapsed card is one row with `more`, the
-status and the run controls. `more` opens the header, one row per occupied slot
-and the progress bar, and `less` collapses the card again. All panel text is
-lowercase.
+This document defines the visible states of the Phoenix Quest panel. The panel
+is a floating window with a header and a body. The host draws the drag handle,
+the collapse control (`–`, `□` when collapsed) and the close control (`×`). The
+host controls the final width and clipping. All panel text is lowercase.
 
 Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
+## Window behaviour
+
+- The panel opens collapsed to its header. Drag the header to move it.
+- Collapsed, it shows the status, the slot and Orb counts, the failed count, and
+  `pause` or `resume`. Expanded, it adds the rows, the progress bar, and `stop`
+  or `close`.
+- The host does not tell the plugin where the panel is or whether it is
+  collapsed. Both last while the panel is open. A new panel opens collapsed in
+  the host's default corner, for example after `stop`, a reload or a restart.
+- `×` closes the panel and leaves the run alone. A toast names
+  `/phoenix status`, which opens the panel again. `start`, `resume`, `badge` and
+  `preview` open it too.
+
 ## Queue panel
-
-### Stopped preview
-
-`/orion preview` opens the panel for 15 seconds. It does not scan or send
-progress.
-
-```text
-+--------------------------------------+
-| stopped                              |
-|                              [close] |
-+--------------------------------------+
-```
-
-### Scanning and empty queue
-
-```text
-+--------------------------------------+
-| scanning…                            |
-|                              [pause] |
-+--------------------------------------+
-```
-
-```text
-+--------------------------------------+
-| no quests · checking again           |
-|                              [pause] |
-+--------------------------------------+
-```
 
 ### Running
 
-The collapsed row shows held slots, lane limits and the Orbs that are left.
-Pressing the status does what `more` does. The host reserves a title line and a
-subtitle line in every card, so the row sits under that empty space. The failed
-count and a signup cooldown use the subtitle line.
-
 ```text
-+--------------------------------------+
-|                                      |
-|                                      |
-| [more] running 🍿1/2 🎮1/1 [pause] |
-+--------------------------------------+
-```
-
-The expanded card shows one row per occupied slot. Game rows appear before video
-rows. The progress count covers only this run.
-
-```text
-+--------------------------------------+
-| running · 🍿 1/2 · 🎮 1/1 · 🔮 700    |
-| 🎮 18% · werewolf · ~4m              |
-| 🍿 62% · trailer · <1m               |
-| 🔒 signups in <1m                    |
-| [ 0/9 ]                        [~7m] |
-| [less]                       [pause] |
-+--------------------------------------+
-```
-
-### Retrying
-
-The last scan failed. Phoenix waits for the next scan.
-
-```text
-+--------------------------------------+
-| retrying · 🍿 0/2 · 🎮 0/1           |
-| [ 2/9 ]                              |
-|                              [pause] |
-+--------------------------------------+
-```
-
-### Paused
-
-Pause releases local sessions and preserves the queue and the run count. `stop`
-clears the queue. The next run counts from zero.
-
-```text
-+--------------------------------------+
-|                                      |
-|                                      |
-| [more] paused 🔮700 [stop] [resume] |
-+--------------------------------------+
-```
-
-### Ended
-
-```text
-+--------------------------------------+
-| completed                            |
-| [ 9/9 ]                              |
-|                              [close] |
-+--------------------------------------+
++-----------------------------------------------------------------+
+| phoenix   running · 🍿 1/2 · 🎮 1/1 · 🔮 700  [pause]     □  × |
++-----------------------------------------------------------------+
 ```
 
 ```text
-+--------------------------------------+
-| queue ended                          |
-| [ 8/9 · 1 failed ]                   |
-|                              [close] |
-+--------------------------------------+
++-----------------------------------------------------------------+
+| phoenix   running · 🍿 1/2 · 🎮 1/1 · 🔮 700  [pause]     –  × |
+| 🎮 18% · werewolf · ~4m                                         |
+| 🍿 62% · trailer · <1m                                          |
+| 🔒 signups in <1m                                               |
+| [ 0/9 · ~7m ]                                                   |
++-----------------------------------------------------------------+
 ```
+
+The expanded panel shows one row per occupied slot. Game rows appear before
+video rows. The progress count covers only this run.
+
+### Other header states
+
+| State | Header status | Header button | Body buttons |
+| --- | --- | --- | --- |
+| Preview while stopped | `stopped` | none | `close` |
+| First scan | `scanning…` | `pause` | none |
+| Empty queue | `no quests · checking again` | `pause` | none |
+| Last scan failed | `retrying · 🍿 0/2 · 🎮 0/1` | `pause` | none |
+| Paused | `paused · 🔮 700 left` | `resume` | `stop` |
+| All done | `completed` | none | `close` |
+| Ended with failures | `queue ended · 1 failed` | none | `close` |
+
+`/orion preview` opens the panel for 15 seconds. It does not scan or send
+progress. Pause releases local sessions and preserves the queue and the run
+count. `stop` clears the queue. The next run counts from zero.
 
 Automatic reward claiming is one attempt per quest. A CAPTCHA or claim error
 does not keep the queue scanning. Full failure notes remain in `/orion status`.
 
 ## Badge panel
 
-These states apply to a `badge` run. The card has no rows.
+These states apply to a `badge` run. The panel has no rows.
 
-```text
-+--------------------------------------+
-| badge · running                      |
-| [ 50/500 ]                     [~17s] |
-|                              [pause] |
-+--------------------------------------+
-```
+| State | Header status | Header button | Body |
+| --- | --- | --- | --- |
+| Loading the token and catalog | `badge · loading` | `pause` | progress bar |
+| Running | `badge · running` | `pause` | `[ 50/500 · ~17s ]` |
+| Paused | `badge · paused` | `resume` | `[ 50/500 ]`, `stop` |
+| Failed batch | `badge · failed · 50 failed` | none | advice, `[ 50/500 · 50 failed ]`, `close` |
+| Completed | `badge · completed` | none | `[ 500/500 ]`, `close` |
 
-A new run shows `badge · loading` while the token and catalog arrive.
+## Docked card fallback
 
-```text
-+--------------------------------------+
-| badge · paused                       |
-| [ 50/500 ]                           |
-|                      [stop] [resume] |
-+--------------------------------------+
-```
-
-A failed batch ends the run.
-
-```text
-+--------------------------------------+
-| badge · failed                       |
-| Check Discord connection and retry…  |
-| [ 50/500 · 50 failed ]               |
-|                              [close] |
-+--------------------------------------+
-```
-
-```text
-+--------------------------------------+
-| badge · completed                    |
-| [ 500/500 ]                          |
-|                              [close] |
-+--------------------------------------+
-```
+A Discord build without floating panels gets the card beside the account
+controls instead. The two never show together. Collapsed, that card is one row:
+`more`, the status and the run controls. The host reserves a title line and a
+subtitle line in it, so the row sits under that empty space. `more` shows the
+rows and the progress bar, and `less` hides them.
 
 ## Command status
 

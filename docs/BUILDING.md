@@ -106,7 +106,7 @@ The first command needs the same clean host checkout as a build, but not Binarye
 
 | Module | Coverage |
 | --- | --- |
-| Panel, `regression_tests` | Base Orb totals, per-run counts, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, badge card states and UTC expiry. |
+| Panel, `regression_tests` | Base Orb totals, per-run counts, pause and resume, late responses, slot occupancy, queue estimates, long names, preview controls, scans, completion and failure counts, unsupported keys, account cooldowns, account switches, the floating panel and its docked fallback, badge card states and UTC expiry. |
 | Engine, `engine_tests` | Achievement fallback retry state, a late video response after pause and resume, and initial start timing after a delayed scan. |
 | Desktop play, `play_tests` | Opening heartbeat, request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
 | `sessions` | Presence lifetime, session tails, activity restoration, account checks, IPC failure, and sound opt-out. |
