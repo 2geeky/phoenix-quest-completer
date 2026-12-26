@@ -787,11 +787,11 @@ mod tests {
       for (id, body) in [(8, SUSPENDED), (9, BLOCKED), (10, UNREADABLE)] {
          account(id);
          answer(body);
-         host::with(|h| { h.events.clear(); h.toasts.clear(); });
+         host::with(|h| { h.events.clear(); h.banners.clear(); });
          run_state().engine.set(Engine::Running);
          assert!(run(quest::fetch(|| true)).is_err(), "{body}: the scan must report the restriction");
          assert!(run_state().engine.get() == Engine::Stopped, "{body}: the queue must stop");
-         assert!(host::with(|h| h.toasts.iter().any(|t| t.contains("suspended"))), "{body}");
+         assert!(host::with(|h| h.banners.iter().any(|t| t.contains("suspended"))), "{body}");
          host::with(|h| h.clock += 3_600_000);
          run_state().engine.set(Engine::Running);
          drive_every_quest_call(id);

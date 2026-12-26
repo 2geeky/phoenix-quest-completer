@@ -53,6 +53,7 @@ use host::{
       PanelProgress,
       UserPanel,
       add_user_panel,
+      notify,
       toast,
    },
 };
@@ -60,6 +61,7 @@ use host::{
 mod achievement;
 mod badge;
 mod cooldown;
+mod floating;
 mod host;
 
 // The `plugin` attribute installs a wasm allocator and a wasm section, so a
@@ -129,6 +131,8 @@ enum Hook {
    Stop,
    Details,
    Close,
+   /// The floating panel and its plain nodes.
+   Window,
 }
 
 #[derive(sunbird_sdk::Settings)]
@@ -259,7 +263,7 @@ fn on_account_switched(user: u64) {
    let had_queue = !matches!(run_state().engine.get(), Engine::Stopped) || badge::present();
    stop();
    if had_queue {
-      toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
+      alert("Phoenix Quests stopped", "The account changed. Restart Sunbird before starting again.");
    }
 }
 
@@ -415,7 +419,11 @@ impl Plugin for PhoenixQuests {
             stop();
             Outcome::Reply("Phoenix Quests stopped".to_owned())
          },
-         "status" => Outcome::Reply(status_text()),
+         "status" => {
+            floating::reopen();
+            draw_panel();
+            Outcome::Reply(status_text())
+         },
          "badge" => {
             let Some(value) = requested else {
                return Outcome::Reply("Badge needs a game count from 1 to 500".to_owned());
@@ -431,6 +439,7 @@ impl Plugin for PhoenixQuests {
          }),
          "preview" => {
             PREVIEW_UNTIL.set(now() + 15_000);
+            floating::reopen();
             draw_panel();
             Outcome::Reply("Status card previewed for 15 seconds".to_owned())
          },

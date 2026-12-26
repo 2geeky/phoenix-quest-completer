@@ -207,6 +207,8 @@ mod engine_tests {
       assert!(!next.completed);
       assert!(next.note.contains("turn off achievement bypass"), "note: {}", next.note);
       assert!(!next.note.contains("enable the achievement bypass"));
+      let banners = host::with(|host| host.banners.clone());
+      assert_eq!(banners, [format!("werewolf failed: {}", next.note)]);
       let sounds = host::with(|host| host.events.iter().filter(|event| event.starts_with("sound")).count());
       assert_eq!(sounds, usize::from(cfg!(feature = "presence")));
    }

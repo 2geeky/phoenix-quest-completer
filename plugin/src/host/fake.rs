@@ -23,6 +23,11 @@ pub struct State {
    pub user:    Option<u64>,
    pub storage: BTreeMap<String, String>,
    pub toasts:  Vec<String>,
+   pub banners: Vec<String>,
+   /// The header and body of the open floating panel.
+   pub float: Option<(ui::Node, ui::Node)>,
+   /// A build without floating panels.
+   pub float_refused: bool,
    pub events:  Vec<String>,
    /// Answers for Discord and HTTP calls, in call order.
    pub replies: VecDeque<(u16, String)>,
@@ -64,6 +69,9 @@ impl Default for State {
          user:    None,
          storage: BTreeMap::new(),
          toasts:  Vec::new(),
+         banners: Vec::new(),
+         float: None,
+         float_refused: false,
          events:  Vec::new(),
          replies: VecDeque::new(),
          held:    false,
@@ -320,6 +328,7 @@ pub mod types {
 pub mod ui {
    pub use crate::sunbird::plugin::ui::*;
    use super::{event, with};
+   use std::{cell::RefCell, rc::Rc};
 
    pub struct UserPanel;
 
@@ -329,8 +338,100 @@ pub mod ui {
       }
    }
 
+   /// A node of a plugin tree. A clone is the same node.
+   #[derive(Clone)]
+   pub struct Node(Rc<RefCell<FakeNode>>);
+
+   struct FakeNode {
+      tag: u32,
+      text: String,
+      children: Vec<Node>,
+   }
+
+   fn described(component: &Component) -> String {
+      match component {
+         Component::Text(text) => text.value.clone(),
+         Component::Button(button) => format!("[{}]", button.label),
+         _ => String::new(),
+      }
+   }
+
+   impl Node {
+      pub fn create(tag: u32, component: &Component) -> Result<Self, UiError> {
+         Ok(Self(Rc::new(RefCell::new(FakeNode { tag, text: described(component), children: Vec::new() }))))
+      }
+
+      pub fn create_progress(tag: u32, progress: &Progress) -> Result<Self, UiError> {
+         let node = FakeNode { tag, text: format!("bar {}", progress.label), children: Vec::new() };
+         Ok(Self(Rc::new(RefCell::new(node))))
+      }
+
+      pub fn update(&self, component: &Component) -> Result<(), UiError> {
+         self.0.borrow_mut().text = described(component);
+         Ok(())
+      }
+
+      pub fn update_progress(&self, progress: &Progress) -> Result<(), UiError> {
+         self.0.borrow_mut().text = format!("bar {}", progress.label);
+         Ok(())
+      }
+
+      pub fn insert(&self, child: &Node, _before: Option<&Node>) {
+         self.0.borrow_mut().children.push(child.clone());
+      }
+
+      pub fn remove(&self, child: &Node) {
+         self.0.borrow_mut().children.retain(|kept| !Rc::ptr_eq(&kept.0, &child.0));
+      }
+
+      /// Every text the tree shows, in order.
+      pub fn texts(&self) -> Vec<String> {
+         let node = self.0.borrow();
+         let own = (!node.text.is_empty()).then(|| node.text.clone());
+         own.into_iter().chain(node.children.iter().flat_map(Node::texts)).collect()
+      }
+
+      /// The tag of the button with this label.
+      pub fn button(&self, label: &str) -> Option<u32> {
+         let node = self.0.borrow();
+         if node.text == format!("[{label}]") {
+            return Some(node.tag);
+         }
+         node.children.iter().find_map(|child| child.button(label))
+      }
+   }
+
+   /// An open floating panel. Dropping it closes the panel, as in the host.
+   pub struct Mounted;
+
+   impl Drop for Mounted {
+      fn drop(&mut self) {
+         let _ = super::STATE.try_with(|state| state.borrow_mut().float = None);
+      }
+   }
+
+   pub fn open_floating_panel(
+      _title: &str,
+      _panel: FloatingPanel,
+      root: &Node,
+      header: Option<&Node>,
+   ) -> Result<Mounted, UiError> {
+      with(|state| {
+         if state.float_refused {
+            return Err(UiError::NotFoundInThisBuild);
+         }
+         state.float = header.map(|header| (header.clone(), root.clone()));
+         Ok(Mounted)
+      })
+   }
+
    pub fn add_user_panel(_panel: Option<&Panel>) -> Result<UserPanel, UiError> {
       Ok(UserPanel)
+   }
+
+   pub fn notify(title: &str, body: Option<&str>, sticky: bool) {
+      assert!(sticky, "errors must stay until the user closes them");
+      with(|state| state.banners.push(format!("{title}: {}", body.unwrap_or_default())));
    }
 
    pub fn toast(text: &str) {

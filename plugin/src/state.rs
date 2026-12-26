@@ -101,8 +101,6 @@ pub(crate) struct RunState {
    pub(crate) scan:         Cell<Scan>,
    pub(crate) last_scan:    Cell<u64>,
    pub(crate) initial_starts: Cell<[(usize, u64); 2]>,
-   /// Expiry for the short achievement-bypass hint in the progress bar.
-   pub(crate) bypass_hint_until: Cell<u64>,
 }
 
 thread_local! {
@@ -184,7 +182,6 @@ impl RunState {
       }
       self.initial_starts.set([(0, 0); 2]);
       self.last_scan.set(0);
-      self.bypass_hint_until.set(0);
       Some(true)
    }
 
@@ -225,7 +222,6 @@ impl RunState {
       self.scan.set(Scan::Idle);
       self.last_scan.set(0);
       self.initial_starts.set([(0, 0); 2]);
-      self.bypass_hint_until.set(0);
    }
 
    /// Records the account. Returns whether it replaced a different one; a
@@ -263,6 +259,18 @@ pub(crate) fn skipped(id: &str) -> bool {
    run_state().skipped(|skipped| skipped.iter().any(|item| item == id))
 }
 
+/// The card only counts failures, so the reason goes to a banner and the log.
+fn report_failure(name: &str, note: &str) {
+   log(Level::Warn, &format!("{name} failed: {note}"));
+   alert(&format!("{name} failed"), note);
+   sessions::failed();
+}
+
+/// An error banner that stays until the user closes it.
+pub(crate) fn alert(title: &str, body: &str) {
+   notify(title, Some(body), true);
+}
+
 pub(crate) fn store(active: Active) {
    if !tick_active() { return; }
    let (completed, failed) = run_state().queue_mut(|active_list| {
@@ -271,7 +279,7 @@ pub(crate) fn store(active: Active) {
          let started = slot.started;
          let completed = (active.completed && !slot.completed).then(|| active.id.clone());
          let failed = (active.done && !active.completed && !slot.done)
-            .then(|| format!("{} failed: {}", active.name, active.note));
+            .then(|| (active.name.clone(), active.note.clone()));
          *slot = active;
          slot.started = started;
          return (completed, failed);
@@ -279,11 +287,7 @@ pub(crate) fn store(active: Active) {
       (None, None)
    });
    if let Some(id) = completed { sessions::completed(&id); }
-   if let Some(reason) = failed {
-      // The panel only counts failures, so the log is where the reason lives.
-      log(Level::Warn, &reason);
-      sessions::failed();
-   }
+   if let Some((name, note)) = failed { report_failure(&name, &note); }
 }
 
 pub(crate) fn done(id: &str, note: &str, completed: bool) {
@@ -303,13 +307,7 @@ pub(crate) fn done(id: &str, note: &str, completed: bool) {
       false
    });
    if newly_completed { sessions::completed(id); }
-   if newly_failed {
-      log(Level::Warn, &format!("{failed_name} failed: {note}"));
-      if note.contains("turn off achievement bypass") {
-         run_state().bypass_hint_until.set(now().saturating_add(BYPASS_HINT_MS));
-      }
-      sessions::failed();
-   }
+   if newly_failed { report_failure(&failed_name, note); }
 }
 
 pub(crate) fn running() -> bool {

@@ -1,6 +1,7 @@
 use crate::*;
 
 pub(crate) fn start() {
+   floating::reopen();
    if badge::active() {
       badge::resume();
       draw_panel();
@@ -42,9 +43,9 @@ pub(crate) fn stop() {
 /// Discord restricted this account's quests: end the queue instead of rescanning.
 pub(crate) fn halt_suspended() {
    if !matches!(run_state().engine.get(), Engine::Stopped) { stop(); }
-   let text = "Discord has suspended quests on this account. Phoenix Quests stopped.";
+   let text = "Discord has suspended quests on this account.";
    log(Level::Warn, text);
-   toast(text);
+   alert("Phoenix Quests stopped", text);
 }
 
 pub(crate) async fn quest_types() -> Result<String, String> {
@@ -71,6 +72,7 @@ pub(crate) async fn quest_types() -> Result<String, String> {
 }
 
 pub(crate) async fn start_badge(requested: usize) -> String {
+   floating::reopen();
    if !matches!(run_state().engine.get(), Engine::Stopped | Engine::Finished) || badge::active() {
       return "Stop or close the current run before starting the badge".to_owned();
    }
@@ -85,6 +87,10 @@ pub(crate) async fn start_badge(requested: usize) -> String {
 }
 
 pub(crate) fn on_ui_event(tag: Hook, event: ui_handler::Event) {
+   if tag == Hook::Window && matches!(event, ui_handler::Event::Dismissed) {
+      floating::dismissed();
+      return;
+   }
    if !matches!(event, ui_handler::Event::Press) {
       return;
    }

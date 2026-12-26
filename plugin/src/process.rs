@@ -3,10 +3,6 @@ use crate::*;
 /// Upstream's per-task failure cap.
 pub(crate) const MAX_FAILURES: u32 = 5;
 
-/// Keep the bypass guidance visible long enough to read, then let the panel
-/// return to the compact failure count on its next refresh.
-pub(crate) const BYPASS_HINT_MS: u64 = 120_000;
-
 pub(crate) fn progress_of(quest: &quest::Quest, key: &str) -> i64 {
    quest
       .progress
@@ -38,7 +34,7 @@ pub(crate) async fn achievement_fallback(active: &Active, bypass: bool, reason: 
    if !bypass {
       // The heartbeat path has already exhausted its retries. Keep this
       // terminal when bypass is disabled so the queue cannot spin forever at
-      // zero progress. The panel adds the same short hint to the failure row.
+      // zero progress. The banner shows the hint with the failure.
       done(&active.id, &format!("{reason} · turn off achievement bypass"), false);
       return;
    }
