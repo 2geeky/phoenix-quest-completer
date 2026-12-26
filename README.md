@@ -5,21 +5,16 @@ A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/su
 > [!WARNING]
 > Automating quests breaks Discord's terms and can get your account restricted. The same applies to the `badge` command, which sends forged telemetry.
 
-```text
-+-----------------------------------------------------------------+
-| running  · 0/9 · ~7m · 700 🔮  ‖                        –  × |
-| 🎮 18% · werewolf · ~4m                                         |
-| 🍿 62% · trailer · <1m                                          |
-| [ 0/9 · ~7m ]                                                   |
-+-----------------------------------------------------------------+
-```
+![Mockup of the quest panel. Running: the header ends with a pause button. Paused: the header ends with a stop button and then a resume button.](docs/panel.svg)
+
+*A mockup, not a screenshot.*
 
 ## What it does
 
 | Task | How the plugin handles it |
 | --- | --- |
 | Video | Reports watched time to Discord. |
-| Desktop game | Sends play heartbeats. No game runs. The fork edition can also show a local game presence. |
+| Desktop game | Sends play heartbeats. No game runs. |
 | Activity | Sends heartbeats with a stream key taken from one of your channels. |
 | Activity achievement | Tries heartbeats. An OAuth fallback exists and is off by default. |
 | Streaming, console, in-game achievement | Skips the task. `/phoenix status` lists it with the reason. |
@@ -32,31 +27,14 @@ A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/su
 
 A sent heartbeat does not guarantee a finished quest or a reward.
 
-## Editions
-
-| | Fork edition | Stock edition |
-| --- | --- | --- |
-| Host | [2geeky/sunbird](https://github.com/2geeky/sunbird) | [sunbird-tools/sunbird](https://github.com/sunbird-tools/sunbird) |
-| File | `dist/phoenix-quests.wasm` | `dist/stock/phoenix-quests.wasm` |
-| Quest progress and badge run | Yes | Yes |
-| Local game presence, **Hide Activity**, session tail | Yes | No |
-| Sound cues | Yes | No |
-| Source link on the plugin page | Yes | No |
-
-Use the stock edition if you run unmodified Sunbird. Use the fork edition if you want presence or sounds. Both send the same quest progress requests.
-
-The fork edition does not load on the stock host, because the stock host lacks the session and sound APIs. The stock edition is temporary. It can go when [sunbird-tools/sunbird#787](https://github.com/sunbird-tools/sunbird/pull/787) merges.
-
-CI checks that the stock edition links against the pinned stock revision.
-
 ## Install
 
 This project has no releases. You get the plugin in one of two ways:
 
-- **Build it.** Follow the [build guide](docs/BUILDING.md). The fork edition needs the pinned host checkout, and the stock edition needs the pinned stock checkout.
-- **Download a CI build.** Open a successful run of the [check workflow](https://github.com/2geeky/phoenix-quest-completer/actions/workflows/check.yml) and download the artifact for your edition. GitHub requires a login and deletes artifacts after a while.
+- **Build it.** Follow the [build guide](docs/BUILDING.md). You need the pinned Sunbird checkout.
+- **Download a CI build.** Open a successful run of the [check workflow](https://github.com/2geeky/phoenix-quest-completer/actions/workflows/check.yml) and download the artifact. GitHub requires a login and deletes artifacts after a while.
 
-You also need a matching Sunbird. The 2geeky fork publishes no builds, so build it from source.
+You also need [Sunbird](https://github.com/sunbird-tools/sunbird).
 
 Then:
 
@@ -87,7 +65,7 @@ The [usage guide](docs/USAGE.md#commands) has the exact arguments.
 
 ## Quest panel
 
-The panel is a floating window. It opens collapsed to its header at the bottom right. The header shows the state, the finished count out of the total, the failed count, the time left, the Orbs and a **pause** icon. While paused it shows **stop** and **resume** icons. Expand it to see one row per running quest and the progress bar, as in the mockup at the top. **close** appears when a run ends.
+The panel is a floating window. It opens collapsed to its header at the bottom right. The header shows the state, the finished count out of the total, the failed count, the time left, the Orbs and a **pause** button. While paused it shows a **stop** button and a **resume** button instead. Expand it to see one row per running quest and the progress bar, as in the mockup at the top. **close** appears when a run ends.
 
 The close control (×) hides the panel and leaves the run alone. `/phoenix status` opens it again. A Discord build without floating panels shows a card next to your account controls instead. Failure reasons appear in error banners. See [every panel state](docs/PANEL-STATES.md).
 
@@ -96,15 +74,14 @@ The close control (×) hides the panel and leaves the run alone. `/phoenix statu
 - Streaming, console and in-game achievement tasks are skipped.
 - Activity tasks need a DM or a guild voice channel that the account can see.
 - The plugin does not solve CAPTCHAs. A claim that asks for one is yours to finish.
-- **Hide Activity** works only on the arm64 desktop layouts that the host recognizes. On other layouts, the plugin leaves presence off.
 - **Stop** and **pause** cannot recall a request that was already sent. Read [stop and account changes](docs/ARCHITECTURE.md#stop-and-account-changes) before you switch accounts during a run.
 - The panel does not save its position or collapsed state. A new panel opens collapsed at the bottom right of a window about 1430 by 1000 points.
 
 ## What was verified
 
-Tests run the plugin code against a fake host and never contact Discord. CI builds both editions on Linux and macOS.
+Tests run the plugin code against a fake host and never contact Discord. CI builds the component on Linux and macOS and links it against the pinned Sunbird revision.
 
-Live checks are limited. On 2026-12-26 the stock edition ran on unmodified Sunbird on macOS: one video quest completed and one desktop play quest advanced, but its completion was not observed. The [recorded client run](docs/BUILDING.md#recorded-verification-2026-12-18) covers an older plugin version on macOS arm64. Later panel layout changes, Windows, Linux and audible sound have not been verified live.
+Live checks are limited. On 2026-12-26 the plugin ran on unmodified Sunbird on macOS: one video quest completed and one desktop play quest advanced, but its completion was not observed. Later panel layout changes, Windows and Linux have not been verified live.
 
 ## Documentation
 
