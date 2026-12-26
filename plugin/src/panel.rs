@@ -310,8 +310,6 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
    let (_, total) = queue.counts();
    let completed = queue.completed.len();
    let failed = queue.failed.len();
-   let bypass_hint = run_state().bypass_hint_until.get() > stamp
-      && queue.failed.iter().any(|item| item.note.contains("turn off achievement bypass"));
    let value = panel_progress_value(active_list);
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
@@ -352,7 +350,7 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
       lines.push(format!("🔒 signups in {}", estimate(wait)));
    }
    if collapsed {
-      if bypass_hint { lines.push("turn off achievement bypass".to_owned()); }
+      if failed > 0 { lines.insert(0, format!("{failed} failed")); }
       return collapsed_panel(&queue, word, &lines);
    }
    Panel {
@@ -361,10 +359,7 @@ pub(crate) fn queue_panel(active_list: &[Active]) -> Panel {
       subtitle: lines.join("\n"),
       progress: (total > 0).then(|| PanelProgress {
          value,
-         start: if failed > 0 {
-            let summary = format!("{completed}/{total} · {failed} failed");
-            if bypass_hint { format!("{summary} · turn off achievement bypass") } else { summary }
-         } else { format!("{completed}/{total}") },
+         start: if failed > 0 { format!("{completed}/{total} · {failed} failed") } else { format!("{completed}/{total}") },
          end: eta.unwrap_or_default(),
       }),
       buttons: panel_buttons(run_state().engine.get(), has_rows.then_some(expanded)),
@@ -577,8 +572,8 @@ mod regression_tests {
       host::with(|host| host.user = user);
    }
 
-   fn toasts() -> Vec<String> {
-      host::with(|host| host.toasts.clone())
+   fn banners() -> Vec<String> {
+      host::with(|host| host.banners.clone())
    }
 
    fn labels(panel: &Panel) -> Vec<&str> {
@@ -825,13 +820,10 @@ mod regression_tests {
       let compact = panel_view(&[pending("Clip", quest::Kind::Video, 120, true)]);
       assert_eq!(compact.buttons[1].label, "running 🍿1/2 🎮0/1");
       assert_eq!(compact.subtitle, "🔒 signups in ~15m");
-      run_state().bypass_hint_until.set(now() + 60_000);
       let mut blocked = item("Locked", quest::Kind::Game, false);
       blocked.done = true;
-      blocked.note = "turn off achievement bypass".to_owned();
-      let hinted = panel_view(&[pending("Clip", quest::Kind::Video, 120, true), blocked]);
-      assert_eq!(hinted.subtitle, "🔒 signups in ~15m\nturn off achievement bypass");
-      run_state().bypass_hint_until.set(0);
+      let failing = panel_view(&[pending("Clip", quest::Kind::Video, 120, true), blocked]);
+      assert_eq!(failing.subtitle, "1 failed\n🔒 signups in ~15m");
       assert!(!panel.subtitle.contains("Enrolled quests"));
       run_state().scan.set(Scan::Failed);
       run_state().last_scan.set(now());
@@ -902,7 +894,7 @@ mod regression_tests {
    fn startup_account_notification_does_not_report_a_switch() {
       run_state().engine.set(Engine::Stopped);
       on_account_switched(123);
-      assert!(toasts().is_empty());
+      assert!(banners().is_empty());
    }
 
    #[test]
@@ -910,20 +902,20 @@ mod regression_tests {
       run_state().account.set(Some(122));
       run_state().engine.set(Engine::Stopped);
       on_account_switched(123);
-      assert!(toasts().is_empty());
+      assert!(banners().is_empty());
       assert_eq!(run_state().account.get(), Some(123));
    }
 
    #[test]
    fn repeated_same_account_notifications_keep_the_queue() {
       on_account_switched(123);
-      host::with(|host| host.toasts.clear());
+      host::with(|host| host.banners.clear());
       run_state().engine.set(Engine::Running);
       run_state().set_queue(vec![item("same account", quest::Kind::Video, false)]);
       for _ in 0..5 { on_account_switched(123); }
       assert!(running());
       assert_eq!(run_state().queue(Vec::len), 1);
-      assert!(toasts().is_empty());
+      assert!(banners().is_empty());
    }
 
    #[test]
@@ -932,7 +924,7 @@ mod regression_tests {
       start();
       on_account_switched(123);
       assert!(!running());
-      assert_eq!(toasts().len(), 1);
+      assert_eq!(banners().len(), 1);
    }
 
    #[test]
@@ -953,10 +945,10 @@ mod regression_tests {
       start();
       on_account_switched(123);
       assert!(running());
-      assert!(toasts().is_empty());
+      assert!(banners().is_empty());
       on_account_switched(124);
       assert!(!running());
-      assert_eq!(toasts().len(), 1);
+      assert_eq!(banners().len(), 1);
    }
 
    #[test]
@@ -967,13 +959,13 @@ mod regression_tests {
       on_account_switched(123);
       assert!(matches!(run_state().engine.get(), Engine::Stopped));
       assert!(run_state().queue(Vec::is_empty));
-      assert_eq!(toasts().len(), 1);
+      assert_eq!(banners().len(), 1);
    }
 
    #[test]
    fn account_switch_stops_and_clears_the_previous_queue() {
       on_account_switched(122);
-      host::with(|host| host.toasts.clear());
+      host::with(|host| host.banners.clear());
       run_state().engine.set(Engine::Running);
       run_state().set_queue(vec![item("previous account", quest::Kind::Video, false)]);
       run_state().set_paused(vec!["old pause".to_owned()]);
@@ -987,7 +979,7 @@ mod regression_tests {
       assert!(run_state().skipped(Vec::is_empty));
       assert!(run_state().stream_key().is_none());
       assert_eq!(run_state().last_scan.get(), 0);
-      assert_eq!(toasts().len(), 1);
+      assert_eq!(banners().len(), 1);
    }
 
    #[test]
@@ -1044,18 +1036,6 @@ mod regression_tests {
       assert_eq!(progress.start, "0/1 · 1 failed");
       assert_eq!(progress.value, 0.0, "a failed quest must not fill the completion bar");
       assert_eq!(panel.title, "stopped");
-   }
-
-   #[test]
-   fn achievement_bypass_hint_is_appended_to_failed_progress() {
-      let mut failed = item("failed achievement", quest::Kind::Achievement, false);
-      failed.note = "discordsays progress returned HTTP 500 · turn off achievement bypass".to_owned();
-      run_state().bypass_hint_until.set(now() + BYPASS_HINT_MS);
-      let panel = panel_view(std::slice::from_ref(&failed));
-      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed · turn off achievement bypass");
-      run_state().bypass_hint_until.set(now().saturating_sub(1));
-      let panel = panel_view(std::slice::from_ref(&failed));
-      assert_eq!(panel.progress.unwrap().start, "0/1 · 1 failed");
    }
 
    #[test]

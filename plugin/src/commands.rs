@@ -42,9 +42,9 @@ pub(crate) fn stop() {
 /// Discord restricted this account's quests: end the queue instead of rescanning.
 pub(crate) fn halt_suspended() {
    if !matches!(run_state().engine.get(), Engine::Stopped) { stop(); }
-   let text = "Discord has suspended quests on this account. Phoenix Quests stopped.";
+   let text = "Discord has suspended quests on this account.";
    log(Level::Warn, text);
-   toast(text);
+   alert("Phoenix Quests stopped", text);
 }
 
 pub(crate) async fn quest_types() -> Result<String, String> {

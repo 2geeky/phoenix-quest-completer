@@ -23,6 +23,7 @@ pub struct State {
    pub user:    Option<u64>,
    pub storage: BTreeMap<String, String>,
    pub toasts:  Vec<String>,
+   pub banners: Vec<String>,
    pub events:  Vec<String>,
    /// Answers for Discord and HTTP calls, in call order.
    pub replies: VecDeque<(u16, String)>,
@@ -64,6 +65,7 @@ impl Default for State {
          user:    None,
          storage: BTreeMap::new(),
          toasts:  Vec::new(),
+         banners: Vec::new(),
          events:  Vec::new(),
          replies: VecDeque::new(),
          held:    false,
@@ -331,6 +333,11 @@ pub mod ui {
 
    pub fn add_user_panel(_panel: Option<&Panel>) -> Result<UserPanel, UiError> {
       Ok(UserPanel)
+   }
+
+   pub fn notify(title: &str, body: Option<&str>, sticky: bool) {
+      assert!(sticky, "errors must stay until the user closes them");
+      with(|state| state.banners.push(format!("{title}: {}", body.unwrap_or_default())));
    }
 
    pub fn toast(text: &str) {

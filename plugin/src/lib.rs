@@ -53,6 +53,7 @@ use host::{
       PanelProgress,
       UserPanel,
       add_user_panel,
+      notify,
       toast,
    },
 };
@@ -259,7 +260,7 @@ fn on_account_switched(user: u64) {
    let had_queue = !matches!(run_state().engine.get(), Engine::Stopped) || badge::present();
    stop();
    if had_queue {
-      toast("Phoenix Quests stopped after an account switch. Restart Sunbird before starting again.");
+      alert("Phoenix Quests stopped", "The account changed. Restart Sunbird before starting again.");
    }
 }
 
