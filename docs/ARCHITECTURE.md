@@ -24,7 +24,7 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | File | Responsibility | Main dependencies |
 | --- | --- | --- |
 | [lib.rs](../plugin/src/lib.rs) | Plugin manifest, settings, lifecycle, and command handler. | All local modules and the SDK. |
-| [commands.rs](../plugin/src/commands.rs) | Start, pause, resume, stop, and panel button events. | `state`, `badge`, `quest`, and `panel`. |
+| [commands.rs](../plugin/src/commands.rs) | Start, pause, resume, stop, and panel button events. | `state`, `quest`, and `panel`. |
 | [state.rs](../plugin/src/state.rs) | `RunState`: the engine, queue, filters, account and scan state, and their transitions. | `quest`. |
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
