@@ -1,6 +1,6 @@
 # Build and test
 
-Build a Wasm component from this repository and a separate Sunbird checkout. The result is `dist/phoenix-quests.wasm`.
+Build a Wasm component from this repository and a separate Sunbird checkout. The result is `dist/phoenix-quests.wasm`, or `dist/stock/phoenix-quests.wasm` for the [stock edition](#stock-edition).
 
 ## Host requirements
 
@@ -15,6 +15,26 @@ Use [2geeky/sunbird](https://github.com/2geeky/sunbird) at the revision in [`sun
 The plugin manifest sets `min_sunbird` to `2026.12.19.2012`, the first host with the settings sliders and section headers. This is a version gate. It does not test whether a host contains the extensions. Install a host built from compatible source as well as building against its SDK.
 
 Building the plugin does not build, install, or update Sunbird. Use the host repository's own instructions for that separate task.
+
+## Stock edition
+
+The stock edition loads on unmodified [sunbird-tools/sunbird](https://github.com/sunbird-tools/sunbird). Check out a separate clean copy at the revision in [`sunbird-stock.rev`](../sunbird-stock.rev), then:
+
+```sh
+python3 build.py ../sunbird-stock --stock
+```
+
+`--stock` turns off the plugin's `presence` Cargo feature. It uses its own lockfile, [`Cargo-stock.lock`](../Cargo-stock.lock), and writes to `dist/stock/`. It combines with `--test` and `--update-lock`.
+
+Without the feature the component imports no session, activity suppression or sound API, declares no `source` metadata and has no `hideActivity`, `playSessionTail` or `playSound` settings. [`sessions_off.rs`](../plugin/src/sessions_off.rs) replaces the session module and sends no request.
+
+After building both editions, check them against the stock plugin loader:
+
+```sh
+python3 tests/stock_link.py ../sunbird-stock
+```
+
+The check copies the host, links the stock component and requires the fork component to be rejected. It does not start the plugin or contact Discord.
 
 ## Prerequisites
 
@@ -60,7 +80,7 @@ The script does not edit the host checkout. Cargo writes the packager's own buil
 3. Run `python3 build.py ../sunbird --update-lock`. This starts from the host's plugin lockfile and rewrites `Cargo.lock`.
 4. Review the diff of `Cargo.lock` and run the suites.
 
-A change of the plugin version also needs `--update-lock`.
+The stock edition follows the same steps with `sunbird-stock.rev`, `--stock` and `Cargo-stock.lock`. A change of the plugin version also needs `--update-lock`, once per edition.
 
 ## Install the result
 
@@ -97,7 +117,7 @@ The first command needs the same clean host checkout as a build, but not Binarye
 
 The tests do not load the Wasm component. The fake host parses JSON with `serde_json`, not with the host's parser. The tests do not cover complete video and activity flows, OAuth fallback, or reward claims.
 
-[CI](../.github/workflows/check.yml) runs these tests, the component build and Wasm Clippy on Linux and macOS, and uploads the component.
+[CI](../.github/workflows/check.yml) runs these tests, the component build and Wasm Clippy on Linux and macOS, for both editions, links both against the stock loader, and uploads both components.
 
 Host runtime tests and live client checks are separate. Report them separately in a contribution. A successful local test run does not establish full quest completion.
 

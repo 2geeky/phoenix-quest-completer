@@ -501,7 +501,7 @@ mod play_tests {
          }
          assert!(queued().done);
          assert!(queued().note.contains("did not confirm"));
-         assert_eq!(cues(), 1);
+         assert_eq!(cues(), usize::from(cfg!(feature = "presence")));
    }
    #[test]
    fn server_completion_sends_a_terminal_beat_and_finishes() {

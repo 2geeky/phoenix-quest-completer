@@ -29,9 +29,9 @@ with tempfile.TemporaryDirectory(dir=cache) as folder:
     git(host, "commit", "--quiet", "--no-verify", "-m", "host")
     head = git(host, "rev-parse", "HEAD")
 
-    def rejected(message):
+    def rejected(message, *options):
         result = subprocess.run(
-            [sys.executable, str(project / "build.py"), str(host)],
+            [sys.executable, str(project / "build.py"), str(host), *options],
             capture_output=True, text=True, timeout=10,
             env={**os.environ, "CARGO": "must-not-run", "WASM_OPT": "missing-wasm-opt"},
         )
@@ -42,6 +42,8 @@ with tempfile.TemporaryDirectory(dir=cache) as folder:
     (project / "sunbird.rev").write_text("0" * 40 + "\n")
     rejected("sunbird.rev requires")
     (project / "sunbird.rev").write_text(head + "\n")
+    (project / "sunbird-stock.rev").write_text("1" * 40 + "\n")
+    rejected("sunbird-stock.rev requires", "--stock")
     (host / "crates/plugin-pack/src/main.rs").write_text("edited\n")
     rejected("local changes")
     git(host, "checkout", "--quiet", ".")

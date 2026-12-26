@@ -23,10 +23,19 @@ It also has:
 
 A sent heartbeat does not guarantee a finished quest or a reward.
 
+## Editions
+
+| Edition | Host | Output | Difference |
+| --- | --- | --- | --- |
+| Fork | [the compatible Sunbird fork](https://github.com/2geeky/sunbird) | `dist/phoenix-quests.wasm` | All features. |
+| Stock | [sunbird-tools/sunbird](https://github.com/sunbird-tools/sunbird) | `dist/stock/phoenix-quests.wasm` | No local game presence, Hide Activity, session tail or sound cues, and no settings for them. The plugin page shows no source link. |
+
+The stock host has no session or sound APIs, so a fork edition does not load on it. Quest progress uses the same requests in both editions. The stock edition is temporary: it can go when [sunbird-tools/sunbird PR 787](https://github.com/sunbird-tools/sunbird/pull/787) merges.
+
 ## Get started
 
-1. Install [the compatible Sunbird fork](https://github.com/2geeky/sunbird). Stock Sunbird lacks session and sound APIs that the plugin imports.
-2. [Build the plugin](docs/BUILDING.md). The result is `dist/phoenix-quests.wasm`.
+1. Pick an [edition](#editions) and install the matching Sunbird.
+2. [Build the plugin](docs/BUILDING.md).
 3. In Sunbird, open Plugins, select **+ File** and choose that file.
 4. Check the [settings](docs/USAGE.md#settings). Automatic enrollment, auto-start and reward claims are off by default.
 5. Run `/phoenix start`.

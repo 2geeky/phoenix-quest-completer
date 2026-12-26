@@ -7,6 +7,12 @@ publish.workspace = true
 [lib]
 crate-type = [ "cdylib" ]
 
+[features]
+default = [ "presence" ]
+# Local game session, Hide Activity and sounds. Needs the Sunbird fork:
+# upstream Sunbird does not provide these imports. `build.py --stock` turns it off.
+presence = []
+
 [dependencies]
 sunbird-sdk = { workspace = true }
 
