@@ -7,7 +7,7 @@ A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/su
 
 ```text
 +-----------------------------------------------------------------+
-| phoenix   running · 🍿 1/2 · 🎮 1/1 · 🔮 700  [pause]     –  × |
+| running  · 0/9 · ~7m · 700 🔮  ‖                        –  × |
 | 🎮 18% · werewolf · ~4m                                         |
 | 🍿 62% · trailer · <1m                                          |
 | [ 0/9 · ~7m ]                                                   |
@@ -47,7 +47,7 @@ Use the stock edition if you run unmodified Sunbird. Use the fork edition if you
 
 The fork edition does not load on the stock host, because the stock host lacks the session and sound APIs. The stock edition is temporary. It can go when [sunbird-tools/sunbird#787](https://github.com/sunbird-tools/sunbird/pull/787) merges.
 
-CI checks that the stock edition links against the pinned stock revision. Loading it in a released Sunbird build has not been verified.
+CI checks that the stock edition links against the pinned stock revision.
 
 ## Install
 
@@ -87,7 +87,7 @@ The [usage guide](docs/USAGE.md#commands) has the exact arguments.
 
 ## Quest panel
 
-The panel is a floating window. It opens collapsed to its header, which shows the status, the slot and Orb counts, the failed count and **pause** or **resume**. Expand it to see one row per running quest and the progress bar, as in the mockup at the top. **stop** appears while paused, and **close** appears when a run ends.
+The panel is a floating window. It opens collapsed to its header at the bottom right. The header shows the state, the finished count out of the total, the failed count, the time left, the Orbs and a **pause** icon. While paused it shows **resume** and **stop** icons. Expand it to see one row per running quest and the progress bar, as in the mockup at the top. **close** appears when a run ends.
 
 The close control (×) hides the panel and leaves the run alone. `/phoenix status` opens it again. A Discord build without floating panels shows a card next to your account controls instead. Failure reasons appear in error banners. See [every panel state](docs/PANEL-STATES.md).
 
@@ -98,13 +98,13 @@ The close control (×) hides the panel and leaves the run alone. `/phoenix statu
 - The plugin does not solve CAPTCHAs. A claim that asks for one is yours to finish.
 - **Hide Activity** works only on the arm64 desktop layouts that the host recognizes. On other layouts, the plugin leaves presence off.
 - **Stop** and **pause** cannot recall a request that was already sent. Read [stop and account changes](docs/ARCHITECTURE.md#stop-and-account-changes) before you switch accounts during a run.
-- The panel does not save its position or collapsed state. A new panel opens collapsed in its default corner.
+- The panel does not save its position or collapsed state. A new panel opens collapsed at the bottom right of a window about 1430 by 1000 points.
 
 ## What was verified
 
 Tests run the plugin code against a fake host and never contact Discord. CI builds both editions on Linux and macOS.
 
-Live checks are limited. The [recorded client run](docs/BUILDING.md#recorded-verification-2026-12-18) used macOS on arm64 and an older plugin version. The floating panel, the stock edition, Windows, Linux and audible sound have not been verified live.
+Live checks are limited. On 2026-12-26 the stock edition ran on unmodified Sunbird on macOS: one video quest completed and one desktop play quest advanced, but its completion was not observed. The [recorded client run](docs/BUILDING.md#recorded-verification-2026-12-18) covers an older plugin version on macOS arm64. Later panel layout changes, Windows, Linux and audible sound have not been verified live.
 
 ## Documentation
 

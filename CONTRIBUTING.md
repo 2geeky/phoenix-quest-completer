@@ -17,6 +17,14 @@ A native test with stubs is not a full Wasm or client test. State which layer ea
 
 Do not change a real account's settings, enroll quests, claim rewards, or create OAuth grants merely to produce test evidence without the account owner's consent. Prefer fixtures for automated tests.
 
+## Iterate on UI design
+
+Build locally while a design is still changing. It is faster than a CI run.
+
+1. Run the tests and [build the component](docs/BUILDING.md#build-the-component) on your machine, for the edition you try in the client.
+2. Commit locally. Do not push each design attempt, because every push to a pull request runs CI.
+3. When the design is agreed, push once. CI then checks both editions on Linux and macOS.
+
 ## Report a bug
 
 Open an [issue](https://github.com/2geeky/phoenix-quest-completer/issues) with:
