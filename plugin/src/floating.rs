@@ -47,7 +47,8 @@ pub(crate) fn view(active_list: &[Active]) -> View {
    let (mut controls, actions): (Vec<_>, Vec<_>) = card
       .buttons
       .into_iter()
-      .filter(|button| button.tag != u32::from(Hook::Details))
+      // The host's × does what `close` does on the docked card.
+      .filter(|button| ![Hook::Details, Hook::Close].into_iter().any(|hook| button.tag == u32::from(hook)))
       .partition(|button| [Hook::Pause, Hook::Resume, Hook::Stop].into_iter().any(|hook| button.tag == u32::from(hook)));
    // Resume takes the place pause had. The controls sit right after the counts, so stop goes first.
    controls.sort_by_key(|button| button.tag == u32::from(Hook::Resume));

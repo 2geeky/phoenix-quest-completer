@@ -12,7 +12,7 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 - The panel opens collapsed to its header. Drag the header to move it.
 - Collapsed, it shows the state, the slot and Orb counts, the failed count, and
   a pause (`‖`) or resume (`▷`) icon. Expanded, it adds the rows, the progress
-  bar, and `stop` or `close`.
+  bar, and `stop` while paused. It has no `close` button: `×` does that.
 - The panel has no title. The state is drawn in the header in its place, because
   a title cannot change while the panel is open.
 - The icons stand for the words `pause` and `resume`: the host draws a header
@@ -53,13 +53,13 @@ video rows. The progress count covers only this run.
 
 | State | Header text | Header icon | Body buttons |
 | --- | --- | --- | --- |
-| Preview while stopped | `stopped` | none | `close` |
+| Preview while stopped | `stopped` | none | none |
 | First scan | `scanning…` | pause | none |
 | Empty queue | `no quests  checking again` | pause | none |
 | Last scan failed | `retrying  🍿0/2 🎮0/1` | pause | none |
 | Paused | `paused  🔮700 left` | resume | `stop` |
-| All done | `completed` | none | `close` |
-| Ended with failures | `queue ended  1 failed` | none | `close` |
+| All done | `completed` | none | none |
+| Ended with failures | `queue ended  1 failed` | none | none |
 
 `/orion preview` opens the panel for 15 seconds. It does not scan or send
 progress. Pause releases local sessions and preserves the queue and the run
@@ -77,8 +77,8 @@ These states apply to a `badge` run. The panel has no rows.
 | Loading the token and catalog | `badge · loading` | pause | progress bar |
 | Running | `badge · running` | pause | `[ 50/500 · ~17s ]` |
 | Paused | `badge · paused` | resume | `[ 50/500 ]`, `stop` |
-| Failed batch | `badge · failed  50 failed` | none | advice, `[ 50/500 · 50 failed ]`, `close` |
-| Completed | `badge · completed` | none | `[ 500/500 ]`, `close` |
+| Failed batch | `badge · failed  50 failed` | none | advice, `[ 50/500 · 50 failed ]` |
+| Completed | `badge · completed` | none | `[ 500/500 ]` |
 
 ## Docked card fallback
 
@@ -86,7 +86,8 @@ A Discord build without floating panels gets the card beside the account
 controls instead. The two never show together. Collapsed, that card is one row:
 `more`, the status and the run controls. The host reserves a title line and a
 subtitle line in it, so the row sits under that empty space. `more` shows the
-rows and the progress bar, and `less` hides them.
+rows and the progress bar, and `less` hides them. That card has no `×`, so it
+shows `close` once a run is over and during a preview.
 
 ## Command status
 
