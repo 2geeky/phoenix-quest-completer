@@ -9,7 +9,7 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
 ## Window behaviour
 
-- The panel opens collapsed to its header. Drag the header to move it.
+- The panel opens expanded. Drag the header to move it.
 - Collapsed, it shows the state, the finished count out of the total, the failed
   count, the time left, the Orbs, and a pause (`‖`) button, or a stop (`■`) and
   a resume (`▶`) button while paused. Expanded, it adds the rows and the progress
@@ -22,9 +22,9 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 - The panel is as wide as its widest row, so nothing runs past the card. Near
   the right edge of the window a wide panel can reach past that edge.
 - The host does not tell the plugin where the panel is or whether it is
-  collapsed. Both last while the panel is open. A new panel opens collapsed in
-  the bottom right of a window about 1430 by 1000 points, for example after
-  `stop`, a reload or a restart. A plugin cannot read the window size.
+  collapsed. Updates preserve both settings. The `start` action restores the
+  expanded panel at its initial position, near the center of a 1430 × 1000
+  window. The plugin cannot read the window size to adjust that position.
 - `×` closes the panel and leaves the run alone. A toast names
   `/phoenix status`, which opens the panel again. `start`, `resume` and
   `preview` open it too.

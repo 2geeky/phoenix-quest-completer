@@ -252,7 +252,7 @@ fn badge_run_fetches_once_and_posts_batches() {
    });
    stop();
    sent();
-   host::run(start_badge(20));
+   host::run(start_badge(20, badge::HOUR_MS));
    elapse(60);
    // Batch bodies carry random ids; the route and the time are the contract.
    let got: Vec<_> = sent()
@@ -684,6 +684,54 @@ fn stopping_a_loading_badge_run_fetches_no_catalog() {
    });
    stop();
    sent();
-   host::run(start_badge(20));
+   host::run(start_badge(20, badge::HOUR_MS));
    assert_eq!(sent_to("games.json"), Vec::<String>::new());
+}
+
+#[test]
+fn badge_shortcut_and_both_action_aliases_use_the_same_sessions() {
+   for (tag, hours, duration) in [
+      (Hook::Badge, None, 3_600_000),
+      (Hook::Command, Some(0.5), 1_800_000),
+      (Hook::Badge, Some(24.0), 86_400_000),
+   ] {
+      host::with(|h| {
+         h.user = Some(7);
+         h.storage.clear();
+         h.clock = 100_000_000;
+         h.replies.extend([
+            (200, r#"{"analytics_token":"test"}"#.into()),
+            (200, r#"[{"id":"7","name":"Example","executables":[{"os":"win32","name":"game.exe"}]}]"#.into()),
+            (204, String::new()),
+         ]);
+      });
+      let mut args = vec![Argument { name: "games".into(), value: CommandValue::Integer(1) }];
+      if tag == Hook::Command {
+         args.push(Argument { name: "action".into(), value: CommandValue::Text("badge".into()) });
+      }
+      if let Some(hours) = hours {
+         args.push(Argument { name: "hours".into(), value: CommandValue::Number(hours) });
+      }
+      assert!(matches!(host::run(dispatch_command(tag, args)), Outcome::Reply(text) if text.contains("started")));
+      host::run(turn());
+      let calls = sent();
+      assert_eq!(calls.len(), 3);
+      let body = calls[2].split_once(" /science ").unwrap().1;
+      let body: serde_json::Value = serde_json::from_str(body).unwrap();
+      assert_eq!(body["events"][2]["properties"]["duration_tracked_ms"], duration);
+      assert_eq!(badge::snapshot().unwrap().state, badge::State::Completed);
+      stop();
+   }
+}
+
+#[test]
+fn invalid_hours_start_no_requests() {
+   for value in [0.0, -0.5, 24.01, f64::NAN] {
+      let args = vec![
+         Argument { name: "games".into(), value: CommandValue::Integer(10) },
+         Argument { name: "hours".into(), value: CommandValue::Number(value) },
+      ];
+      assert!(matches!(host::run(dispatch_command(Hook::Badge, args)), Outcome::Reply(text) if text.contains("hours")));
+   }
+   assert!(sent().is_empty());
 }

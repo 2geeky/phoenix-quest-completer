@@ -16,8 +16,8 @@ use crate::host::{
    json::Value,
 };
 
-/// Every request reserves a globally spaced slot by 1200 to 1800 ms.
 const PACE_MS: u64 = 1_200;
+pub const SCIENCE_PACE_MS: u64 = 300;
 const PACE_JITTER_MS: u64 = 600;
 /// Discord's cooldowns are short, but a body can claim any length.
 const MAX_COOLDOWN_MS: u64 = 86_400_000;
@@ -84,10 +84,15 @@ async fn wait(mut ms: u64) {
 
 /// Waits for this caller's reserved slot and reserves the next one, so
 /// concurrent tasks are spaced instead of waking together and bursting.
-async fn pace() {
+async fn pace(path: &str) {
    loop {
       let scheduled = NEXT.get().max(now()).max(BLOCKED_UNTIL.get());
-      NEXT.set(scheduled + wobble(PACE_MS, PACE_JITTER_MS, 7));
+      let interval = if path == "/science" {
+         SCIENCE_PACE_MS
+      } else {
+         wobble(PACE_MS, PACE_JITTER_MS, 7)
+      };
+      NEXT.set(scheduled + interval);
       let delay = scheduled.saturating_sub(now());
       if delay > 0 {
          wait(delay).await;
@@ -141,7 +146,7 @@ pub async fn send_once(
    body: Option<String>,
    active: impl Fn() -> bool,
 ) -> Result<Response, String> {
-   pace().await;
+   pace(path).await;
    if crate::host::runtime::current_user() != Some(account) {
       return Err("account changed while the request was queued".to_owned());
    }
@@ -176,7 +181,11 @@ fn remember_cooldown(path: &str, response: &Response) {
    if response.status != 429 || (path.ends_with("/enroll") && !global(response)) {
       return;
    }
-   let wait_ms = cooldown(response).unwrap_or(DEFAULT_COOLDOWN_MS);
+   let wait_ms = if path == "/science" {
+      cooldown(response).unwrap_or(5_000).max(1_000)
+   } else {
+      cooldown(response).unwrap_or(DEFAULT_COOLDOWN_MS)
+   };
    BLOCKED_UNTIL.set(BLOCKED_UNTIL.get().max(now().saturating_add(wait_ms)));
 }
 

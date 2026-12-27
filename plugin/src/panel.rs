@@ -793,6 +793,23 @@ mod regression_tests {
    }
 
    #[test]
+   fn explicit_start_restores_the_expanded_panel_but_updates_keep_it_in_place() {
+      run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
+      for count in 1..=2 {
+         let action = Argument { name: "action".into(), value: CommandValue::Text("start".into()) };
+         host::run(dispatch_command(Hook::Command, vec![action]));
+         draw_panel();
+         assert!(float().is_some());
+         host::with(|host| {
+            assert_eq!(host.float_opens.len(), count);
+            let panel = host.float_opens.last().unwrap();
+            assert!(!panel.minimized);
+            assert_eq!(panel.at, Some((500.0, 360.0)));
+         });
+      }
+   }
+
+   #[test]
    fn floating_panel_follows_the_run() {
       let mut video = pending("One", quest::Kind::Video, 120, true);
       video.orbs.add(100, 120);
@@ -803,7 +820,7 @@ mod regression_tests {
       assert_eq!(header, ["running", "· 0/2 · 1 failed · ~2m · 100 🔮", "[pause]"]);
       assert_eq!(body, ["🍿 0% · one · ~2m", "bar 0/2 · 1 failed · ~2m"]);
       press_float("pause");
-      let (header, body) = float().expect("panel open");
+      let (header, _) = float().expect("panel open");
       assert_eq!(header, ["paused", "· 0/2 · 1 failed · 100 left 🔮", "[stop]", "[resume]"]);
       press_float("stop");
       assert!(float().is_none());

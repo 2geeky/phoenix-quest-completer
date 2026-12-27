@@ -26,6 +26,7 @@ pub struct State {
    pub banners: Vec<String>,
    /// The header and body of the open floating panel.
    pub float: Option<(ui::Node, ui::Node)>,
+   pub float_opens: Vec<ui::FloatingPanel>,
    /// A build without floating panels.
    pub float_refused: bool,
    pub events:  Vec<String>,
@@ -56,6 +57,7 @@ impl Default for State {
          toasts:  Vec::new(),
          banners: Vec::new(),
          float: None,
+         float_opens: Vec::new(),
          float_refused: false,
          events:  Vec::new(),
          replies: VecDeque::new(),
@@ -297,7 +299,7 @@ pub mod ui {
 
    pub fn open_floating_panel(
       _title: &str,
-      _panel: FloatingPanel,
+      panel: FloatingPanel,
       root: &Node,
       header: Option<&Node>,
    ) -> Result<Mounted, UiError> {
@@ -305,6 +307,7 @@ pub mod ui {
          if state.float_refused {
             return Err(UiError::NotFoundInThisBuild);
          }
+         state.float_opens.push(panel);
          state.float = header.map(|header| (header.clone(), root.clone()));
          Ok(Mounted)
       })

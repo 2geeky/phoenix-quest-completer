@@ -14,7 +14,10 @@ pub(crate) fn start() {
    match state.start(now()) {
       Some(true) => DETAILS.set(true),
       Some(false) => {},
-      None => return,
+      None => {
+         draw_panel();
+         return;
+      },
    }
    PREVIEW_UNTIL.set(0);
    draw_panel();
@@ -69,14 +72,14 @@ pub(crate) async fn quest_types() -> Result<String, String> {
    Ok(if summary.is_empty() { "0 unsupported quests".to_owned() } else { summary })
 }
 
-pub(crate) async fn start_badge(requested: usize) -> String {
+pub(crate) async fn start_badge(requested: usize, duration_ms: u64) -> String {
    floating::reopen();
    if !matches!(run_state().engine.get(), Engine::Stopped | Engine::Finished) || badge::active() {
       return "Stop or close the current run before starting the badge".to_owned();
    }
    stop();
    run_state().account.set(current_user());
-   let result = badge::start(requested).await;
+   let result = badge::start(requested, duration_ms).await;
    draw_panel();
    match result {
       Ok(()) => format!("Badge run started for {requested} games"),

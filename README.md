@@ -1,90 +1,68 @@
 # Phoenix Quest Completer
 
-A Discord quest plugin for [Sunbird Desktop](https://github.com/sunbird-tools/sunbird), written in Rust and built as a WebAssembly component. It works through the quests on the account you are signed in to and shows its progress in a floating panel that you can drag.
+A Rust plugin for [Sunbird](https://github.com/sunbird-tools/sunbird) on Discord desktop. Run quests, follow progress and manage rewards from a floating panel.
+
+[Install](docs/INSTALL.md) · [Commands and settings](docs/USAGE.md) · [Panel controls](docs/PANEL-STATES.md) · [Build from source](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md)
 
 > [!WARNING]
-> Automating quests breaks Discord's terms and can get your account restricted.
-
-| Running | Paused |
-| --- | --- |
-| ![Expanded quest panel while running: two game rows and one video row with progress and time left, above the progress bar.](docs/images/panel-running.png) | ![Expanded quest panel while paused: the header has a stop button and a resume button.](docs/images/panel-paused.png) |
-
-Collapsed:
-
-![Collapsed quest panel while running: state, finished count, time left, Orbs, and the pause, expand and close controls.](docs/images/panel-collapsed.png)
-
-## What it does
-
-| Task | How the plugin handles it |
-| --- | --- |
-| Video | Reports watched time to Discord. |
-| Desktop game | Sends play heartbeats. No game runs. |
-| Activity | Sends heartbeats with a stream key taken from one of your channels. |
-| Activity achievement | Tries heartbeats. An OAuth fallback exists and is off by default. |
-| Streaming, console, in-game achievement | Skips the task. `/phoenix status` lists it with the reason. |
-
-- **Parallel slots.** Up to 4 video quests and 3 game quests run at the same time.
-- **Quest panel.** See what runs, the time left and the Orbs still to earn. Drag the panel, collapse it, and pause or resume from its header.
-- **Rate limit handling.** When Discord refuses new signups, the panel counts down and accepted quests keep running.
-- **Opt-in actions.** Automatic enrollment, auto-start, reward claims and the achievement fallback are all off until you turn them on.
-
-A sent heartbeat does not guarantee a finished quest or a reward.
+> The plugin automates activity on your signed-in Discord account. Game Variety reports synthetic play sessions without launching games. These actions may violate Discord's rules and put your account at risk. Only install a build you trust.
 
 ## Install
 
-This project ships no built files. You build your own in a few clicks, on GitHub, without installing any tools:
+[Create a fork](https://github.com/2geeky/phoenix-quest-completer/fork), enable **Actions** and run the **build** workflow. Download `phoenix-quests.wasm` from the finished run. In Sunbird, open **Plugins**, select **+ File** and choose the file. See the [installation guide](docs/INSTALL.md) for updates and troubleshooting.
 
-1. [Fork this repository](https://github.com/2geeky/phoenix-quest-completer/fork).
-2. In your fork, open **Actions**, enable workflows and run **build**.
-3. Download `phoenix-quests.wasm` from the finished run.
-4. In [Sunbird](https://github.com/sunbird-tools/sunbird), open Plugins, select **+ File** and choose that file.
+## First run
 
-The [install guide](docs/INSTALL.md) has every click, updates and fixes for common problems. To build on your own computer, see the [build guide](docs/BUILDING.md).
+1. Review enrollment, reward claims and the achievement fallback in **Settings**. All three are off by default.
+2. Run `/phoenix preview` to see the panel for 15 seconds without sending quest progress.
+3. Run `/phoenix start` to scan eligible quests. Auto-start is off by default.
 
-## Commands
+| Running | Paused |
+| :---: | :---: |
+| ![Running quests with progress, time left and a pause button](docs/images/panel-running.png) | ![Paused queue with stop and resume buttons](docs/images/panel-paused.png) |
 
-`/phoenix` and `/orion` are the same command.
+**Start** opens the panel expanded near the center of a 1430 × 1000 window. The position is fixed and can be off-center at other sizes. Drag the header to move it. Progress updates preserve your position until you close the panel or run **Start** again.
 
-| Command | What it does |
+![Collapsed header with quest count, time left and Orbs](docs/images/panel-collapsed.png)
+
+Closing the panel keeps the queue running. Use `/phoenix status` to reopen it. To end the run, select **Pause** and then **Stop**. If the host lacks floating panels, look beside the account controls.
+
+## Commands at a glance
+
+`/orion` accepts the same actions as `/phoenix`. Choose an action first. For **start**, leave all three optional fields empty.
+
+| Goal | Command | Fields |
+| --- | --- | --- |
+| Check progress and failures | `/phoenix status` | None |
+| Pause or resume the queue | `/phoenix pause` or `/phoenix resume` | Use `quest` to target an ID or part of a name. |
+| Clear the queue and pause filters | `/phoenix stop` | None |
+| Report Game Variety sessions | `/phoenix badge games:10` | `games` is required for this action. `hours` defaults to 1 per game. |
+
+Stop the quest queue before using [Game Variety](docs/USAGE.md#game-variety). The shortcut `/badge` accepts the same game count and duration. A completed report means Discord acknowledged the batches. It does not confirm a badge award.
+
+## Quest support
+
+| Task | Behavior |
 | --- | --- |
-| `/phoenix start` | Starts working through quests. |
-| `/phoenix pause` | Holds the queue. Add a quest name to pause only that quest. |
-| `/phoenix resume` | Continues the queue. Add a quest name to resume only that quest. |
-| `/phoenix stop` | Ends the run and clears the queue. |
-| `/phoenix status` | Lists quests by state, with failure reasons. |
-| `/phoenix preview` | Shows the panel for 15 seconds without doing any work. |
-| `/phoenix types` | Lists unsupported task types. |
-| `/phoenix debug` | Shows a read-only summary. |
+| Video | Reports watched time. Up to four video quests can run at once. |
+| Desktop play | Sends play heartbeats without launching the game. |
+| Activity | Sends heartbeats using a stream key from one of your channels. |
+| Activity achievement | Tries heartbeats first. The optional OAuth fallback can leave an authorization on your account. |
+| Streaming, console and in-game achievements | Skips the task and lists the reason in `/phoenix status`. |
 
-The [usage guide](docs/USAGE.md#commands) has the exact arguments.
+Desktop play, activities and activity achievements share up to three slots. A quest with several alternatives can finish through one supported task. See the [support table](docs/ARCHITECTURE.md#task-selection) for details.
 
-## Quest panel
+## Before you switch accounts
 
-The panel is a floating window. It opens collapsed to its header at the bottom right. The header shows the state, the finished count out of the total, the failed count, the time left, the Orbs and a **pause** button. While paused it shows a **stop** button and a **resume** button instead. Expand it to see one row per running quest and the progress bar, as in the screenshots at the top.
+Stop the run first. Neither **Pause** nor **Stop** can recall a request that Discord has already received. Read about [account changes](docs/ARCHITECTURE.md#stop-and-account-changes) and [achievement authorization](docs/ARCHITECTURE.md#achievement-authorization).
 
-The close control (×) hides the panel and leaves the run alone. `/phoenix status` opens it again. A Discord build without floating panels shows a card next to your account controls instead. Failure reasons appear in error banners. See [every panel state](docs/PANEL-STATES.md).
+## Development
 
-## Known limitations
+[Build and test locally](docs/BUILDING.md) · [Contribute](CONTRIBUTING.md)
 
-- Streaming, console and in-game achievement tasks are skipped.
-- Activity tasks need a DM or a guild voice channel that the account can see.
-- The plugin does not solve CAPTCHAs. A claim that asks for one is yours to finish.
-- **Stop** and **pause** cannot recall a request that was already sent. Read [stop and account changes](docs/ARCHITECTURE.md#stop-and-account-changes) before you switch accounts during a run.
-- The panel does not save its position or collapsed state. A new panel opens collapsed at the bottom right of a window about 1430 by 1000 points.
+Tests use a fake host. CI builds the component on Linux and macOS and checks that it links against the pinned Sunbird revision. These checks do not verify live Discord behavior.
 
-## What was verified
-
-Tests run the plugin code against a fake host and never contact Discord. CI builds the component on Linux and macOS and links it against the pinned Sunbird revision.
-
-Live checks are limited. On 2026-12-26 the plugin ran on unmodified Sunbird on macOS: one video quest completed and one desktop play quest advanced, but its completion was not observed. Later panel layout changes, Windows and Linux have not been verified live.
-
-## Documentation
-
-- [Usage](docs/USAGE.md): commands, settings, the panel and troubleshooting
-- [Building](docs/BUILDING.md): toolchain, host requirements and tests
-- [Panel states](docs/PANEL-STATES.md): the panel in each state
-- [Architecture](docs/ARCHITECTURE.md): modules, scheduling, requests and limits
-- [Contributing](CONTRIBUTING.md)
+On macOS, one video quest completed and one desktop play quest advanced in an earlier live check. The current panel layout and Game Variety flow still need live verification.
 
 ## Credits and license
 

@@ -14,10 +14,15 @@ Auto-start and automatic enrollment are off by default. With enrollment on, star
 
 ## Commands
 
-These are local Sunbird commands. `action` is the first argument. `pause` and `resume` take an optional `quest`.
+Choose `action` first. The command picker shows all fields even when the selected action ignores them.
+
+- **Pause and resume** accept an optional `quest` ID or name. Leave it empty to control the whole queue.
+- **Badge** requires `games` and accepts an optional `hours` value per game.
+- **All other actions** use only `action`. Leave `quest`, `games` and `hours` empty.
 
 | Command | Effect |
 | --- | --- |
+| `/badge games:100 hours:1` | Reports 100 game sessions. You can also use the `badge` action in `/phoenix` or `/orion`. |
 | `/phoenix start` | Starts the engine. A later tick scans and processes eligible quests. |
 | `/phoenix pause` | Suspends the whole queue. |
 | `/phoenix resume` | Continues a paused queue. |
@@ -32,6 +37,16 @@ These are local Sunbird commands. `action` is the first argument. `pause` and `r
 A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. Stop and account changes clear them.
 
 Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
+
+## Game Variety
+
+Stop the quest queue first. Run `/badge games:100` to report one hour for each of 100 games. Choose 1 to 500 games. The optional `hours` value must be positive and cannot exceed 24. Use `hours:0.5` for 30 minutes per game. If another plugin owns `/badge`, use `/phoenix badge games:100`.
+
+The plugin sends synthetic game activity to Discord without launching games. This may violate Discord's rules and put your account at risk. The plugin sends up to 50 sessions per request and waits 300 ms between batches. It does not wait for the reported play time to pass. Rate limits and retries can extend the run.
+
+Use **Pause**, **Resume** or **Stop** on the panel. Run `/phoenix status` for details. The counter shows sessions in batches that returned HTTP 204. **Completed** means Discord acknowledged all batches. It does not confirm that Discord awarded a badge.
+
+The plugin remembers acknowledged game IDs for each account. It selects new games first. If there are too few, it fills the remaining slots with the oldest saved games still in the catalog. Repeated games may not increase your variety count.
 
 ## Settings
 
@@ -62,7 +77,7 @@ The achievement fallback uses a separate network path and has narrower cleanup g
 
 The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the number of finished quests out of the total, the failed count, the estimated time left, the Orbs, and a pause icon, or stop and resume icons while paused. Expanded, it shows one row per running quest with the time it has left, and the progress bar. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
-The close control (×) hides the panel without stopping the run. `/phoenix status` opens it again. The panel's position and collapsed state are not saved: it opens collapsed each time, at the bottom right of a window about 1430 by 1000 points. A Discord build without floating panels shows a card beside the account controls instead. On that card, **more** and **less** expand and collapse it. See [panel states](PANEL-STATES.md).
+The close control (×) hides the panel without stopping the run. `/phoenix status` opens it again. Use `/phoenix start` to open the panel expanded at its initial position, near the center of a 1430 × 1000 window. The position is fixed, so it can differ from the center on other window sizes. A Discord build without floating panels shows a card beside the account controls instead. On that card, **more** and **less** expand and collapse it. See [panel states](PANEL-STATES.md).
 
 The panel only counts failed quests. The reason for each failure shows in an error banner in the bottom right corner, which stays until you close it. The same banner reports a stop caused by an account change or a quest suspension. The **Notify** setting does not turn these banners off.
 

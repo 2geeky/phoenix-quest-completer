@@ -2,7 +2,7 @@
 
 Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI.
 
-The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` and `/phoenix` commands, and the settings and panel handlers.
+The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion`, `/phoenix` and `/badge` commands, and the settings and panel handlers.
 
 ## System boundaries
 
@@ -41,9 +41,9 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules a deferred callback. Auto-start decides whether the engine starts immediately.
+Initialization declares `/orion`, `/phoenix` and `/badge`, attempts to create the docked card, reads settings, and schedules a deferred callback. Auto-start decides whether the engine starts immediately.
 
-The callback runs a one-second loop. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
+The callback normally waits one second between turns. During a Game Variety run it processes one batch per turn and waits 300 ms between batches. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
 
 `RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped.
 
@@ -127,11 +127,17 @@ Activity achievements have an additional rule: once the target was already credi
 
 ### Pacing and retries
 
-All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-1,800 ms apart. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
+All Discord writes reserve a shared slot through `traffic`. Quest writes reserve 1,200 to 1,800 ms. Game Variety writes reserve 300 ms. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
 
-Every write uses `send_once`: one attempt, with the account and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 holds later requests for `retry_after`, which is bounded, and long sleeps are split into host-sized chunks. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. The scan records its deadline for that account.
+Every write uses `send_once`: one attempt, with the account and a caller-supplied active predicate checked after pacing. The quest engine does not repeat a write that may have reached Discord. A 429 holds later requests for `retry_after`, which is bounded, and long sleeps are split into host-sized chunks. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. The scan records its deadline for that account.
 
 Reads that the queue makes on its own (quest scan, OAuth grant listing, channel lookup) wait out the same cooldown and then check that they are still wanted. `/orion types` and `/orion debug` report the cooldown instead of waiting. Grant removal can still run after a stop, but never for another account.
+
+## Game Variety
+
+[badge.rs](../plugin/src/badge.rs) selects games with Windows executables from the public Discord catalog. It runs separately from the quest queue. [events.rs](../plugin/src/badge/events.rs) builds three events per game. Each run has one client heartbeat ID and one launch signature. Each game has a separate session ID. Sequence numbers continue across batches.
+
+Only HTTP 204 advances the saved account history. On HTTP 429, server errors or network failures, the plugin makes up to three attempts with the same event IDs and timestamps. A lost response can cause a duplicate submission. HTTP 401 and 403 end the run. The server can acknowledge a batch without granting a badge.
 
 ## Stop and account changes
 
@@ -157,11 +163,11 @@ Cleanup is best effort. Network errors, account changes, process termination, an
 
 The manifest requests three grants:
 
-- `discord_write` permits enrollment, progress and claim writes.
-- `http` supports requests to the activity proxy in the optional achievement flow.
+- `discord_write` permits enrollment, quest progress, claims and Game Variety reports.
+- `http` fetches the public game catalog and supports requests to the activity proxy in the optional achievement flow.
 - `gateway` remains granted for compatibility with existing plugin permissions. The plugin does not read user settings through it.
 
-The host owns Discord authentication. The optional achievement flow holds codes, tickets, and activity tokens in memory while it runs. The plugin has no telemetry service. Diagnostics can include quest names, task keys, and grant identifiers. Review and redact diagnostics before sharing them.
+The host owns Discord authentication. The optional achievement flow holds codes, tickets, and activity tokens in memory while it runs. Game Variety uses the signed-in account’s analytics token in memory and sends events to Discord. It stores acknowledged game IDs locally by account. Diagnostics can include quest names, task keys, and grant identifiers. Review and redact diagnostics before sharing them.
 
 ## Build boundaries
 

@@ -131,6 +131,7 @@ enum Hook {
    Close,
    /// The floating panel and its plain nodes.
    Window,
+   Badge,
 }
 
 #[derive(sunbird_sdk::Settings)]
@@ -241,6 +242,117 @@ fn on_account_switched(user: u64) {
    }
 }
 
+async fn dispatch_command(tag: Hook, arguments: Vec<Argument>) -> Outcome {
+   if !matches!(tag, Hook::Command | Hook::Badge) {
+      return Outcome::None;
+   }
+   let mut action = if tag == Hook::Badge { "badge".to_owned() } else { String::new() };
+   let mut target = String::new();
+   let mut requested = None;
+   let mut hours = 1.0;
+   for argument in arguments {
+      match (argument.name.as_str(), argument.value) {
+         ("action", CommandValue::Text(text)) if tag == Hook::Command => action = text,
+         ("resume" | "quest", CommandValue::Text(text)) => target = text,
+         ("games", CommandValue::Integer(value)) => requested = Some(value),
+         ("hours", CommandValue::Number(value)) => hours = value,
+         ("hours", CommandValue::Integer(value)) => hours = value as f64,
+         _ => {},
+      }
+   }
+   match action.trim().to_lowercase().as_str() {
+      "start" => {
+         floating::close();
+         start();
+         Outcome::Reply(title())
+      },
+      "stop" => {
+         stop();
+         Outcome::Reply("Phoenix Quests stopped".to_owned())
+      },
+      "status" => {
+         floating::reopen();
+         draw_panel();
+         Outcome::Reply(status_text())
+      },
+      "badge" => {
+         let Some(value) = requested else {
+            return Outcome::Reply("Badge needs a game count from 1 to 500".to_owned());
+         };
+         let duration_ms = (hours * badge::HOUR_MS as f64).round();
+         if !(0.0..=24.0).contains(&hours) || duration_ms < 1.0 {
+            return Outcome::Reply("Choose more than 0 and at most 24 hours per game".to_owned());
+         }
+         Outcome::Reply(match badge::requested_games(value) {
+            Ok(games) => start_badge(games, duration_ms as u64).await,
+            Err(error) => format!("Badge: {error}"),
+         })
+      },
+      "types" => Outcome::Reply(match quest_types().await {
+         Ok(summary) => summary,
+         Err(err) => format!("types: {err}"),
+      }),
+      "preview" => {
+         PREVIEW_UNTIL.set(now() + 15_000);
+         floating::reopen();
+         draw_panel();
+         Outcome::Reply("Status card previewed for 15 seconds".to_owned())
+      },
+      "debug" => match quest::snapshot().await {
+         Ok(snapshot) => Outcome::Reply(format!(
+            "scanned {}, tasks {}, runnable {}, enrolled {}, claimed {}, orb {}\n{}",
+            snapshot.scanned,
+            snapshot.with_tasks,
+            snapshot.runnable,
+            snapshot.enrolled,
+            snapshot.claimed,
+            snapshot.orb_quests,
+            snapshot.sample.unwrap_or_else(|| "no sample".to_owned())
+         )),
+         Err(err) => Outcome::Reply(format!("debug: {err}")),
+      },
+      "pause" => {
+         if target.trim().is_empty() {
+            pause_queue();
+            return Outcome::Reply(title());
+         }
+         let needle = target.trim().to_owned();
+         run_state().paused_mut(|paused| paused.push(needle.clone()));
+         let stamp = pause_slot_stamp();
+         run_state().queue_mut(|active_list| {
+            for active in active_list {
+               if !active.done
+                  && (active.id == needle
+                     || active
+                        .name
+                        .to_lowercase()
+                        .contains(&needle.to_lowercase()))
+               {
+                  active.pause_slot(stamp);
+               }
+            }
+         });
+         draw_panel();
+         Outcome::Reply(format!("Paused {}", target.trim()))
+      },
+      "resume" => {
+         if target.trim().is_empty() {
+            if matches!(run_state().engine.get(), Engine::Paused(_)) || badge::present() { start(); }
+            return Outcome::Reply(title());
+         }
+         run_state().paused_mut(|paused| {
+            paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
+         });
+         draw_panel();
+         Outcome::Reply(format!("Resumed {}", target.trim()))
+      },
+      _ => Outcome::Reply(
+         "usage: /orion or /phoenix start | stop | status | preview | types | debug | badge games:<1-500> [hours] | pause [quest] | resume [quest]"
+            .to_owned(),
+      ),
+   }
+}
+
 #[cfg(target_arch = "wasm32")]
 struct PhoenixQuests;
 
@@ -265,6 +377,22 @@ impl Plugin for PhoenixQuests {
             value: ChoiceValue::Text(name.to_owned()),
          })
          .collect();
+      let games = CommandOption {
+         name:        "games".to_owned(),
+         description: "Number of games to report".to_owned(),
+         kind:        OptionKind::Integer,
+         min_value:   Some(1.0),
+         max_value:   Some(badge::MAX_REQUESTED_GAMES as f64),
+         ..Default::default()
+      };
+      let hours = CommandOption {
+         name:        "hours".to_owned(),
+         description: "Hours per game, up to 24 (default 1)".to_owned(),
+         kind:        OptionKind::Number,
+         min_value:   Some(0.0),
+         max_value:   Some(24.0),
+         ..Default::default()
+      };
       let shape = CommandShape::Options(vec![
          CommandOption {
             name:        "action".to_owned(),
@@ -276,20 +404,19 @@ impl Plugin for PhoenixQuests {
          },
          CommandOption {
             name:        "quest".to_owned(),
-            description: "Quest ID or name for pause and resume".to_owned(),
+            description: "Pause/resume only · quest ID or name".to_owned(),
             kind:        OptionKind::Text,
             required:    false,
             autocomplete: true,
             ..Default::default()
          },
          CommandOption {
-            name:        "games".to_owned(),
-            description: "Badge game count (1-500)".to_owned(),
-            kind:        OptionKind::Integer,
-            required:    false,
-            min_value:   Some(1.0),
-            max_value:   Some(badge::MAX_REQUESTED_GAMES as f64),
-            ..Default::default()
+            description: format!("Badge only · {}", games.description.to_lowercase()),
+            ..games.clone()
+         },
+         CommandOption {
+            description: format!("Badge only · {}", hours.description.to_lowercase()),
+            ..hours.clone()
          },
       ]);
       let mut commands = Vec::new();
@@ -304,6 +431,16 @@ impl Plugin for PhoenixQuests {
             )
             .map_err(|err| format!("{err:?}"))?,
          );
+      }
+      let badge_shape = CommandShape::Options(vec![CommandOption { required: true, ..games }, hours]);
+      match declare_command(
+         Hook::Badge.into(), "badge", "Report game sessions for Game Variety", None, &badge_shape,
+      ) {
+         Ok(command) => commands.push(command),
+         Err(sunbird::plugin::commands::DeclareError::Taken) => {
+            log(Level::Warn, "/badge is taken. Use /phoenix badge.");
+         },
+         Err(error) => return Err(format!("{error:?}")),
       }
       COMMAND.set(Some(commands));
       match add_user_panel(None) {
@@ -330,112 +467,13 @@ impl Plugin for PhoenixQuests {
          return;
       }
       loop {
-         sleep(1_000).await;
+         sleep(badge::tick_delay_ms()).await;
          turn().await;
       }
    }
 
    async fn command_with(tag: Hook, arguments: Vec<Argument>, _place: Place) -> Outcome {
-      if tag != Hook::Command {
-         return Outcome::None;
-      }
-      let mut action = String::new();
-      let mut target = String::new();
-      let mut requested = None;
-      for argument in arguments {
-         match (argument.name.as_str(), argument.value) {
-            ("action", CommandValue::Text(text)) => action = text,
-            ("resume" | "quest", CommandValue::Text(text)) => target = text,
-            ("games", CommandValue::Integer(value)) => requested = Some(value),
-            _ => {},
-         }
-      }
-      match action.trim().to_lowercase().as_str() {
-         "start" => {
-            start();
-            Outcome::Reply(title())
-         },
-         "stop" => {
-            stop();
-            Outcome::Reply("Phoenix Quests stopped".to_owned())
-         },
-         "status" => {
-            floating::reopen();
-            draw_panel();
-            Outcome::Reply(status_text())
-         },
-         "badge" => {
-            let Some(value) = requested else {
-               return Outcome::Reply("Badge needs a game count from 1 to 500".to_owned());
-            };
-            Outcome::Reply(match badge::requested_games(value) {
-               Ok(games) => start_badge(games).await,
-               Err(error) => format!("Badge: {error}"),
-            })
-         },
-         "types" => Outcome::Reply(match quest_types().await {
-            Ok(summary) => summary,
-            Err(err) => format!("types: {err}"),
-         }),
-         "preview" => {
-            PREVIEW_UNTIL.set(now() + 15_000);
-            floating::reopen();
-            draw_panel();
-            Outcome::Reply("Status card previewed for 15 seconds".to_owned())
-         },
-         "debug" => match quest::snapshot().await {
-            Ok(snapshot) => Outcome::Reply(format!(
-               "scanned {}, tasks {}, runnable {}, enrolled {}, claimed {}, orb {}\n{}",
-               snapshot.scanned,
-               snapshot.with_tasks,
-               snapshot.runnable,
-               snapshot.enrolled,
-               snapshot.claimed,
-               snapshot.orb_quests,
-               snapshot.sample.unwrap_or_else(|| "no sample".to_owned())
-            )),
-            Err(err) => Outcome::Reply(format!("debug: {err}")),
-         },
-         "pause" => {
-            if target.trim().is_empty() {
-               pause_queue();
-               return Outcome::Reply(title());
-            }
-            let needle = target.trim().to_owned();
-            run_state().paused_mut(|paused| paused.push(needle.clone()));
-            let stamp = pause_slot_stamp();
-            run_state().queue_mut(|active_list| {
-               for active in active_list {
-                  if !active.done
-                     && (active.id == needle
-                        || active
-                           .name
-                           .to_lowercase()
-                           .contains(&needle.to_lowercase()))
-                  {
-                     active.pause_slot(stamp);
-                  }
-               }
-            });
-            draw_panel();
-            Outcome::Reply(format!("Paused {}", target.trim()))
-         },
-         "resume" => {
-            if target.trim().is_empty() {
-               if matches!(run_state().engine.get(), Engine::Paused(_)) || badge::present() { start(); }
-               return Outcome::Reply(title());
-            }
-            run_state().paused_mut(|paused| {
-               paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
-            });
-            draw_panel();
-            Outcome::Reply(format!("Resumed {}", target.trim()))
-         },
-         _ => Outcome::Reply(
-            "usage: /orion or /phoenix start | stop | status | preview | types | debug | badge games:<1-500> | pause [quest] | resume [quest]"
-               .to_owned(),
-         ),
-      }
+      dispatch_command(tag, arguments).await
    }
 
    async fn option_suggestions(

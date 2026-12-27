@@ -154,10 +154,8 @@ const PAUSE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const RESUME_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>"#;
 const STOP_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>"#;
 
-/// Where the panel opens: the bottom right of a window about 1430 by 1000. A
-/// plugin cannot read the window size. The host keeps the card inside a smaller
-/// window, and the user can drag it.
-const OPEN_AT: (f32, f32) = (1080.0, 720.0);
+/// Approximate center for the 1430 × 1000 point window in the usage docs.
+const OPEN_AT: (f32, f32) = (500.0, 360.0);
 
 /// A header button's label is larger and heavier than the status text and a
 /// plugin cannot change its size, so the header shows a small muted glyph. The
@@ -217,7 +215,7 @@ fn open(view: View) -> Result<Open, ui::UiError> {
    fill(&mut header, &mut info, &mut actions, view)?;
    let look = ui::FloatingPanel {
       at: Some(OPEN_AT),
-      minimized: true,
+      minimized: false,
       drag_anywhere: false,
       minimizable: true,
       closable: true,
@@ -240,7 +238,7 @@ pub(crate) fn draw(view: Option<View>) -> bool {
    }
    let Some(view) = view else {
       DISMISSED.set(false);
-      OPEN.with_borrow_mut(|slot| *slot = None);
+      close();
       return true;
    };
    if DISMISSED.get() {
@@ -262,11 +260,16 @@ pub(crate) fn draw(view: Option<View>) -> bool {
 /// The user pressed the panel's close control.
 pub(crate) fn dismissed() {
    DISMISSED.set(true);
-   OPEN.with_borrow_mut(|slot| *slot = None);
+   close();
    toast("Panel closed. /phoenix status opens it again.");
 }
 
 /// The user asked for the panel.
 pub(crate) fn reopen() {
    DISMISSED.set(false);
+}
+
+/// Close the current panel so the next draw uses its default placement.
+pub(crate) fn close() {
+   OPEN.with_borrow_mut(|slot| *slot = None);
 }
