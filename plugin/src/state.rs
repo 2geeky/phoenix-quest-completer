@@ -36,6 +36,8 @@ pub(crate) struct Active {
    pub(crate) last_post:   u64,
    pub(crate) video_suspended_at: Option<u64>,
    pub(crate) failures:    u32,
+   /// When Discord last credited this quest in the run.
+   pub(crate) credited_at: Option<u64>,
    pub(crate) done:        bool,
    pub(crate) completed:   bool,
    /// The final write is out and no scan has reported the completion: the
@@ -74,6 +76,16 @@ impl Active {
          self.last_post = stamp;
       }
       self.progress = value;
+      self.credited_at = Some(stamp);
+   }
+
+   /// What holds the lane slot: the game for desktop play, so quests of one game
+   /// share a session, and the quest itself for everything else.
+   pub(crate) fn session(&self) -> &str {
+      match &self.app_id {
+         Some(app) if self.kind == quest::Kind::Game => app,
+         _ => &self.id,
+      }
    }
 
    pub(crate) fn start_slot(&mut self, stamp: u64) {
@@ -190,6 +202,12 @@ pub(crate) struct RunState {
    pub(crate) halted:       Cell<Option<&'static str>>,
    pub(crate) last_scan:    Cell<u64>,
    pub(crate) initial_starts: Cell<[(usize, u64); 2]>,
+   /// This run only reads the quest list.
+   pub(crate) watching:     Cell<bool>,
+   /// The quests a view-only run last read.
+   pub(crate) watched:      RefCell<Vec<quest::Quest>>,
+   /// What a view-only run has already announced, by quest id.
+   pub(crate) told:         RefCell<Vec<(String, watch::Notice)>>,
 }
 
 thread_local! {
@@ -362,6 +380,9 @@ impl RunState {
       self.signups_stopped.set(None);
       self.last_scan.set(0);
       self.initial_starts.set([(0, 0); 2]);
+      self.watching.set(false);
+      self.watched.take();
+      self.told.take();
    }
 
    /// Records the account. Returns whether it replaced a different one; a

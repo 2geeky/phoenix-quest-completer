@@ -169,6 +169,18 @@ fn playing(id: &str) -> bool {
       })
 }
 
+/// How long one quest's credit covers the others of its game: two beats.
+const SESSION_CREDIT_MS: u64 = 120_000;
+
+/// Whether another quest in the same game session fits `check`.
+fn session_peer(active: &Active, check: impl Fn(&Active) -> bool) -> bool {
+   run_state().queue(|items| {
+      items.iter().any(|item| {
+         item.id != active.id && item.kind == active.kind && item.session() == active.session() && check(item)
+      })
+   })
+}
+
 pub(crate) async fn play_game(active: Active, stamp: u64) {
    let Some(lease) = traffic::Lease::current() else {
       return;
@@ -201,19 +213,27 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
          if let Some(value) = progress.value {
             next.progress = next.progress.max(value);
          }
-         next.failures = if next.progress > active.progress {
-            0
-         } else {
-            active.failures + u32::from(active.opened)
-         };
+         if next.progress > active.progress {
+            next.failures = 0;
+            next.credited_at = Some(stamp);
+         } else if !session_peer(&active, |peer| {
+            peer.credited_at.is_some_and(|at| stamp.saturating_sub(at) <= SESSION_CREDIT_MS)
+         }) {
+            // Discord can credit the quests of one game in turns. Only a game
+            // that earns nothing at all counts against its quests.
+            next.failures = active.failures + u32::from(active.opened);
+         }
          next.opened = true;
          if progress.completed {
-            // End the reporting session. Completion comes from Discord's
-            // completed_at, even if this final best-effort request fails.
-            if options.verbose {
-               log(Level::Info, "desktop play post (terminal: true)");
+            // End the reporting session, unless another quest of the game still
+            // uses it. Completion comes from Discord's completed_at, even if
+            // this final best-effort request fails.
+            if !session_peer(&active, |peer| peer.started && peer.workable(now())) {
+               if options.verbose {
+                  log(Level::Info, "desktop play post (terminal: true)");
+               }
+               let _ = quest::play(lease, &active.id, &active.key, app_id, true).await;
             }
-            let _ = quest::play(lease, &active.id, &active.key, app_id, true).await;
             confirm_completed(&active, lease, notify);
             return;
          } else if next.failures >= MAX_FAILURES {
@@ -567,7 +587,7 @@ mod play_tests {
    fn task_selection_keeps_its_own_application_and_blocks_console_tasks() {
          let mut quest = quest::Quest {
             id: "quest".into(), name: "game".into(),
-            enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(),
+            enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(), reward: None,
             tasks: vec![quest::Task { key: "PLAY_ON_DESKTOP".into(), target: 120,
                   app_id: Some("123".into()), kind: quest::Kind::Unsupported }],
             progress: Vec::new(), sealed: None, expires: None,

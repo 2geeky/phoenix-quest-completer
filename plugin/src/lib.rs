@@ -13,7 +13,7 @@ use std::{
       Cell,
       RefCell,
    },
-   collections::BTreeMap,
+   collections::{BTreeMap, BTreeSet},
    future::Future,
    pin::Pin,
    task::Poll,
@@ -105,6 +105,7 @@ mod process;
 mod scan;
 mod scheduler;
 mod state;
+mod watch;
 #[cfg(test)]
 mod request_tests;
 
@@ -135,6 +136,13 @@ enum Hook {
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
+      key = "viewOnly",
+      title = "View only",
+      description = "Only read the quest list: show progress, end times and rewards, and send no quest requests. Turn off to run quests, which can get your Quest access suspended. Then start again",
+      default = true
+   )]
+   view_only:           bool,
+   #[setting(
       key = "autoStart",
       title = "Start on load",
       description = "Run the engine as soon as the plugin loads. Stays off for an account whose quests Discord suspended",
@@ -144,7 +152,7 @@ struct Options {
    #[setting(
       key = "autoEnroll",
       title = "Enroll quests",
-      description = "Accept quests before running them. Stays off for an account whose quests Discord suspended",
+      description = "Accept quests before running them. Automated questing can get your Quest access suspended. Does nothing in View only, or for an account whose quests Discord suspended",
       default = false
    )]
    auto_enroll:         bool,
@@ -214,9 +222,10 @@ struct Options {
 }
 
 impl Options {
-   /// Whether the plugin may accept quests. A suspension ends that for good.
+   /// Whether the plugin may accept quests. A suspension ends that for good, and
+   /// view only accepts none.
    fn enrolls(&self) -> bool {
-      self.auto_enroll && !traffic::manual_only()
+      self.auto_enroll && !watch::view_only() && !traffic::manual_only()
    }
 }
 
@@ -293,7 +302,11 @@ async fn dispatch_command(tag: Hook, arguments: Vec<Argument>) -> Outcome {
       "status" => {
          floating::reopen();
          draw_panel();
-         Outcome::Reply(status_text())
+         let balance = match quest::orb_balance().await {
+            Ok(balance) => format!("Orb balance: {balance}"),
+            Err(err) => format!("Orb balance unavailable: {err}"),
+         };
+         Outcome::Reply(format!("{}\n\n{balance}", status_text()))
       },
       "badge" => {
          let Some(value) = requested else {
@@ -347,7 +360,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.8",
+   version: "0.3.9",
    min_sunbird: "2026.12.19.2012",
    author: "2geeky (Rust fork)",
    platform: "desktop",
@@ -506,6 +519,7 @@ mod fixtures {
          last_post: 1_000,
          video_suspended_at: None,
          failures: 0,
+         credited_at: None,
          done: false,
          completed: false,
          unconfirmed: false,

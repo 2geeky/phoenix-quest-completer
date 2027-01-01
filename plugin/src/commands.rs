@@ -1,5 +1,8 @@
 use crate::*;
 
+/// Told once at each start that may send quest progress.
+pub(crate) const WARNING: &str = "Phoenix Quests is running quests. Automated questing can get your Quest access suspended.";
+
 pub(crate) fn start() {
    // A run of another account ends here and is not resumed.
    if notice_account() { return; }
@@ -28,8 +31,19 @@ pub(crate) fn start() {
       draw_panel();
       return;
    }
+   let view_only = Options::load().view_only;
+   // Turning the setting off takes a new run. The pause filters are the user's.
+   if run_state().watching.get() && !view_only {
+      let filters = run_state().paused(Clone::clone);
+      run_state().stop();
+      run_state().set_paused(filters);
+   }
    match run_state().start(now()) {
-      Some(true) => DETAILS.set(true),
+      Some(true) => {
+         DETAILS.set(true);
+         run_state().watching.set(view_only);
+         if !view_only { toast(WARNING); }
+      },
       Some(false) => {},
       None => {
          draw_panel();

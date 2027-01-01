@@ -42,6 +42,20 @@ Paused:
 The expanded panel shows one row per occupied slot. Game rows appear before
 video rows. The progress count covers only this run.
 
+### View only
+
+The header shows `view only`, `scanning…` before the first read, `retrying`
+after a failed read, or `paused`. There is no progress bar and no estimate. The
+body starts with the counts, then shows at most five quests: waiting rewards
+first, then accepted quests, then new ones.
+
+```text
+1 rewards · 1 accepted · 1 new
+reward · Trailer
+50% · Werewolf · 9h 49m
+new · Trailer 2
+```
+
 ### Other header states
 
 | State | Header text | Header icons | Body buttons |
@@ -109,6 +123,12 @@ UNSUPPORTED
 Console Quest
   Requires Xbox · PLAY_ON_XBOX
 ```
+
+In view only the title is `Phoenix Quests · View only` and the sections are
+`REWARD WAITING`, `ACCEPTED` and `NOT ACCEPTED`.
+
+Every status reply ends with the Orb balance, or with the reason why it could
+not be read.
 
 The status command uses full quest names. The panel uses short rows because
 the host controls the available width.

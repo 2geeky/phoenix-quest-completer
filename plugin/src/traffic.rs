@@ -148,8 +148,12 @@ pub fn manual_only() -> bool {
    crate::host::runtime::current_user().is_some_and(|account| restriction(account).seen)
 }
 
-/// Checked after pacing, so a write queued before the restriction never leaves.
+/// Checked after pacing, so a write queued before the restriction, or before view
+/// only was turned on, never leaves.
 fn permit(path: &str) -> Result<(), Error> {
+   if path.starts_with("/quests/") && crate::watch::view_only() {
+      return Err(Error::Cancelled);
+   }
    if path.starts_with("/quests/") && suspended() {
       return Err(Error::Restricted);
    }

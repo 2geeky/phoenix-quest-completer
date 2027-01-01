@@ -78,13 +78,19 @@ pub(crate) async fn tick() {
    if !tick_active() { return; }
    // While a rate limit holds, nothing could be sent.
    if traffic::blocked_ms() > 0 { return; }
+   if Options::load().view_only { watch::enter(); }
+   let watching = run_state().watching.get();
    let stamp = now();
    let mut settled_scan = false;
-   if stamp.saturating_sub(run_state().last_scan.get()) >= SCAN_MS {
+   if stamp.saturating_sub(run_state().last_scan.get()) >= if watching { watch::SCAN_MS } else { SCAN_MS } {
       let Some(lease) = traffic::Lease::current() else { return; };
       run_state().scan.set(Scan::Busy);
       draw_panel();
-      let result = refresh(lease).await;
+      let result = if watching {
+         watch::refresh(lease).await.map(|()| false)
+      } else {
+         refresh(lease).await
+      };
       // A stop or another account makes this answer nobody's business. A pause
       // does not: a failure it brought still blocks work after the resume.
       if !lease.valid() { return; }
@@ -114,8 +120,8 @@ pub(crate) async fn tick() {
       }
       if !tick_active() { return; }
    }
-   // No claim and no task write until a read is accepted.
-   if run_state().list_rejected.get() {
+   // No claim and no task write until a read is accepted, and none in view only.
+   if watching || run_state().list_rejected.get() {
       return;
    }
    claim_done().await;
@@ -134,26 +140,29 @@ pub(crate) async fn tick() {
    run_state().queue_mut(|active_list| {
       // A quest holds its lane slot until it settles, as upstream's lanes do,
       // so the limit is the number of quests in flight, not the number of
-      // writes one tick starts.
+      // writes one tick starts. Quests of one game hold one slot together.
       let mut held_video = 0usize;
-      let mut held_game = 0usize;
+      let mut games: Vec<String> = Vec::new();
       for active in active_list.iter() {
          if !active.started || !active.workable(stamp) {
             continue;
          }
          if active.kind == quest::Kind::Video {
             held_video += 1;
-         } else {
-            held_game += 1;
+         } else if !games.iter().any(|game| game == active.session()) {
+            games.push(active.session().to_owned());
          }
       }
       let mut free_video = video_limit.saturating_sub(held_video);
-      let mut free_game = game_limit.saturating_sub(held_game);
+      let mut free_game = game_limit.saturating_sub(games.len());
       for (index, active) in active_list.iter_mut().enumerate() {
          if active.next_due > stamp || !active.workable(stamp) {
             continue;
          }
-         if !active.started {
+         let joins = active.kind != quest::Kind::Video && games.iter().any(|game| game == active.session());
+         if !active.started && joins {
+            active.start_slot(stamp);
+         } else if !active.started {
             let free = if active.kind == quest::Kind::Video {
                &mut free_video
             } else {
@@ -165,6 +174,7 @@ pub(crate) async fn tick() {
             if !initial_start_allowed(initial[lane], limit, stamp) { continue; }
             record_initial_start(&mut initial[lane], limit, stamp, random_delay_ms(options.random_delay));
             *free -= 1;
+            if active.kind != quest::Kind::Video { games.push(active.session().to_owned()); }
             active.start_slot(stamp);
          }
          jobs.push(Box::pin(process(index, stamp)));

@@ -930,7 +930,7 @@ fn a_late_completion_from_an_old_run_changes_no_quest() {
    });
    assert!(host::poll(pass.as_mut()).is_ready());
    assert!(!run_state().queue(|items| items[0].completed));
-   assert_eq!(host::with(|h| h.toasts.len()), 0);
+   assert_eq!(toasts(), Vec::<String>::new());
 }
 
 #[test]
@@ -1110,7 +1110,7 @@ fn writes_queued_across_an_account_change_never_leave() {
    for (case, server) in cases {
       stop();
       host::with(|h| {
-         h.settings.clear();
+         h.settings.retain(|key, _| key == "viewOnly");
          h.user = Some(11);
          h.clock += 1_000_000;
          h.server = Some(server);
@@ -1256,8 +1256,11 @@ fn queued_ids() -> Vec<String> {
    run_state().queue(|items| items.iter().map(|item| item.id.clone()).collect())
 }
 
+/// The toasts since the last call, without the warning that every start shows.
 fn toasts() -> Vec<String> {
-   host::with(|h| std::mem::take(&mut h.toasts))
+   let mut shown = host::with(|h| std::mem::take(&mut h.toasts));
+   shown.retain(|text| text != commands::WARNING);
+   shown
 }
 
 fn title_now() -> String {
@@ -2344,7 +2347,7 @@ fn a_queue_with_nothing_to_do_stays_open() {
    for (server, prepare, told) in cases {
       stop();
       sent();
-      host::with(|h| h.settings.clear());
+      host::with(|h| h.settings.retain(|key, _| key == "viewOnly"));
       prepare();
       // No first-scan replies: every read asks the server.
       host::with(|h| {
@@ -3099,7 +3102,7 @@ fn a_quest_that_returns_to_the_list_continues_its_video() {
    for filtered in [false, true] {
       stop();
       host::with(|h| {
-         h.settings.clear();
+         h.settings.retain(|key, _| key == "viewOnly");
          h.clock += 1_000_000;
          h.requests.clear();
       });
@@ -3492,4 +3495,174 @@ fn a_badge_does_not_start_when_quest_access_is_unknown() {
    let reply = host::run(start_badge(1, badge::HOUR_MS));
    assert!(reply.contains("could not be confirmed"), "{reply}");
    assert_eq!(sent(), [format!("0: {SCAN}")]);
+}
+
+/// Two accepted quests, one that is open, and one whose reward waits.
+fn watched(call: &str) -> (u16, String) {
+   if call != SCAN { return (200, r#"{"balance":1250}"#.to_owned()); }
+   let ends = |row: String| row.replace(r#""config":{"#, r#""config":{"expires_at":"1970-01-01T10:16:40Z","#);
+   let half = quest("half", "PLAY_ON_DESKTOP", 200, true)
+      .replace(r#""enrolled_at":"x""#, r#""enrolled_at":"x","progress":{"PLAY_ON_DESKTOP":{"value":100}}"#)
+      .replace(r#""config":{"#, r#""config":{"rewards_config":{"rewards":[{"orb_quantity":700}]},"#);
+   listed(&[ends(half), quest("open", "WATCH_VIDEO", 20, false), completed("won")])
+}
+
+#[test]
+fn view_only_is_the_default_and_sends_no_write() {
+   for key in ["autoEnroll", "tryToClaimReward"] { set(key, true); }
+   host::with(|h| h.settings.remove("viewOnly"));
+   host::with(|h| {
+      h.user = Some(11);
+      h.clock = 1_000_000;
+      h.server = Some(watched);
+   });
+   start();
+   elapse(700);
+   // One read at the start, then one every five minutes.
+   assert_eq!(sent(), ["1: GET /quests/@me", "301: GET /quests/@me", "601: GET /quests/@me"]);
+   assert!(running());
+   // No warning, and each notice once.
+   assert_eq!(host::with(|h| h.toasts.clone()), ["Reward waiting · won", "Ends within a day · half"]);
+   let status = status_text();
+   for line in ["View only", "REWARD WAITING\nwon", "ACCEPTED\nhalf · 50% · ends in 9h 49m · 🔮 700", "NOT ACCEPTED\nopen"] {
+      assert!(status.contains(line), "{line}: {status}");
+   }
+   let card = run_state().queue(|items| panel::card(items, true));
+   assert_eq!(card.title, "view only");
+   assert!(card.subtitle.starts_with("1 rewards · 1 accepted · 1 new\nreward · won\n50% · half · 9h 49m"), "{}", card.subtitle);
+}
+
+#[test]
+fn view_only_announces_a_completion_once_and_notify_silences_it() {
+   for notify in [true, false] {
+      stop();
+      host::with(|h| h.clock += 1_000_000);
+      set("viewOnly", true);
+      set("notify", notify);
+      sign_in(Some(11));
+      serve(|call| {
+         assert_eq!(call, SCAN);
+         listed(&[quest("v", "WATCH_VIDEO", 20, true)])
+      });
+      start();
+      elapse(1);
+      toasts();
+      serve(|_| listed(&[completed("v")]));
+      elapse(700);
+      let expected: &[&str] = if notify { &["Completed · v"] } else { &[] };
+      assert_eq!(toasts(), expected);
+   }
+}
+
+#[test]
+fn turning_view_only_on_stops_a_write_that_waits_and_the_run() {
+   begin(video);
+   elapse(10);
+   assert!(sent().iter().any(|call| call.contains("/video-progress")));
+   set("viewOnly", true);
+   let lease = traffic::Lease::current().unwrap();
+   assert!(matches!(host::run(quest::video(lease, "v", "WATCH_VIDEO", 9.0)), Err(traffic::Error::Cancelled)));
+   elapse(120);
+   assert!(sent().iter().all(|call| call.ends_with(SCAN)));
+   assert!(queued_ids().is_empty());
+   // Turning it off needs a new start, and that start warns.
+   set("viewOnly", false);
+   elapse(400);
+   assert!(sent().iter().all(|call| call.ends_with(SCAN)));
+   pause_quest("other");
+   host::with(|h| h.toasts.clear());
+   start();
+   elapse(10);
+   assert!(sent().iter().any(|call| call.contains("/video-progress")));
+   assert_eq!(host::with(|h| h.toasts.clone()), [commands::WARNING]);
+   assert!(paused("other", "other"));
+}
+
+#[test]
+fn view_only_leaves_the_badge_alone() {
+   host::with(|h| h.clock = 1_000_000);
+   set("viewOnly", true);
+   sign_in(Some(11));
+   serve(badge_server);
+   let reply = host::run(start_badge(1, badge::HOUR_MS));
+   assert!(reply.starts_with("Badge run started"), "{reply}");
+   sent();
+   elapse(30);
+   assert!(sent().iter().any(|call| call.contains("Post")));
+}
+
+fn status_reply() -> String {
+   let arguments = vec![Argument { name: "action".to_owned(), value: CommandValue::Text("status".to_owned()) }];
+   match host::run(dispatch_command(Hook::Command, arguments)) {
+      Outcome::Reply(text) => text,
+      _ => panic!("status sent no reply"),
+   }
+}
+
+#[test]
+fn status_reads_the_orb_balance_once_and_survives_a_failed_read() {
+   host::with(|h| h.clock = 1_000_000);
+   sign_in(Some(11));
+   serve(watched);
+   assert!(status_reply().ends_with("Orb balance: 1250"));
+   assert_eq!(sent(), ["0: GET /users/@me/virtual-currency/balance"]);
+   elapse(600);
+   assert!(sent().is_empty());
+   for server in [(|_| (200, r#"{"balance":-1}"#.to_owned())) as fn(&str) -> (u16, String),
+      |_| (200, r#"{"balance":null}"#.to_owned()), |_| (500, "secret".to_owned())]
+   {
+      serve(server);
+      let reply = status_reply();
+      assert!(reply.starts_with("Phoenix Quests") && reply.contains("Orb balance unavailable: "), "{reply}");
+      assert!(!reply.contains("secret"), "{reply}");
+      assert_eq!(sent().len(), 1);
+   }
+   sign_in(None);
+   assert!(status_reply().contains("Orb balance unavailable: no signed-in account"));
+   assert!(sent().is_empty());
+}
+
+fn two_of_one_game(call: &str) -> (u16, String) {
+   if call == SCAN {
+      let other = quest("other", "PLAY_ON_DESKTOP", 600, true).replace(r#""id":"123""#, r#""id":"456""#);
+      return listed(&[quest("a", "PLAY_ON_DESKTOP", 600, true), other, quest("b", "PLAY_ON_DESKTOP", 600, true)]);
+   }
+   let minute = i64::try_from(host::with(|h| h.clock) / 60_000).unwrap() - 16;
+   // Discord credits the first quest until it is done, then the second one.
+   if call.contains("/a/") { return progress("PLAY_ON_DESKTOP", (minute * 60).min(600), minute >= 10); }
+   progress("PLAY_ON_DESKTOP", ((minute - 10) * 60).clamp(0, 600), minute >= 20)
+}
+
+#[test]
+fn quests_of_one_game_share_a_slot_and_wait_without_an_error() {
+   begin(two_of_one_game);
+   elapse(300);
+   let posts = sent();
+   assert!(posts.iter().any(|call| call.contains("/a/")) && posts.iter().any(|call| call.contains("/b/")));
+   assert!(!posts.iter().any(|call| call.contains("/other/")), "{posts:?}");
+   elapse(600);
+   // The first quest ended, but the second still uses the session.
+   assert!(row("a", |item| item.is_some_and(|item| item.completed)));
+   assert!(row("b", |item| item.is_some_and(|item| !item.done && item.failures == 0)));
+   assert!(!sent().iter().any(|call| call.contains(r#""terminal":true"#)));
+   elapse(600);
+   assert!(row("b", |item| item.is_some_and(|item| item.completed)));
+   assert_eq!(sent().iter().filter(|call| call.contains(r#""terminal":true"#) && call.contains("/b/")).count(), 1);
+}
+
+#[test]
+fn a_game_that_earns_nothing_ends_after_five_attempts() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("a", "PLAY_ON_DESKTOP", 600, true), quest("b", "PLAY_ON_DESKTOP", 600, true)]);
+      }
+      progress("PLAY_ON_DESKTOP", 0, false)
+   });
+   elapse(900);
+   let posts = sent();
+   for id in ["a", "b"] {
+      // The first post opens the session, so it is not an attempt that failed.
+      assert_eq!(posts.iter().filter(|call| call.contains(&format!("/{id}/heartbeat"))).count(), MAX_FAILURES as usize + 1);
+      assert!(row(id, |item| item.is_some_and(|item| item.note.contains("did not confirm desktop play"))));
+   }
 }

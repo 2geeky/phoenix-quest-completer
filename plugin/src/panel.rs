@@ -13,6 +13,7 @@ pub(crate) fn status_text() -> String {
       if let Some(seconds) = run.eta_seconds { lines.push(format!("ETA: {}", estimate(seconds))); }
       return lines.join("\n");
    }
+   if run_state().watching.get() { return watch::status(); }
    run_state().queue(|items| {
       let queue = Queue::new(items);
       let stamp = now();
@@ -77,6 +78,7 @@ pub(crate) fn title() -> String {
       return format!("Phoenix Badge · {}", run.state.label());
    }
    let state = match run_state().engine.get() {
+      Engine::Running if run_state().watching.get() => "View only",
       Engine::Running => "Running",
       Engine::Paused(_) => "Paused",
       Engine::Stopped => "Stopped",
@@ -152,18 +154,28 @@ pub(crate) struct Lane<'a> {
 }
 
 impl Lane<'_> {
+   /// The sessions in flight. Quests of one game share one.
+   pub(crate) fn sessions(&self) -> usize {
+      self.held.iter().map(|active| active.session()).collect::<BTreeSet<_>>().len()
+   }
+
+   /// Quests of one game count one after another, which is the longest they take.
    pub(crate) fn duration(&self, limit: usize, stamp: u64) -> Option<u64> {
-      if self.held.len() > limit {
+      if self.sessions() > limit {
          return None;
       }
       let mut slots = vec![0u64; limit];
-      for (slot, active) in slots.iter_mut().zip(&self.held) {
-         *slot = remaining(active, stamp)?;
-      }
+      let mut places: BTreeMap<&str, usize> = BTreeMap::new();
       // Reserve held slots first, even when waiting entries come first in the queue.
+      for active in &self.held {
+         let next = places.len();
+         let slot = *places.entry(active.session()).or_insert(next);
+         slots[slot] = slots[slot].checked_add(remaining(active, stamp)?)?;
+      }
       for active in &self.waiting {
-         let slot = slots.iter_mut().min()?;
-         *slot = slot.checked_add(remaining(active, stamp)?)?;
+         let shortest = (0..limit).min_by_key(|slot| slots[*slot])?;
+         let slot = *places.entry(active.session()).or_insert(shortest);
+         slots[slot] = slots[slot].checked_add(remaining(active, stamp)?)?;
       }
       slots.into_iter().max()
    }
@@ -342,6 +354,7 @@ pub(crate) fn panel_view(active_list: &[Active]) -> Panel {
 pub(crate) fn card(active_list: &[Active], expanded: bool) -> Panel {
    let mut panel = match badge::snapshot() {
       Some(run) => badge_panel(&run),
+      None if run_state().watching.get() => watch::panel(expanded),
       None => queue_panel(active_list, expanded),
    };
    panel.title = panel.title.to_lowercase();
@@ -384,7 +397,7 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
    } else { None };
    if running() && total > 0 {
       title.push_str(&format!(" · 🍿 {}/{} · 🎮 {}/{}",
-         queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit));
+         queue.video.sessions(), queue.video_limit, queue.game.sessions(), queue.game_limit));
       if queue.orbs > 0 { title.push_str(&format!(" · 🔮 {}", queue.orbs)); }
    } else if matches!(run_state().engine.get(), Engine::Paused(_)) {
       queue.append_orbs(&mut title);
@@ -427,7 +440,7 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
 fn collapsed_panel(queue: &Queue, mut status: String, notices: &[String]) -> Panel {
    if running() {
       status.push_str(&format!(" 🍿{}/{} 🎮{}/{}",
-         queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit));
+         queue.video.sessions(), queue.video_limit, queue.game.sessions(), queue.game_limit));
    }
    if queue.orbs > 0 { status.push_str(&format!(" 🔮{}", queue.orbs)); }
    let mut buttons = panel_buttons(run_state().engine.get(), Some(false));
@@ -646,7 +659,7 @@ mod regression_tests {
          target: 120, app_id: None, kind, started: false, opened: false, progress: 0,
          next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
          earlier: false, claimed: false, unconfirmed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
-         claim_attempted: false, withheld: None,
+         claim_attempted: false, withheld: None, credited_at: None,
       }
    }
 
@@ -1017,7 +1030,8 @@ mod regression_tests {
       let line = slot_line(&task, now());
       assert!(line.starts_with("🍿 99% · "));
       assert!(line.contains("One Two 三四五六七八九十") && !line.contains(char::is_control));
-      let lane = Lane { held: vec![&task, &task], waiting: vec![] };
+      let other = Active { id: "other".to_owned(), ..task.clone() };
+      let lane = Lane { held: vec![&task, &other], waiting: vec![] };
       assert_eq!(lane.duration(1, now()), None);
    }
 

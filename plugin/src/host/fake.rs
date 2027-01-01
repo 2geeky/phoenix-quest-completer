@@ -51,7 +51,8 @@ pub struct State {
 impl Default for State {
    fn default() -> Self {
       Self {
-         settings: BTreeMap::new(),
+         // On by default in the plugin. Most tests are about running quests.
+         settings: [("viewOnly".to_owned(), settings::Value::Switch(false))].into(),
          // Not zero, which the plugin reads as "never".
          clock:   1_000,
          user:    None,

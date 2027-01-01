@@ -28,6 +28,7 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [state.rs](../plugin/src/state.rs) | `RunState`: the engine, queue, filters, account and scan state, and their transitions. | `quest`. |
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
+| [watch.rs](../plugin/src/watch.rs) | View only: reads the quest list, announces changes, and supplies the panel and status text. | `quest` and `state`. |
 | [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement heartbeats. | `quest` and `traffic`. |
 | [panel.rs](../plugin/src/panel.rs) | Panel content and status command text. Draws the docked card when the floating panel is refused. | `state`, `floating`, and host UI. |
 | [floating.rs](../plugin/src/floating.rs) | The floating panel: layout, in-place redraw, and the closed state. | `panel` and host UI. |
@@ -56,9 +57,13 @@ The queue is an in-memory vector of `Active` entries. Each entry holds the selec
 
 The [status panel](USAGE.md#status-panel) and status command share a read-only view of the queue. It groups supported entries by completion, failure, pause, held slot or waiting state. The scan flag distinguishes an active request from a scheduled scan and a failed scan.
 
-For timed tasks, the estimate uses the larger of remaining target seconds and the delay until the next scheduled update. Each lane reserves held slots first. Waiting tasks go to the earliest free slot in queue order. The slower lane determines the queue estimate. Unknown durations and over-capacity lanes suppress the total. The account enrollment deadline is independent of this estimate.
+For timed tasks, the estimate uses the larger of remaining target seconds and the delay until the next scheduled update. Each lane reserves held slots first. Quests of one game count one after another. Waiting tasks go to the earliest free slot in queue order. The slower lane determines the queue estimate. Unknown durations and over-capacity lanes suppress the total. The account enrollment deadline is independent of this estimate.
 
 Queue entries, pause filters, skipped quest IDs, and cached stream keys are transient. Enrollment cooldowns use persistent plugin storage under `enroll-after:<account>`. Settings use the host's settings storage. The plugin does not store a separate authentication token.
+
+## View only
+
+`viewOnly` is on by default. Such a run keeps the listed quests apart from the queue, so the scheduler has no work to start. The tick returns after the read, before claims and jobs, and the run does not finish by itself. It reads every five minutes. `traffic` also refuses every write under `/quests/` while the setting or the run is view only. It checks after pacing, so a write that waited when the setting was turned on never leaves. The setting takes effect at once when turned on, and with the next Start when turned off.
 
 ## Discovery and parsing
 
@@ -66,7 +71,7 @@ A scan fetches `GET /quests/@me`. The parser accepts a `quests` array in an obje
 
 The parser reads the quest name, enrollment and completion timestamps, Orb amounts, task targets, application IDs, progress values, and sealed traffic metadata. A task-specific application ID takes precedence over the quest application ID. A task that the plugin cannot run and that has no readable target is ignored.
 
-Each reward contributes its base quantity to one total and its boosted quantity to another. When the boosted quantity is absent or zero, that entry contributes its base amount to both. The panel and status command show only the base total from the existing scan. It makes no extra account requests to infer boost eligibility.
+Each reward contributes its base quantity to one total and its boosted quantity to another. When the boosted quantity is absent or zero, that entry contributes its base amount to both. The panel and status command show only the base total from the existing scan. They make no extra account requests to infer boost eligibility. The status command reads the Orb balance, once per command.
 
 A broken entry does not hide the others. An entry is unreadable when its ID, end time, completion time, claim time, task configuration or a task target cannot be read; it is not treated as a removed or unsupported quest. A quest with a readable task that the plugin cannot run is unsupported, which is a different thing.
 
@@ -74,7 +79,7 @@ Only the latest accepted list allows work. An unfinished row that the list no lo
 
 Incomplete quests with a recognized expired UTC timestamp are excluded. The expiry parser accepts `Z` and any `+HH:MM` or `-HH:MM` offset. An end date that cannot be read makes the entry unreadable, so it is not eligible. Tasks with a readable target that is not positive are excluded.
 
-Scans run approximately every 30 seconds while the engine is active. A scan can enroll eligible quests, retain terminal entries, update credited progress, and add new queue entries. Timing depends on request latency and pacing.
+Scans run approximately every 30 seconds while the engine is active, and every five minutes in view only. A scan can enroll eligible quests, retain terminal entries, update credited progress, and add new queue entries. Timing depends on request latency and pacing.
 
 ## Task selection
 
@@ -95,7 +100,7 @@ A quest can offer several tasks. `quest::pick` selects one in this order:
 
 ## Scheduler
 
-The engine has separate video and game lanes. Activity and achievement tasks share game lanes with desktop play. A started quest keeps its lane while waiting for its next request. Completion, failure, a per-quest pause or Stop frees the slot. A global pause preserves the slot assignment.
+The engine has separate video and game lanes. Activity and achievement tasks share game lanes with desktop play. Desktop play quests with the same application ID form one session and hold one slot together. A quest joins a running session without the startup spacing. A started quest keeps its lane while waiting for its next request. Completion, failure, a per-quest pause or Stop frees the slot. A global pause preserves the slot assignment.
 
 The engine polls ready jobs together through a small future join loop. Shared request pacing still applies across lanes. Initial starts in each lane are spaced by 45 seconds plus a bounded random delay. Later replacements use free slots without that startup spacing. The settings define concurrency limits, with engine-side clamping.
 
@@ -119,6 +124,7 @@ Cadences use the host clock and can be extended by pacing, rate limits, or a bus
 | `POST /quests/{id}/heartbeat` for desktop play | Report the selected application without a voice-channel key. | A completion timestamp in the response. The final terminal beat is best effort. |
 | `POST /quests/{id}/heartbeat` for activities | Report an application and channel-derived stream key. | Credited progress reaches the target, followed by a successful terminal heartbeat, and a readable completion timestamp (`completed_at`). |
 | `POST /quests/{id}/claim-reward` | Attempt a configured reward claim. | A claim timestamp. CAPTCHA fields are reported separately. |
+| `GET /users/@me/virtual-currency/balance` | Status command: read the Orb balance. | None. |
 | `GET /users/@me/channels` | Find a DM channel for an activity stream key. | None. |
 | `GET /users/@me/guilds` and `GET /guilds/{id}/channels` | Find a voice channel for an activity stream key. | None. |
 | `GET /users/@me?with_analytics_token=true` | Badge command: read the account's analytics token. | None. |
@@ -127,7 +133,7 @@ Cadences use the host clock and can be extended by pacing, rate limits, or a bus
 
 Video timestamps advance from credited progress and elapsed time. Within a run the timestamp never goes back and rises no faster than real time. A scan moves the position only when the server credit is above it. Only a readable server value counts as progress; a submitted timestamp is never shown as credit. Five answers in a row without higher progress end the task with a reason, at the usual posting pace. A scan that shows more server progress than before resets that count.
 
-Desktop play retains the greatest credited value. Repeated successful responses with no new credit count toward the failure limit. Reaching the numeric target without server completion does not mark the quest complete.
+Desktop play retains the greatest credited value. Repeated successful responses with no new credit count toward the failure limit, unless another quest of the same game got credit within the last two minutes. Discord can credit such quests in turns. The terminal heartbeat is sent only when no other quest of that game still runs. Reaching the numeric target without server completion does not mark the quest complete.
 
 Activities and activity achievements use a stream key built from an accessible DM or guild voice channel. The lookup can inspect up to 20 guilds. The first denied or failed read ends the walk, and only one walk runs at a time. It caches a key, the finding that no channel exists, or a permanent denial until the run stops. Desktop play does not use this key.
 

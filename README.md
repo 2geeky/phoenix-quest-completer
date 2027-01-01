@@ -13,9 +13,11 @@ A Rust plugin for [Sunbird](https://github.com/sunbird-tools/sunbird) on Discord
 
 ## First run
 
-1. Review enrollment, reward claims and the achievement fallback in **Settings**. All three are off by default.
+1. Leave **View only** on to follow your quests without sending any quest progress. It is on by default.
 2. Run `/phoenix preview` to see the panel for 15 seconds without sending quest progress.
-3. Run `/phoenix start` to scan eligible quests. Auto-start is off by default.
+3. Run `/phoenix start` to read your quest list. Auto-start is off by default.
+
+To run quests, turn **View only** off, review enrollment and reward claims in **Settings**, and start again. Automated questing can get your Quest access suspended. View only lowers that risk only while it is on.
 
 | Running | Paused |
 | :---: | :---: |
@@ -33,7 +35,7 @@ Closing the panel keeps the queue running. Use `/phoenix status` to reopen it. T
 
 | Goal | Command | Fields |
 | --- | --- | --- |
-| Check progress and failures | `/phoenix status` | None |
+| Check progress, failures and your Orb balance | `/phoenix status` | None |
 | Pause or resume the queue | `/phoenix pause` or `/phoenix resume` | Use `quest` to target an ID or part of a name. |
 | Clear the queue and pause filters | `/phoenix stop` | None |
 | Report Game Variety sessions | `/phoenix badge games:10` | `games` is required for this action. `hours` defaults to 1 per game. |
@@ -54,7 +56,7 @@ Game Variety is not a quest command. It reads your account's analytics token fro
 
 A sent heartbeat does not guarantee a finished quest or a reward.
 
-Desktop play, activities and activity achievements share up to three slots. A quest with several alternatives can finish through one supported task. See the [support table](docs/ARCHITECTURE.md#task-selection) for details.
+Desktop play, activities and activity achievements share up to three slots. Desktop play quests of the same game share one. A quest with several alternatives can finish through one supported task. See the [support table](docs/ARCHITECTURE.md#task-selection) for details.
 
 ## Before you switch accounts
 

@@ -67,6 +67,8 @@ pub struct Quest {
    pub completed:  bool,
    pub claimed:    bool,
    pub orbs:       Orbs,
+   /// What Discord calls the first reward.
+   pub reward:     Option<String>,
    /// Task targets and their application ids from `config.task_config_v2.tasks`.
    pub tasks:      Vec<Task>,
    /// `user_status.progress[key].value` for every task the server reports.
@@ -258,16 +260,20 @@ fn parse_quest(value: &Value) -> Option<Quest> {
       None => None,
    };
    let mut orbs = Orbs::default();
+   let mut reward = None;
    if let Some(rewards) = config
       .as_ref()
       .and_then(|config| either(config, "rewards_config", "rewardsConfig"))
       .and_then(|rewards| rewards.get("rewards"))
    {
-      for reward in rewards.items() {
+      for entry in rewards.items() {
          orbs.add(
-            quantity(&reward, "orb_quantity", "orbQuantity"),
-            quantity(&reward, "premium_orb_quantity", "premiumOrbQuantity"),
+            quantity(&entry, "orb_quantity", "orbQuantity"),
+            quantity(&entry, "premium_orb_quantity", "premiumOrbQuantity"),
          );
+         reward = reward.or_else(|| {
+            entry.get("messages")?.get("name")?.text().filter(|name| !name.is_empty())
+         });
       }
    }
    let tasks = tasks_of(config.as_ref(), app_id.as_deref())?;
@@ -295,6 +301,7 @@ fn parse_quest(value: &Value) -> Option<Quest> {
       completed,
       claimed,
       orbs,
+      reward,
       tasks,
       progress,
       sealed,
@@ -426,6 +433,20 @@ async fn list(lease: Lease, active: impl Fn() -> bool) -> Result<Listing, ReadEr
 /// Reads the signed-in user's quests.
 pub async fn fetch(lease: Lease, active: impl Fn() -> bool) -> Result<Listing, ReadError> {
    list(lease, active).await
+}
+
+/// The account's Orb balance, for the status command. One read, never repeated.
+pub async fn orb_balance() -> Result<i64, String> {
+   const ROUTE: &str = "/users/@me/virtual-currency/balance";
+   crate::notice_account();
+   let lease = Lease::current().ok_or("no signed-in account")?;
+   let response = traffic::get(lease, ROUTE.to_owned(), || true).await.map_err(|err| err.to_string())?;
+   if !lease.valid() { return Err(traffic::Error::Cancelled.to_string()); }
+   accepted(ROUTE, &response).map_err(|err| err.to_string())?
+      .get("balance")
+      .and_then(|balance| balance.integer())
+      .filter(|balance| *balance >= 0)
+      .ok_or_else(|| "Discord sent no readable number".to_owned())
 }
 
 /// A read-only summary of the current quest list, for `/orion debug`.
@@ -793,7 +814,7 @@ mod tests {
          h.settings.insert(key.into(), crate::sunbird::plugin::settings::Value::Switch(true));
       });
       let quest = quest::Quest { id: "q".into(), name: "Quest".into(), enrolled: true, completed: true,
-         claimed: false, orbs: quest::Orbs::default(), tasks: Vec::new(), progress: Vec::new(), sealed: None, expires: None };
+         claimed: false, orbs: quest::Orbs::default(), reward: None, tasks: Vec::new(), progress: Vec::new(), sealed: None, expires: None };
       let lease = Lease::current().unwrap();
       let _ = run(quest::fetch(lease, || true));
       let _ = run(quest::snapshot());
