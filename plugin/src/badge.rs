@@ -285,11 +285,19 @@ pub async fn tick() {
       clear();
       return;
    }
+   if traffic::suspended() {
+      with_run(serial, |run| {
+         run.state = State::Failed;
+         run.token.clear();
+         run.error = Some(traffic::Error::Restricted.to_string());
+      });
+      return;
+   }
    let Some(lease) = traffic::Lease::current() else { return; };
    let _held = InFlight::hold(account, &batch);
    let body = batch_body(&token, &batch, account, now());
    let result = traffic::send_once(lease, WriteMethod::Post, "/science", Some(body),
-      || with_run(serial, |run| run.state == State::Running) == Some(true)).await;
+      || !traffic::suspended() && with_run(serial, |run| run.state == State::Running) == Some(true)).await;
    let status = result.map(|response| response.status);
 
    if status.as_ref().is_ok_and(|status| (200..300).contains(status)) {

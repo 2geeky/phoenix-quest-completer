@@ -31,7 +31,8 @@ pub const ENDLESS: &str = "Discord sent a rate limit with no reachable end.";
 /// Why a request has no answer to act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-   /// Not sent: its lease or its caller's check ended while it waited.
+   /// Its lease or its caller's check ended: nothing was sent, or the answer
+   /// to a read came after its run and was dropped.
    Cancelled,
    /// Not sent: Discord has suspended quests on the account.
    Restricted,
@@ -46,7 +47,7 @@ pub enum Error {
 impl fmt::Display for Error {
    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
       match *self {
-         Self::Cancelled => out.write_str("the request was cancelled before it was sent"),
+         Self::Cancelled => out.write_str("the request was cancelled before its result could be used"),
          Self::Restricted => out.write_str("Discord has suspended quests on this account"),
          Self::SignedOut => out.write_str("Discord rejected the session (HTTP 401)"),
          Self::Limited(u64::MAX) => out.write_str(ENDLESS),
@@ -78,8 +79,17 @@ impl Lease {
       self.account
    }
 
+   /// Whether a request may be sent under this lease.
    pub fn valid(self) -> bool {
-      crate::host::runtime::current_user() == Some(self.account) && run_state().run() == self.run
+      crate::host::runtime::current_user() == Some(self.account) && self.holds()
+   }
+
+   /// Whether the answer to a sent request still belongs here. An account that
+   /// is missing for a moment keeps the run, so only a new run or another
+   /// account ends it.
+   pub fn holds(self) -> bool {
+      crate::host::runtime::current_user().is_none_or(|user| user == self.account)
+         && run_state().run() == self.run
    }
 }
 
@@ -172,7 +182,7 @@ fn signed_in(lease: Lease, response: &Response) -> Result<(), Error> {
    if response.status != 401 {
       return Ok(());
    }
-   if lease.valid() {
+   if lease.holds() {
       crate::halt("Discord rejected the session (HTTP 401). Sign in again, then start the queue.");
    }
    Err(Error::SignedOut)
@@ -186,7 +196,7 @@ pub async fn get(lease: Lease, path: String, active: impl Fn() -> bool) -> Resul
    ready()?;
    let response = discord::get(path.clone()).await;
    // An answer for an ended run reports nothing. A limit it carries still holds.
-   let stale = !lease.valid();
+   let stale = !lease.holds();
    let response = response.map_err(|_| if stale { Error::Cancelled } else { Error::Lost })?;
    if response.status == 429 {
       let limited = limit(lease, &path, &response);
@@ -301,6 +311,37 @@ mod tests {
    #[test]
    fn global_limit_on_enrollment_holds_every_write() {
       assert!(waited("/quests/a/enroll", "/quests/b/heartbeat", true) >= 3_500_000);
+   }
+
+   fn rejected(path: &str, body: &str) -> Error {
+      host::with(|host| host.user = Some(7));
+      limit(Lease::current().unwrap(), path, &Response { status: 429, body: body.to_owned() })
+   }
+
+   #[test]
+   fn an_unusable_retry_after_waits_the_default_and_a_fraction_rounds_up() {
+      for (body, wait) in [
+         (r#"{"retry_after":-5}"#, DEFAULT_COOLDOWN_MS),
+         (r#"{"retry_after":0}"#, DEFAULT_COOLDOWN_MS),
+         (r#"{"retry_after":"soon"}"#, DEFAULT_COOLDOWN_MS),
+         ("{}", DEFAULT_COOLDOWN_MS),
+         ("not json", DEFAULT_COOLDOWN_MS),
+         (r#"{"retry_after":1.5}"#, 1_500),
+         (r#"{"retry_after":0.0001}"#, 1),
+      ] {
+         assert_eq!(rejected("/quests/a/heartbeat", body), Error::Limited(now() + wait), "{body}");
+         BLOCKED_UNTIL.set(0);
+      }
+   }
+
+   #[test]
+   fn the_longer_of_two_overlapping_limits_wins() {
+      for (first, second) in [(600, 5), (5, 600)] {
+         BLOCKED_UNTIL.set(0);
+         rejected("/quests/a/heartbeat", &format!(r#"{{"retry_after":{first}}}"#));
+         rejected("/quests/b/heartbeat", &format!(r#"{{"retry_after":{second}}}"#));
+         assert_eq!(blocked_ms(), 600_000);
+      }
    }
 
    #[test]

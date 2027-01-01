@@ -185,6 +185,12 @@ pub(crate) async fn start_badge(requested: usize) -> String {
    }
 }
 
+pub(crate) fn on_setting_pressed(key: &str) {
+   if key == "preview" {
+      preview();
+   }
+}
+
 pub(crate) fn on_ui_event(tag: Hook, event: ui_handler::Event) {
    if tag == Hook::Window && matches!(event, ui_handler::Event::Dismissed) {
       floating::dismissed();

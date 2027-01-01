@@ -178,8 +178,9 @@ pub(crate) fn expiry_ms(text: &str) -> Option<u64> {
    (((days * 24 + hour) * 60 * 60 + minute * 60 + second) * 1_000 + millis).checked_add_signed(-offset)
 }
 
-/// The tasks under `config`, or `None` when the task list or a target cannot be
-/// read. A task with a target of zero or less asks for nothing and is left out.
+/// The tasks under `config`, or `None` when the task list, or the target of a
+/// task the engine runs, cannot be read. Another task without a readable target,
+/// or one with a target of zero or less, asks for nothing and is left out.
 fn tasks_of(config: Option<&Value>, app_id: Option<&str>) -> Option<Vec<Task>> {
    let Some(config) = config.filter(|config| non_null(config)) else { return Some(Vec::new()); };
    if !matches!(config.kind(), JsonKind::Object) { return None; }
@@ -190,7 +191,11 @@ fn tasks_of(config: Option<&Value>, app_id: Option<&str>) -> Option<Vec<Task>> {
    if !matches!(tasks.kind(), JsonKind::Object) { return None; }
    let mut found = Vec::new();
    for (key, task) in tasks.entries() {
-      let target = task.get("target").and_then(|target| target.integer())?;
+      let target = match task.get("target").and_then(|target| target.integer()) {
+         Some(target) => target,
+         None if runs(&key) => return None,
+         None => continue,
+      };
       let task_app = task
          .get("applications")
          .and_then(|apps| apps.items().first().and_then(|app| app.get("id")))
@@ -462,37 +467,46 @@ pub fn pick(quest: &Quest) -> Option<Task> {
       .filter(|task| !blocked(&task.key) && task.target > 0)
       .cloned()
       .collect::<Vec<_>>();
-   candidate(
-      &tasks,
-      |key| key == "ACHIEVEMENT_IN_ACTIVITY",
-      Kind::Achievement,
-   )
-   .or_else(|| candidate(&tasks, |key| key == "PLAY_ACTIVITY", Kind::Activity))
-   .or_else(|| candidate(&tasks, |key| key == "WATCH_VIDEO", Kind::Video))
-   .or_else(|| {
-      candidate(
-         &tasks,
-         |key| key == "WATCH_VIDEO_ON_MOBILE",
-         Kind::Video,
-      )
-   })
-   .or_else(|| candidate(&tasks, |key| key.contains("VIDEO"), Kind::Video))
-   .or_else(|| {
-      candidate(&tasks, |key| key == "PLAY_ON_DESKTOP", Kind::Game)
-   })
-   .or_else(|| candidate(&tasks, |key| key.starts_with("PLAY"), Kind::Unsupported))
-   .or_else(|| {
-      candidate(&tasks, |key| key.starts_with("STREAM"), Kind::Stream)
-   })
-   .or_else(|| {
-      candidate(&tasks, |key| key.contains("ACTIVITY"), Kind::Activity)
-   })
-   .or_else(|| {
+   preferred(&tasks).or_else(|| {
       quest
          .tasks
          .iter()
          .find(|task| blocked(&task.key))
          .cloned()
+   })
+}
+
+/// Whether the engine has a way to run a task with this key.
+fn runs(key: &str) -> bool {
+   let task = Task { key: key.to_owned(), target: 1, app_id: None, kind: Kind::Unsupported };
+   !blocked(key) && preferred(&[task]).is_some_and(|task| !crate::is_unsupported(task.kind))
+}
+
+fn preferred(tasks: &[Task]) -> Option<Task> {
+   candidate(
+      tasks,
+      |key| key == "ACHIEVEMENT_IN_ACTIVITY",
+      Kind::Achievement,
+   )
+   .or_else(|| candidate(tasks, |key| key == "PLAY_ACTIVITY", Kind::Activity))
+   .or_else(|| candidate(tasks, |key| key == "WATCH_VIDEO", Kind::Video))
+   .or_else(|| {
+      candidate(
+         tasks,
+         |key| key == "WATCH_VIDEO_ON_MOBILE",
+         Kind::Video,
+      )
+   })
+   .or_else(|| candidate(tasks, |key| key.contains("VIDEO"), Kind::Video))
+   .or_else(|| {
+      candidate(tasks, |key| key == "PLAY_ON_DESKTOP", Kind::Game)
+   })
+   .or_else(|| candidate(tasks, |key| key.starts_with("PLAY"), Kind::Unsupported))
+   .or_else(|| {
+      candidate(tasks, |key| key.starts_with("STREAM"), Kind::Stream)
+   })
+   .or_else(|| {
+      candidate(tasks, |key| key.contains("ACTIVITY"), Kind::Activity)
    })
 }
 

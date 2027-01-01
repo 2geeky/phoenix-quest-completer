@@ -96,7 +96,7 @@ pub(crate) fn apply_heartbeat_progress(next: &mut Active, active: &Active, value
 /// paused while the request was on its way, so it is not posted again. A stop
 /// has already emptied the queue.
 fn confirm_completed(active: &Active, lease: traffic::Lease, notify: bool) {
-   if !lease.valid() { return; }
+   if !lease.holds() { return; }
    let newly = run_state().queue_mut(|items| {
       let Some(item) = items.iter_mut().find(|item| item.id == active.id && !item.completed) else {
          return false;
@@ -114,7 +114,7 @@ fn confirm_completed(active: &Active, lease: traffic::Lease, notify: bool) {
 /// The final write is not proof and is not sent again. The next scan reports
 /// what Discord recorded.
 fn await_confirmation(active: &Active, lease: traffic::Lease) {
-   if !lease.valid() { return; }
+   if !lease.holds() { return; }
    run_state().queue_mut(|items| {
       if let Some(item) = items.iter_mut().find(|item| item.id == active.id && !item.completed) {
          item.done = true;
@@ -148,9 +148,22 @@ pub(crate) fn expired(active: &Active, stamp: u64) -> bool {
    !active.completed && active.expires.is_some_and(|expires| expires <= stamp)
 }
 
+/// Whether desktop play may send for this quest now.
 pub(crate) fn game_active(id: &str, account: u64) -> bool {
-   tick_active()
-      && current_user() == Some(account)
+   current_user() == Some(account) && playing(id)
+}
+
+/// Whether an answer that settled nothing still changes its task. While the
+/// account is missing only a refusal does; any other such answer is dropped, so
+/// it costs the task no failure.
+fn follows(lease: traffic::Lease, result: &Result<quest::Progress, traffic::Error>) -> bool {
+   lease.holds()
+      && run_state().tick_current()
+      && (current_user().is_some() || matches!(result, Ok(progress) if denied(progress.status)))
+}
+
+fn playing(id: &str) -> bool {
+   run_state().tick_current()
       && run_state().queue(|items| {
          items.iter().any(|item| item.id == id && item.started && item.workable(now()))
       })
@@ -176,7 +189,7 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
    }
    let response = quest::play(lease, &active.id, &active.key, app_id, false).await;
    let notify = options.notify;
-   if !game_active(&active.id, account) {
+   if !follows(lease, &response) || !playing(&active.id) {
       settle(&active, lease, notify, false, &response);
       return;
    }
@@ -236,7 +249,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          #[expect(clippy::cast_precision_loss, reason = "a video target is a few thousand seconds")]
          let last = timestamp >= active.target as f64;
          if settle(&active, lease, options.notify, last, &result) { return; }
-         if !tick_active() || paused(&active.id, &active.name)
+         if !follows(lease, &result) || paused(&active.id, &active.name)
             || !run_state().queue(|items| items.iter().any(|item| item.id == active.id && item.started))
          {
             return;
@@ -294,7 +307,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          )
          .await;
          if settle(&active, lease, options.notify, terminal, &result) { return; }
-         if !tick_active() || paused(&active.id, &active.name) { return; }
+         if !follows(lease, &result) || paused(&active.id, &active.name) { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
@@ -328,7 +341,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
                return;
             },
             Err(err) => {
-               achievement_fallback(&active, &err.to_string());
+               achievement_fallback(&active, &format!("channel lookup failed: {err}"));
                return;
             },
          };
@@ -346,7 +359,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          )
          .await;
          if settle(&active, lease, options.notify, terminal, &result) { return; }
-         if !tick_active() || paused(&active.id, &active.name) { return; }
+         if !follows(lease, &result) || paused(&active.id, &active.name) { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();

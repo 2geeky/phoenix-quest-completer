@@ -174,6 +174,9 @@ pub(crate) struct RunState {
    /// Name or ID filters of the quests the user paused.
    paused:                  RefCell<Vec<String>>,
    skipped:                 RefCell<Vec<String>>,
+   /// Unfinished rows that left the queue in this run, so that one that returns
+   /// goes on from where it was.
+   departed:                RefCell<Vec<Active>>,
    stream_key:              RefCell<Option<Result<String, quest::ReadError>>>,
    pub(crate) scan:         Cell<Scan>,
    /// Quest list reads that failed in a row. A rate limit is not one.
@@ -230,6 +233,21 @@ impl RunState {
       self.skipped.borrow_mut().push(id);
    }
 
+   /// Keeps a row that the list no longer allows, as one released from its slot.
+   pub(crate) fn depart(&self, mut row: Active, stamp: u64) {
+      row.pause_slot(stamp);
+      let mut departed = self.departed.borrow_mut();
+      departed.retain(|kept| kept.id != row.id);
+      departed.push(row);
+   }
+
+   /// What the run knew of a quest when it left the queue.
+   pub(crate) fn recall(&self, id: &str) -> Option<Active> {
+      let mut departed = self.departed.borrow_mut();
+      let at = departed.iter().position(|kept| kept.id == id)?;
+      Some(departed.remove(at))
+   }
+
    pub(crate) fn set_skipped(&self, ids: Vec<String>) {
       self.skipped.replace(ids);
    }
@@ -247,10 +265,17 @@ impl RunState {
       self.run.get()
    }
 
+   /// Whether the current tick may still send.
    pub(crate) fn tick_active(&self) -> bool {
+      current_user().is_some() && self.tick_current()
+   }
+
+   /// Whether the current tick may still record an answer. A missing account
+   /// keeps the run, so only another account stops this.
+   pub(crate) fn tick_current(&self) -> bool {
       self.engine.get() == Engine::Running
          && self.ticking.get() == self.generation.get()
-         && self.account.get().is_some_and(|owner| current_user() == Some(owner))
+         && self.account.get().is_some_and(|owner| current_user().is_none_or(|user| user == owner))
    }
 
    pub(crate) fn begin_tick(&self) {
@@ -274,6 +299,7 @@ impl RunState {
          Engine::Finished => {
             self.set_queue(Vec::new());
             self.set_skipped(Vec::new());
+            self.departed.borrow_mut().clear();
             self.set_stream_key(None);
          },
          Engine::Stopped => {},
@@ -326,6 +352,7 @@ impl RunState {
       self.set_queue(Vec::new());
       self.set_paused(Vec::new());
       self.set_skipped(Vec::new());
+      self.departed.borrow_mut().clear();
       self.set_stream_key(None);
       self.scan.set(Scan::Idle);
       self.held.set(Held::Nothing);
@@ -402,7 +429,7 @@ pub(crate) fn store(active: Active) {
 }
 
 pub(crate) fn done(id: &str, note: &str, completed: bool) {
-   if !tick_active() { return; }
+   if !run_state().tick_current() { return; }
    let mut newly_failed = false;
    let mut failed_name = String::new();
    run_state().queue_mut(|active_list| {

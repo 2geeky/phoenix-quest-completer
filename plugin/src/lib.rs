@@ -438,10 +438,7 @@ impl Plugin for PhoenixQuests {
    /// The debug shell's `POST /plugins/phoenix-quests/press` reaches this; with
    /// `preview` it shows the card for 15 seconds without running a quest.
    async fn setting_pressed(key: String) {
-      if key != "preview" {
-         return;
-      }
-      preview();
+      on_setting_pressed(&key);
    }
 }
 

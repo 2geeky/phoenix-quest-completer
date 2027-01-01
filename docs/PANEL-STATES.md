@@ -52,9 +52,10 @@ video rows. The progress count covers only this run.
 | Last scan failed | `retrying  · 0/9` | pause | none |
 | Paused | `paused  · 3/9 · 700 left 🔮` | stop, resume | none |
 | All rows settled, end not yet confirmed | `confirming  · 9/9` | pause | none |
-| Only quests held by a pause filter are left to enroll | `waiting` | pause | none |
+| Only quests held by a pause filter are left, queued or still to enroll | `waiting` | pause | none |
 | Signups held with nothing else to run | `blocked` | pause | none |
 | Account suspended from quests | `blocked` | none | none |
+| Rate limit with no reachable end | `blocked` | none | none |
 | All done | `completed  · 9/9` | none | none |
 | Ended with failures | `queue ended  · 8/9 · 1 failed` | none | none |
 

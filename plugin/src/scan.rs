@@ -2,7 +2,7 @@ use crate::*;
 
 /// Why a scan was not accepted.
 pub(crate) enum Missed {
-   /// The request was cancelled before it was sent.
+   /// The request was cancelled, so its result is not used.
    Skipped,
    /// Discord asked to wait, which is not a failure.
    Limited,
@@ -48,7 +48,8 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
          && let Some(task) = quest::pick(quest)
          && !is_unsupported(task.kind)
       {
-         active_list.push(row(quest, task, index, stamp));
+         let new = row(quest, task, index, stamp);
+         active_list.push(run_state().recall(&quest.id).filter(|old| old.same_task(&new)).unwrap_or(new));
       }
    }
    quests.retain(|quest| !repeated.contains(&quest.id));
@@ -124,13 +125,13 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
          }
          let response = quest::enroll(lease, quest, options.verbose).await;
          let accepted = response.as_ref().is_ok_and(|response| (200..300).contains(&response.status));
-         // A refused or lost signup may have been received, so it is not sent again.
-         if !accepted && lease.valid()
+         // A sent signup may have been received, so a run sends one per quest.
+         if lease.holds()
             && !matches!(response, Err(traffic::Error::Limited(_) | traffic::Error::Cancelled))
          {
             run_state().skip(quest.id.clone());
          }
-         if matches!(response, Err(traffic::Error::Limited(u64::MAX))) && lease.valid() {
+         if matches!(response, Err(traffic::Error::Limited(u64::MAX))) && lease.holds() {
             let reason = "Discord sent an enrollment limit with no reachable end. This run signs up no more quests.";
             log(Level::Warn, reason);
             run_state().signups_stopped.set(Some(reason));
@@ -156,9 +157,10 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
 
       listed.push(quest.id.clone());
       let mut next = row(quest, task, index, stamp);
-      // The same task goes on from where it is. Another one starts anew.
-      if let Some(at) = existing {
-         let old = &active_list[at];
+      // The same task goes on from where it is, also one that left the list and
+      // came back. Another one starts anew.
+      let old = existing.map(|at| active_list[at].clone()).or_else(|| run_state().recall(&quest.id));
+      if let Some(old) = old {
          // A claim is never sent twice for one quest.
          next.claim_attempted = old.claim_attempted;
          if !old.same_task(&next) && old.claim_attempted {
@@ -187,9 +189,10 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
             }
             next = kept;
          }
-         active_list[at] = next;
-      } else {
-         active_list.push(next);
+      }
+      match existing {
+         Some(at) => active_list[at] = next,
+         None => active_list.push(next),
       }
    }
 
@@ -207,6 +210,7 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
       } else if item.done {
          "no longer in the quest list"
       } else {
+         run_state().depart(item.clone(), stamp);
          return false;
       };
       item.withheld = Some(reason);
@@ -346,7 +350,7 @@ pub(crate) async fn claim_done() {
       }
       // The claim was sent, so its answer is kept also when the queue was
       // paused meanwhile. It is not sent again.
-      if !lease.valid() { return; }
+      if !lease.holds() { return; }
       let record = |note: String| run_state().queue_mut(|active_list| {
          if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
             item.note = note;
