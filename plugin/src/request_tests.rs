@@ -231,7 +231,7 @@ fn badge_run_fetches_once_and_posts_batches() {
    });
    stop();
    sent();
-   host::run(start_badge(20));
+   host::run(start_badge(20, badge::HOUR_MS));
    elapse(60);
    // Batch bodies carry random ids; the route and the time are the contract.
    let got: Vec<_> = sent()
@@ -603,7 +603,7 @@ fn stopping_a_loading_badge_run_fetches_no_catalog() {
    });
    stop();
    sent();
-   host::run(start_badge(20));
+   host::run(start_badge(20, badge::HOUR_MS));
    assert_eq!(sent_to("games.json"), Vec::<String>::new());
 }
 
@@ -1108,7 +1108,7 @@ fn writes_queued_across_an_account_change_never_leave() {
          h.server = Some(server);
       });
       if case == "badge" {
-         host::run(start_badge(1));
+         host::run(start_badge(1, badge::HOUR_MS));
       } else {
          set(case, true);
          start();
@@ -1174,7 +1174,7 @@ fn a_signed_out_badge_request_ends_the_run() {
          h.server = Some(server);
       });
       let shown = banners();
-      host::run(start_badge(1));
+      host::run(start_badge(1, badge::HOUR_MS));
       elapse(5);
       assert_eq!(banners(), shown + 1, "{case}");
       assert!(!badge::present(), "{case}");
@@ -1674,7 +1674,7 @@ fn logs_alerts_and_toasts_hold_no_server_or_user_text() {
          (200, r#"[{"id":"1","name":"MARKGAME","executables":[{"os":"win32","name":"MARKEXE.exe"}]}]"#.to_owned()),
       ]);
    });
-   host::run(start_badge(1));
+   host::run(start_badge(1, badge::HOUR_MS));
    elapse(5);
    assert!(badge::snapshot().is_some_and(|run| run.state == badge::State::Failed));
    let (logs, shown) = host::with(|h| {
@@ -1698,7 +1698,7 @@ fn badge_of_eleven() {
          (200, r#"[{"id":"1","name":"g","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned()),
       ]);
    });
-   host::run(start_badge(1));
+   host::run(start_badge(1, badge::HOUR_MS));
    assert!(badge::present());
    sent();
 }
@@ -2378,7 +2378,7 @@ fn a_badge_answer_after_stop_updates_only_the_senders_history() {
       (200, r#"{"analytics_token":"first"}"#.to_owned()),
       (200, r#"[{"id":"1","name":"G","executables":[{"os":"win32","name":"g.exe"}]},{"id":"2","name":"H","executables":[{"os":"win32","name":"h.exe"}]}]"#.to_owned()),
    ]));
-   host::run(badge::start(1)).unwrap();
+   host::run(badge::start(1, badge::HOUR_MS)).unwrap();
    for status in [204, 500] {
       let before = crate::progress::load(11);
       host::with(|h| {
@@ -2399,7 +2399,7 @@ fn a_badge_answer_after_stop_updates_only_the_senders_history() {
       assert!(host::poll(post.as_mut()).is_ready());
       assert_eq!(crate::progress::load(11).len(), before.len() + usize::from(status == 204), "{status}");
       assert!(crate::progress::load(22).is_empty());
-      host::run(badge::start(1)).unwrap();
+      host::run(badge::start(1, badge::HOUR_MS)).unwrap();
       let run = badge::snapshot().unwrap();
       assert_eq!((run.number, run.failed, run.state), (0, 0, badge::State::Running), "{status}");
       assert!(run.error.is_none() && run.advice.is_none(), "{status}");
@@ -2810,7 +2810,7 @@ fn kept() -> (bool, usize, bool, bool) {
 fn a_failed_badge_start_leaves_the_run_as_it_was() {
    finished_summary();
    serve(|_| (403, "{}".to_owned()));
-   let reply = host::run(start_badge(1));
+   let reply = host::run(start_badge(1, badge::HOUR_MS));
    assert!(reply.starts_with("Badge:"), "{reply}");
    assert_eq!(kept(), (true, 1, true, true));
    assert!(!badge::present());
@@ -2830,7 +2830,7 @@ fn badge_server(call: &str) -> (u16, String) {
 fn a_badge_that_starts_keeps_the_pause_filters() {
    finished_summary();
    serve(badge_server);
-   let reply = host::run(start_badge(1));
+   let reply = host::run(start_badge(1, badge::HOUR_MS));
    assert!(reply.starts_with("Badge run started"), "{reply}");
    assert_eq!(kept(), (false, 0, true, false));
 }
@@ -2839,11 +2839,11 @@ fn a_badge_that_starts_keeps_the_pause_filters() {
 fn a_failed_badge_start_keeps_a_finished_badge() {
    sign_in(Some(11));
    serve(badge_server);
-   host::run(start_badge(1));
+   host::run(start_badge(1, badge::HOUR_MS));
    elapse(5);
    assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Completed));
    serve(|_| (403, "{}".to_owned()));
-   host::run(start_badge(1));
+   host::run(start_badge(1, badge::HOUR_MS));
    assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Completed));
 }
 
@@ -2885,7 +2885,7 @@ fn an_account_missing_when_badge_loading_ends_does_not_fail_the_badge() {
       if call.contains("games.json") { sign_in(None); }
       badge_server(call)
    });
-   let reply = host::run(start_badge(1));
+   let reply = host::run(start_badge(1, badge::HOUR_MS));
    assert!(reply.starts_with("Badge run started"), "{reply}");
    sign_in(Some(11));
    assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Running));
@@ -2895,13 +2895,13 @@ fn an_account_missing_when_badge_loading_ends_does_not_fail_the_badge() {
 fn a_new_badge_does_not_repeat_a_batch_still_in_flight() {
    sign_in(Some(11));
    serve(badge_server);
-   host::run(start_badge(1));
+   host::run(start_badge(1, badge::HOUR_MS));
    host::with(|h| h.held = true);
    let mut post = std::pin::pin!(badge::tick());
    assert!(host::poll(post.as_mut()).is_pending());
    stop();
    host::with(|h| h.held = false);
-   host::run(start_badge(1));
+   host::run(start_badge(1, badge::HOUR_MS));
    assert!(host::poll(post.as_mut()).is_ready());
    elapse(5);
    let batches = sent_to("/science");
@@ -2946,7 +2946,7 @@ fn types_and_badge_first_after_a_switch_use_the_new_account() {
       serve(badge_server);
       sign_in(Some(22));
       if badge_first {
-         host::run(start_badge(1));
+         host::run(start_badge(1, badge::HOUR_MS));
          assert!(badge::snapshot().is_some_and(|run| run.state == badge::State::Running));
          elapse(5);
          assert!(!crate::progress::load(22).is_empty());
@@ -3148,7 +3148,7 @@ fn a_badge_token_read_that_was_sent_is_not_reported_as_unsent() {
       sign_in(Some(11));
       host::with(|h| h.clock += 1_000_000);
       serve(server);
-      let reply = host::run(start_badge(1));
+      let reply = host::run(start_badge(1, badge::HOUR_MS));
       assert!(reply.contains(told), "{reply}");
    }
 }
@@ -3240,7 +3240,7 @@ fn a_global_limit_refuses_the_badge_command_without_a_request() {
    elapse(2);
    stop();
    sent();
-   let reply = host::run(start_badge(1));
+   let reply = host::run(start_badge(1, badge::HOUR_MS));
    assert!(reply.contains("rate limit"), "{reply}");
    assert_eq!(sent(), Vec::<String>::new());
    assert!(!badge::present());
@@ -3258,4 +3258,133 @@ fn a_rate_limited_terminal_heartbeat_is_sent_again_after_the_limit() {
    elapse(60);
    assert_eq!(sent_to(r#""terminal":true"#).len(), 2);
    row("a", |item| assert!(item.is_some_and(|item| item.completed)));
+}
+
+#[test]
+fn badge_shortcut_and_both_action_aliases_use_the_same_sessions() {
+   for (tag, hours, duration) in [
+      (Hook::Badge, None, 3_600_000),
+      (Hook::Command, Some(0.5), 1_800_000),
+      (Hook::Badge, Some(24.0), 86_400_000),
+   ] {
+      host::with(|h| {
+         h.user = Some(7);
+         h.storage.clear();
+         h.clock = 100_000_000;
+         h.replies.extend([
+            (200, r#"{"analytics_token":"test"}"#.into()),
+            (200, r#"[{"id":"7","name":"Example","executables":[{"os":"win32","name":"game.exe"}]}]"#.into()),
+            (204, String::new()),
+         ]);
+      });
+      let mut args = vec![Argument { name: "games".into(), value: CommandValue::Integer(1) }];
+      if tag == Hook::Command {
+         args.push(Argument { name: "action".into(), value: CommandValue::Text("badge".into()) });
+      }
+      if let Some(hours) = hours {
+         args.push(Argument { name: "hours".into(), value: CommandValue::Number(hours) });
+      }
+      assert!(matches!(host::run(dispatch_command(tag, args)), Outcome::Reply(text) if text.contains("started")));
+      host::run(turn());
+      let calls = sent();
+      assert_eq!(calls.len(), 3);
+      let body = calls[2].split_once(" /science ").unwrap().1;
+      let body: serde_json::Value = serde_json::from_str(body).unwrap();
+      assert_eq!(body["events"][2]["properties"]["duration_tracked_ms"], duration);
+      assert_eq!(badge::snapshot().unwrap().state, badge::State::Completed);
+      stop();
+   }
+}
+
+#[test]
+fn invalid_hours_start_no_requests() {
+   for value in [0.0, -0.5, 24.01, f64::NAN] {
+      let args = vec![
+         Argument { name: "games".into(), value: CommandValue::Integer(10) },
+         Argument { name: "hours".into(), value: CommandValue::Number(value) },
+      ];
+      assert!(matches!(host::run(dispatch_command(Hook::Badge, args)), Outcome::Reply(text) if text.contains("hours")));
+   }
+   assert!(sent().is_empty());
+}
+
+/// Half an hour per game, so a lost duration shows.
+const HALF_HOUR: u64 = badge::HOUR_MS / 2;
+
+fn durations(batch: &str) -> Vec<u64> {
+   let body = batch.split_once(" /science ").unwrap().1;
+   let body: serde_json::Value = serde_json::from_str(body).unwrap();
+   body["events"].as_array().unwrap().iter()
+      .filter(|event| event["properties"]["final_heartbeat"] == true)
+      .map(|event| event["properties"]["duration_tracked_ms"].as_u64().unwrap())
+      .collect()
+}
+
+fn timed_badge() {
+   sign_in(Some(11));
+   host::with(|h| h.clock = 1_000_000);
+   serve(badge_server);
+   let reply = host::run(start_badge(1, HALF_HOUR));
+   assert!(reply.starts_with("Badge run started"), "{reply}");
+   sent();
+}
+
+#[test]
+fn a_timed_badge_sends_nothing_for_another_account() {
+   timed_badge();
+   sign_in(Some(22));
+   elapse(5);
+   assert_eq!(sent_to("/science"), Vec::<String>::new());
+   assert!(!badge::present());
+}
+
+#[test]
+fn a_timed_badge_stops_at_a_signed_out_answer() {
+   timed_badge();
+   serve(|_| (401, "{}".to_owned()));
+   let shown = banners();
+   elapse(60);
+   assert_eq!(sent_to("/science").len(), 1);
+   assert_eq!(banners(), shown + 1);
+   assert!(!badge::present());
+}
+
+#[test]
+fn a_timed_badge_resends_the_same_events_only_after_the_limit() {
+   timed_badge();
+   serve(|call| {
+      if sent_to("/science").len() == 1 { return (429, r#"{"retry_after":30}"#.to_owned()); }
+      badge_server(call)
+   });
+   elapse(29);
+   assert_eq!(sent_to("/science").len(), 1);
+   elapse(5);
+   let batches = sent_to("/science");
+   assert_eq!(batches.len(), 2, "{batches:?}");
+   let body = |batch: &String| batch.split_once(" /science ").map(|parts| parts.1.to_owned());
+   assert_eq!(body(&batches[0]), body(&batches[1]));
+   assert_eq!(durations(&batches[1]), [HALF_HOUR]);
+   assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Completed));
+}
+
+/// The catalog holds two games. With the only other one saved, the held game is
+/// not used to fill the second slot either.
+#[test]
+fn a_timed_badge_never_picks_a_batch_still_in_flight() {
+   timed_badge();
+   host::with(|h| h.held = true);
+   let mut post = std::pin::pin!(badge::tick());
+   assert!(host::poll(post.as_mut()).is_pending());
+   stop();
+   host::with(|h| h.held = false);
+   crate::progress::save(11, &[2]).unwrap();
+   let reply = host::run(start_badge(2, HALF_HOUR));
+   assert!(reply.contains("only 1 eligible"), "{reply}");
+   assert!(host::run(start_badge(1, HALF_HOUR)).starts_with("Badge run started"));
+   assert!(host::poll(post.as_mut()).is_ready());
+   elapse(5);
+   let batches = sent_to("/science");
+   assert_eq!(batches.len(), 2, "{batches:?}");
+   assert!(batches[1].contains(r#""game_id":"2""#) && !batches[1].contains(r#""game_id":"1""#), "{batches:?}");
+   assert_eq!(durations(&batches[1]), [HALF_HOUR]);
 }

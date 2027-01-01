@@ -877,6 +877,24 @@ mod regression_tests {
    }
 
    #[test]
+   fn explicit_start_restores_the_expanded_panel_but_updates_keep_it_in_place() {
+      host::with(|host| host.user = Some(7));
+      run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
+      for count in 1..=2 {
+         let action = Argument { name: "action".into(), value: CommandValue::Text("start".into()) };
+         host::run(dispatch_command(Hook::Command, vec![action]));
+         draw_panel();
+         assert!(float().is_some());
+         host::with(|host| {
+            assert_eq!(host.float_opens.len(), count);
+            let panel = host.float_opens.last().unwrap();
+            assert!(!panel.minimized);
+            assert_eq!(panel.at, Some((500.0, 360.0)));
+         });
+      }
+   }
+
+   #[test]
    fn floating_panel_follows_the_run() {
       host::with(|host| host.user = Some(11));
       let mut video = pending("One", quest::Kind::Video, 120, true);

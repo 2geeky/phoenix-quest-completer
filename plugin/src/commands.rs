@@ -26,7 +26,10 @@ pub(crate) fn start() {
    match run_state().start(now()) {
       Some(true) => DETAILS.set(true),
       Some(false) => {},
-      None => return,
+      None => {
+         draw_panel();
+         return;
+      },
    }
    PREVIEW_UNTIL.set(0);
    draw_panel();
@@ -162,14 +165,14 @@ pub(crate) async fn quest_types() -> Result<String, String> {
    Ok(if summary.is_empty() { "0 unsupported quests".to_owned() } else { summary })
 }
 
-pub(crate) async fn start_badge(requested: usize) -> String {
+pub(crate) async fn start_badge(requested: usize, duration_ms: u64) -> String {
    floating::reopen();
    notice_account();
    if !matches!(run_state().engine.get(), Engine::Stopped | Engine::Finished) || badge::active() {
       return "Stop or close the current run before starting the badge".to_owned();
    }
    run_state().auto_start.set(false);
-   let result = badge::start(requested).await;
+   let result = badge::start(requested, duration_ms).await;
    // Only a badge that started replaces the queue run. The pause filters are
    // the user's and stay, as they do for Start.
    if result.is_ok() {
@@ -242,7 +245,7 @@ mod tests {
             (204, String::new()),
          ].into();
       });
-      run(badge::start(1)).unwrap();
+      run(badge::start(1, badge::HOUR_MS)).unwrap();
       run(badge::tick());
    }
 

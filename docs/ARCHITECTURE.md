@@ -2,7 +2,7 @@
 
 Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI.
 
-The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` and `/phoenix` commands, and the settings and panel handlers.
+The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion`, `/phoenix` and `/badge` commands, and the settings and panel handlers.
 
 ## System boundaries
 
@@ -40,9 +40,9 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules a deferred callback. With auto-start on, the engine starts at load if the host already reports an account. Otherwise it waits for the first account and starts once. A Start or Stop before then ends the wait.
+Initialization declares `/orion`, `/phoenix` and `/badge`, attempts to create the docked card, reads settings, and schedules a deferred callback. With auto-start on, the engine starts at load if the host already reports an account. Otherwise it waits for the first account and starts once. A Start or Stop before then ends the wait.
 
-The callback runs a one-second loop. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
+The callback normally waits one second between turns. During a Game Variety run it processes one batch per turn and waits 300 ms between batches. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
 
 `RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped, except a claim answer: while the account and run are still the same, its result is recorded even after a pause, and the claim is not sent again. A separate run number rises on Stop and on a new run, but not on Pause. A request holds a lease of the account and run number. A request whose lease is no longer valid is not sent, and its answer cannot halt or change a later run. A diagnostic read returns as cancelled then, whatever the answer. A restriction it carries is still recorded. Quest suspensions are kept per account. Logs name no quest, account, channel or server message.
 
@@ -123,7 +123,7 @@ Cadences use the host clock and can be extended by pacing, rate limits, or a bus
 | `GET /users/@me/guilds` and `GET /guilds/{id}/channels` | Find a voice channel for an activity stream key. | None. |
 | `GET /users/@me?with_analytics_token=true` | Badge command: read the account's analytics token. | None. |
 | `GET https://cdn.discordapp.com/detectables/games.json` | Badge command: download the public game catalog, without account credentials. | None. |
-| `POST /science` | Badge command: send synthetic game launch and play events. | A successful HTTP status. |
+| `POST /science` | Badge command: send synthetic game launch and play events. | HTTP 204. |
 
 Video timestamps advance from credited progress and elapsed time. Within a run the timestamp never goes back and rises no faster than real time. A scan moves the position only when the server credit is above it. Only a readable server value counts as progress; a submitted timestamp is never shown as credit. Five answers in a row without higher progress end the task with a reason, at the usual posting pace. A scan that shows more server progress than before resets that count.
 
@@ -137,9 +137,9 @@ HTTP 400, 403, 404 or 410 on a task request ends that task. HTTP 409 and server 
 
 ### Pacing and retries
 
-All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-1,800 ms apart. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
+All Discord writes reserve a shared slot through `traffic`. Quest writes reserve 1,200 to 1,800 ms. Game Variety writes reserve 300 ms. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
 
-Every write uses `send_once`: one attempt, with the lease and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 sets a deadline from `retry_after`, or 60 seconds without a usable value, and the longest deadline wins. No request waits for it: requests return at once as limited, the scheduler and the badge loop do nothing until it ends, and Stop does not clear it. A limit with no reachable end stops the run, and a later Start is refused with that reason. On an enrollment alone, it only stops signups for that run, and other quests go on. A run stays open while a rate-limited claim is still to be sent. An account suspended from quests sends no badge batch either. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. Its deadline is kept per account in memory and in storage, so a failed save does not lose it.
+Every write uses `send_once`: one attempt, with the lease and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 sets a deadline from `retry_after`, or 60 seconds without a usable value, and the longest deadline wins. No request waits for it: requests return at once as limited, the scheduler and the badge loop do nothing until it ends, and Stop does not clear it. A `/science` limit holds for at least one second. A limit with no reachable end stops the run, and a later Start is refused with that reason. On an enrollment alone, it only stops signups for that run, and other quests go on. A run stays open while a rate-limited claim is still to be sent. An account suspended from quests sends no badge batch either. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. Its deadline is kept per account in memory and in storage, so a failed save does not lose it.
 
 Only short pacing slots sleep. A run sends at most one enrollment per quest: any answered or lost enrollment other than a rate limit marks the quest as skipped. A rate-limited one is sent again after the limit.
 
@@ -148,6 +148,12 @@ Only short pacing slots sleep. A run sends at most one enrollment per quest: any
 A 401 from Discord on a request with a valid lease stops the run, clears the queue, shows one alert and keeps the reason for `/phoenix status`. Only an explicit Start resumes, and it scans first. A 401 from a third party does not do this.
 
 A failed or rate-limited quest list read, or a response of the wrong shape, ends the tick. Claims and quest work wait until a later scan is accepted, including after Pause and Resume. Five failed reads in a row stop the run with a reason. A rate limit is not counted as a failure, and neither is a request that the plugin dropped itself.
+
+## Game Variety
+
+[badge.rs](../plugin/src/badge.rs) selects games with Windows executables from the public Discord catalog. It runs separately from the quest queue. [events.rs](../plugin/src/badge/events.rs) builds three events per game. Each run has one client heartbeat ID and one launch signature. Each game has a separate session ID. Sequence numbers continue across batches.
+
+Only HTTP 204 advances the saved account history. A batch is sent again only after HTTP 429, with the same event IDs and timestamps, at most three times in total. Any other answer, including a server error or a lost response, ends the run. A batch that is still unanswered is not picked again. The server can acknowledge a batch without granting a badge.
 
 ## Stop and account changes
 
@@ -169,11 +175,11 @@ The `achievementBypass` setting is still listed and defaults to off. It has no e
 
 The manifest requests three grants:
 
-- `discord_write` permits enrollment, progress and claim writes.
-- `http` supports the badge helper's download of the public game catalog.
+- `discord_write` permits enrollment, quest progress, claims and Game Variety reports.
+- `http` fetches the public game catalog.
 - `gateway` remains granted for compatibility with existing plugin permissions. The plugin does not read user settings through it.
 
-The host owns Discord authentication. The plugin has no telemetry service of its own. The `/phoenix badge` command does send data to Discord's analytics: it reads the account's analytics token, downloads the game catalog and posts synthetic launch and play events to `/science`. Diagnostics can include quest names and task keys. Review and redact diagnostics before sharing them.
+The host owns Discord authentication. The plugin has no telemetry service of its own. Game Variety does send data to Discord's analytics: it holds the account's analytics token in memory and posts synthetic launch and play events to `/science`. It stores acknowledged game IDs locally by account. Diagnostics can include quest names and task keys. Review and redact diagnostics before sharing them.
 
 ## Build boundaries
 

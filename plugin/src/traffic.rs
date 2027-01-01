@@ -21,8 +21,9 @@ use crate::host::{
 };
 use crate::{cooldown, host::log::Level, log, run_state};
 
-/// Every request reserves a globally spaced slot by 1200 to 1800 ms.
 const PACE_MS: u64 = 1_200;
+/// Badge batches are spaced closer than the quest writes.
+pub const SCIENCE_PACE_MS: u64 = 300;
 const PACE_JITTER_MS: u64 = 600;
 /// A malformed rate-limit body still gets a conservative pause.
 const DEFAULT_COOLDOWN_MS: u64 = 60_000;
@@ -147,10 +148,15 @@ fn cooldown_ms(seconds: f64) -> u64 {
 /// Waits for this caller's reserved slot and reserves the next one, so
 /// concurrent tasks are spaced instead of waking together and bursting. Only
 /// these short slots are slept; a rate limit returns at once.
-async fn pace() -> Result<(), Error> {
+async fn pace(path: &str) -> Result<(), Error> {
    ready()?;
    let scheduled = NEXT.get().max(now());
-   NEXT.set(scheduled + wobble(PACE_MS, PACE_JITTER_MS, 7));
+   let interval = if path == "/science" {
+      SCIENCE_PACE_MS
+   } else {
+      wobble(PACE_MS, PACE_JITTER_MS, 7)
+   };
+   NEXT.set(scheduled + interval);
    let delay = scheduled.saturating_sub(now());
    if delay > 0 {
       sleep(u32::try_from(delay).unwrap_or(u32::MAX)).await;
@@ -220,7 +226,7 @@ pub async fn send_once(
    body: Option<String>,
    active: impl Fn() -> bool,
 ) -> Result<Response, Error> {
-   pace().await?;
+   pace(path).await?;
    if !lease.valid() || !active() {
       return Err(Error::Cancelled);
    }
@@ -243,10 +249,14 @@ pub async fn send_once(
 /// account: unless Discord calls the limit global, it must not hold claims or
 /// progress for the quests already enrolled. The longest deadline wins.
 fn limit(lease: Lease, path: &str, response: &Response) -> Error {
-   let wait = Value::parse(&response.body)
+   let mut wait = Value::parse(&response.body)
       .and_then(|body| body.get("retry_after"))
       .and_then(|value| value.number())
       .map_or(DEFAULT_COOLDOWN_MS, cooldown_ms);
+   // Badge batches never come back within a second of a refusal.
+   if path == "/science" {
+      wait = wait.max(1_000);
+   }
    let until = now().saturating_add(wait);
    let enroll = path.ends_with("/enroll");
    // A deadline the clock cannot hold is not saved: it would outlast every run.
