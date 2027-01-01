@@ -558,7 +558,7 @@ pub async fn enroll(lease: Lease, quest: &Quest, verbose: bool) -> Result<Respon
          let options = crate::Options::load();
          crate::tick_active()
             && !crate::paused(&quest.id, &quest.name)
-            && options.auto_enroll
+            && options.enrolls()
             && !(options.orb_quests_only && !quest.orbs.any())
       },
    )

@@ -5,7 +5,7 @@ A Rust plugin for [Sunbird](https://github.com/sunbird-tools/sunbird) on Discord
 [Install](docs/INSTALL.md) · [Commands and settings](docs/USAGE.md) · [Panel controls](docs/PANEL-STATES.md) · [Build from source](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md)
 
 > [!WARNING]
-> The plugin automates activity on your signed-in Discord account. Game Variety reports synthetic play sessions without launching games. These actions may violate Discord's rules and put your account at risk. Only install a build you trust.
+> The plugin automates activity on your signed-in Discord account. Game Variety reports synthetic play sessions without launching games. Discord's Inauthentic Engagement policy forbids faked Quest completion. Discord detects it, sends warnings and suspends Quest access. No version of this plugin prevents that, and its limits and pauses do not make it safe. Only install a build you trust.
 
 ## Install
 

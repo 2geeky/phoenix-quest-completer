@@ -11,6 +11,11 @@ pub(crate) fn start() {
       draw_panel();
       return;
    }
+   if traffic::suspended() {
+      alert("Phoenix Quests did not start", "Discord has suspended quests on this account.");
+      draw_panel();
+      return;
+   }
    if badge::active() {
       badge::resume();
       draw_panel();
@@ -39,6 +44,11 @@ pub(crate) fn start() {
 /// yet; the loop then starts on the first turn that sees one.
 pub(crate) fn auto_start() {
    if current_user().is_some() {
+      run_state().auto_start.set(false);
+      if traffic::manual_only() {
+         toast("Start on load is off for this account because Discord suspended its quests.");
+         return;
+      }
       start();
    } else {
       run_state().auto_start.set(true);
@@ -240,6 +250,7 @@ mod tests {
          h.user = Some(7);
          h.clock = 10_000_000;
          h.replies = [
+            (200, r#"{"quests":[]}"#.to_owned()),
             (200, r#"{"analytics_token":"token"}"#.to_owned()),
             (200, r#"[{"id":"1","name":"Game","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned()),
             (204, String::new()),

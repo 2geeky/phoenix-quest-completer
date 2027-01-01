@@ -188,6 +188,10 @@ pub fn requested_games(value: i64) -> Result<usize, String> {
 
 async fn prepare(serial: u64, lease: traffic::Lease, requested: usize) -> Result<(String, Vec<Game>), String> {
    let account = lease.account();
+   // The quest list is where Discord names a suspension. A badge starts only
+   // after an answer without one.
+   crate::quest::fetch(lease, || with_run(serial, |_| ()).is_some()).await
+      .map_err(|error| format!("quest access could not be confirmed: {error}"))?;
    let token = analytics_token(serial, lease).await?;
    if with_run(serial, |_| ()).is_none() || crate::host::runtime::current_user().is_some_and(|user| user != account) {
       return Err("the badge run ended while it was loading".to_owned());
@@ -393,12 +397,13 @@ mod tests {
    /// Queues the token and catalog answers, then starts a run.
    fn begin(requested: usize) -> impl std::future::Future<Output = Result<(), String>> {
       host::with(|h| {
-         h.replies = [(200, r#"{"analytics_token":"token"}"#.to_owned()),
+         h.replies = [(200, r#"{"quests":[]}"#.to_owned()),
+            (200, r#"{"analytics_token":"token"}"#.to_owned()),
             (200, CATALOG.with_borrow(Clone::clone))].into();
       });
       start(requested, HOUR_MS)
    }
-   /// Statuses for the writes that follow the two loading answers.
+   /// Statuses for the writes that follow the three loading answers.
    fn answer(codes: &[u16]) {
       host::with(|h| h.replies.extend(codes.iter().map(|code| (*code, String::new()))));
    }

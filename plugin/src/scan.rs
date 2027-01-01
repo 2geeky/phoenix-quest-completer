@@ -44,7 +44,7 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
       if repeated.contains(&quest.id) && !active_list.iter().any(|item| item.id == quest.id)
          && !quest.claimed && !paused(&quest.id, &quest.name)
          && !(options.orb_quests_only && !quest.orbs.any())
-         && (quest.enrolled || !quest.completed && options.auto_enroll && !skipped(&quest.id))
+         && (quest.enrolled || !quest.completed && options.enrolls() && !skipped(&quest.id))
          && let Some(task) = quest::pick(quest)
          && !is_unsupported(task.kind)
       {
@@ -110,12 +110,12 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
       if held {
          // A filter holds the run open only over work the run would otherwise do.
          filtered |= !quest.completed && !unsupported
-            && (quest.enrolled || options.auto_enroll && !skipped(&quest.id));
+            && (quest.enrolled || options.enrolls() && !skipped(&quest.id));
          // A paused row follows the list. A quest not queued yet stays out.
          if existing.is_none() { continue; }
       }
       // A skipped quest is never enrolled again, but runs if the server lists it as enrolled.
-      else if !unsupported && !enrolled && !quest.completed && options.auto_enroll && !skipped(&quest.id) {
+      else if !unsupported && !enrolled && !quest.completed && options.enrolls() && !skipped(&quest.id) {
          // Discord's enroll route is one shared bucket. A 429 answers for every
          // quest, so wait out its `retry_after` without holding up the scan or
          // the quests already enrolled.

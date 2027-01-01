@@ -101,25 +101,51 @@ thread_local! {
    static NEXT: Cell<u64> = const { Cell::new(0) };
    /// A 429 pauses requests that already reserved a slot as well as new ones.
    static BLOCKED_UNTIL: Cell<u64> = const { Cell::new(0) };
-   /// The accounts Discord restricted from quests, and until when.
-   static SUSPENDED: RefCell<BTreeMap<u64, u64>> = const { RefCell::new(BTreeMap::new()) };
+   /// What is known of each account's quest restrictions, read from storage once.
+   static RESTRICTIONS: RefCell<BTreeMap<u64, Restriction>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+#[derive(Clone, Copy, Default)]
+struct Restriction {
+   until: u64,
+   /// Discord restricted this account at some point. This never clears.
+   seen:  bool,
+}
+
+fn restriction_key(account: u64) -> String {
+   format!("quests-suspended-until:{account}")
+}
+
+fn restriction(account: u64) -> Restriction {
+   RESTRICTIONS.with_borrow_mut(|accounts| *accounts.entry(account).or_insert_with(|| {
+      crate::host::storage::get(&restriction_key(account)).map_or_else(Restriction::default, |stored| {
+         // An end that was never readable is asked for again after a reload.
+         let until = stored.parse().ok().filter(|until| *until != u64::MAX).unwrap_or(0);
+         Restriction { until, seen: true }
+      })
+   }))
 }
 
 /// Ends quest traffic for `account` until the `until` epoch millisecond.
 pub fn suspend(account: u64, until: u64) {
    // A late or shorter answer never lifts a restriction.
-   SUSPENDED.with_borrow_mut(|accounts| {
-      let end = accounts.entry(account).or_default();
-      *end = (*end).max(until);
-   });
+   let until = until.max(restriction(account).until);
+   RESTRICTIONS.with_borrow_mut(|accounts| accounts.insert(account, Restriction { until, seen: true }));
+   if crate::host::storage::set(&restriction_key(account), &until.to_string()).is_err() {
+      crate::log_info("could not save the quest suspension; it holds until the plugin reloads");
+   }
 }
 
 /// Whether the signed-in account is still restricted from quests.
 pub fn suspended() -> bool {
    let current = crate::host::runtime::current_user();
-   current.is_some_and(|account| {
-      SUSPENDED.with_borrow(|accounts| accounts.get(&account).is_some_and(|until| now() < *until))
-   })
+   current.is_some_and(|account| now() < restriction(account).until)
+}
+
+/// Whether Discord ever restricted the signed-in account from quests. Nothing
+/// starts or enrolls on its own for it again, also after the restriction ends.
+pub fn manual_only() -> bool {
+   crate::host::runtime::current_user().is_some_and(|account| restriction(account).seen)
 }
 
 /// Checked after pacing, so a write queued before the restriction never leaves.

@@ -137,14 +137,14 @@ struct Options {
    #[setting(
       key = "autoStart",
       title = "Start on load",
-      description = "Run the engine as soon as the plugin loads",
+      description = "Run the engine as soon as the plugin loads. Stays off for an account whose quests Discord suspended",
       default = false
    )]
    auto_start:          bool,
    #[setting(
       key = "autoEnroll",
       title = "Enroll quests",
-      description = "Accept quests before running them",
+      description = "Accept quests before running them. Stays off for an account whose quests Discord suspended",
       default = false
    )]
    auto_enroll:         bool,
@@ -213,6 +213,13 @@ struct Options {
    notify:              bool,
 }
 
+impl Options {
+   /// Whether the plugin may accept quests. A suspension ends that for good.
+   fn enrolls(&self) -> bool {
+      self.auto_enroll && !traffic::manual_only()
+   }
+}
+
 fn log(level: Level, text: &str) {
    write(level, &format!("phoenix-quests: {text}"));
 }
@@ -225,7 +232,7 @@ pub(crate) fn log_info(text: &str) {
 async fn turn() {
    notice_account();
    if run_state().auto_start.get() && current_user().is_some() {
-      start();
+      auto_start();
    }
    if badge::present() {
       badge::tick().await;
@@ -340,7 +347,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.7",
+   version: "0.3.8",
    min_sunbird: "2026.12.19.2012",
    author: "2geeky (Rust fork)",
    platform: "desktop",

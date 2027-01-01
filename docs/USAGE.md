@@ -47,13 +47,14 @@ Stop or close the current run first. Run `/badge games:100` to report one hour f
 
 The plugin does the following:
 
-1. Reads the analytics token of your account from Discord.
-2. Downloads the public game catalog from Discord's CDN.
-3. Posts synthetic events to Discord's `/science` analytics endpoint, up to 50 games per request, with at least 300 ms between batches. No game runs. This may violate Discord's rules and put your account at risk.
+1. Reads your quest list. The badge does not start if Discord reports a suspension or the read fails.
+2. Reads the analytics token of your account from Discord.
+3. Downloads the public game catalog from Discord's CDN.
+4. Posts synthetic events to Discord's `/science` analytics endpoint, up to 50 games per request, with at least 300 ms between batches. No game runs. This may violate Discord's rules and put your account at risk.
 
 The plugin does not wait for the reported play time to pass. Rate limits can extend the run.
 
-A badge that starts replaces a finished or stopped queue and keeps the pause filters. A refused or failed start changes nothing.
+A badge that starts replaces a finished or stopped queue and keeps the pause filters. A refused or failed start changes nothing, unless Discord reports a suspension, which stops the run.
 
 Use **Pause**, **Resume** or **Stop** on the panel. Run `/phoenix status` for details. The counter shows sessions in batches that returned HTTP 204. **Completed** means Discord acknowledged all batches. It does not confirm that Discord awarded a badge.
 
@@ -71,8 +72,8 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 
 | Setting | Storage key | Default | Behavior |
 | --- | --- | --- | --- |
-| Start on load | `autoStart` | `false` | Starts the engine when the plugin loads, or when the host first reports an account. |
-| Enroll quests | `autoEnroll` | `false` | Accepts eligible quests during a scan. |
+| Start on load | `autoStart` | `false` | Starts the engine when the plugin loads, or when the host first reports an account. Ignored for an account whose quests Discord has suspended, also after the suspension ends. |
+| Enroll quests | `autoEnroll` | `false` | Accepts eligible quests during a scan. Ignored for an account whose quests Discord has suspended, also after the suspension ends. |
 | Orb quests only | `orbQuestsOnly` | `false` | Filters out quests without an Orb reward. |
 | Random Delay | `randomDelay` | `15` seconds | Maximum extra delay added to initial parallel starts. Values are clamped to 0-3600 seconds. |
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Clamped to 1-3. |
@@ -121,7 +122,7 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | Symptom | Meaning and next step |
 | --- | --- |
 | Nothing is queued | Check `/phoenix debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
-| Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue stops and sends no more quest requests until the end time. Without a readable end time, restart Sunbird to check again. |
+| Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue and the badge stop, and neither starts until the end time, also after a restart. Without a readable end time, restart Sunbird to check again. |
 | Signed out, HTTP 401 | Discord rejected the session. The queue stops, clears and sends no more requests. Explicit commands such as `types`, `debug` and `badge` still send theirs. Sign in again, then run `/phoenix start`. `/phoenix status` shows the reason. |
 | Last scan failed, or 5 failures in a row | Claims and quest progress wait until a quest list is read, also after a rate limit. After 5 failed reads in a row the queue stops. Start it again once Discord answers. Rate limits do not count. |
 | Waiting for confirmation | Discord did not confirm the last request of a quest. It is not sent again, and the quest counts as neither failed nor completed. The plugin reads the quest list once. Check the quest in Discord. |

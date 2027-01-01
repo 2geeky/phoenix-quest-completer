@@ -224,6 +224,9 @@ fn badge_run_fetches_once_and_posts_batches() {
             .collect();
          return (200, format!("[{}]", games.join(",")));
       }
+      if call == SCAN {
+         return listed(&[]);
+      }
       if call.starts_with("GET /users/@me?") {
          return (200, r#"{"analytics_token":"t"}"#.to_owned());
       }
@@ -239,6 +242,7 @@ fn badge_run_fetches_once_and_posts_batches() {
       .map(|line| line.split(" {").next().unwrap_or_default().to_owned())
       .collect();
    assert_eq!(got, [
+      r#"0: GET /quests/@me"#,
       r#"0: GET /users/@me?with_analytics_token=true"#,
       r#"0: Method::Get https://cdn.discordapp.com/detectables/games.json"#,
       r#"1: WriteMethod::Post /science"#,
@@ -595,6 +599,9 @@ fn an_expired_quest_gets_no_more_progress() {
 #[test]
 fn stopping_a_loading_badge_run_fetches_no_catalog() {
    begin(|call| {
+      if call == SCAN {
+         return listed(&[]);
+      }
       if call.starts_with("GET /users/@me?") {
          stop();
          return (200, r#"{"analytics_token":"t"}"#.to_owned());
@@ -1092,6 +1099,7 @@ fn writes_queued_across_an_account_change_never_leave() {
    fn claim(_: &str) -> (u16, String) { two_rewards() }
    fn enrollment(_: &str) -> (u16, String) { listed(&[quest("v", "WATCH_VIDEO", 20, false)]) }
    fn badge_batch(call: &str) -> (u16, String) {
+      if call == SCAN { return listed(&[]); }
       if call.contains("games.json") {
          return (200, r#"[{"id":"1","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned());
       }
@@ -1161,6 +1169,9 @@ fn a_signed_out_badge_request_ends_the_run() {
    fn on_write(call: &str) -> (u16, String) {
       if call.contains("games.json") {
          return (200, r#"[{"id":"1","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned());
+      }
+      if call == SCAN {
+         return listed(&[]);
       }
       if call.starts_with("GET /users/@me?") {
          return (200, r#"{"analytics_token":"t"}"#.to_owned());
@@ -1670,6 +1681,7 @@ fn logs_alerts_and_toasts_hold_no_server_or_user_text() {
    host::with(|h| {
       h.server = Some(|_| (403, r#"{"message":"MARKTEXT"}"#.to_owned()));
       h.replies.extend([
+         (200, r#"{"quests":[]}"#.to_owned()),
          (200, r#"{"analytics_token":"MARKTOKEN"}"#.to_owned()),
          (200, r#"[{"id":"1","name":"MARKGAME","executables":[{"os":"win32","name":"MARKEXE.exe"}]}]"#.to_owned()),
       ]);
@@ -1694,6 +1706,7 @@ fn badge_of_eleven() {
    host::with(|h| {
       h.clock = 1_000_000;
       h.replies.extend([
+         (200, r#"{"quests":[]}"#.to_owned()),
          (200, r#"{"analytics_token":"t"}"#.to_owned()),
          (200, r#"[{"id":"1","name":"g","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned()),
       ]);
@@ -2375,6 +2388,7 @@ fn a_start_after_an_endless_limit_names_the_limit() {
 fn a_badge_answer_after_stop_updates_only_the_senders_history() {
    sign_in(Some(11));
    host::with(|h| h.replies.extend([
+      (200, r#"{"quests":[]}"#.to_owned()),
       (200, r#"{"analytics_token":"first"}"#.to_owned()),
       (200, r#"[{"id":"1","name":"G","executables":[{"os":"win32","name":"g.exe"}]},{"id":"2","name":"H","executables":[{"os":"win32","name":"h.exe"}]}]"#.to_owned()),
    ]));
@@ -2391,6 +2405,7 @@ fn a_badge_answer_after_stop_updates_only_the_senders_history() {
       host::with(|h| {
          h.held = false;
          h.replies.extend([
+            (200, r#"{"quests":[]}"#.to_owned()),
             (200, r#"{"analytics_token":"next"}"#.to_owned()),
             (200, r#"[{"id":"3","name":"I","executables":[{"os":"win32","name":"i.exe"}]}]"#.to_owned()),
          ]);
@@ -2819,6 +2834,9 @@ fn a_failed_badge_start_leaves_the_run_as_it_was() {
 fn badge_server(call: &str) -> (u16, String) {
    if call.contains("games.json") {
       return (200, r#"[{"id":"1","name":"g","executables":[{"os":"win32","name":"g.exe"}]},{"id":"2","name":"h","executables":[{"os":"win32","name":"h.exe"}]}]"#.to_owned());
+   }
+   if call == SCAN {
+      return listed(&[]);
    }
    if call.starts_with("GET /users/@me?") {
       return (200, r#"{"analytics_token":"t"}"#.to_owned());
@@ -3272,6 +3290,7 @@ fn badge_shortcut_and_both_action_aliases_use_the_same_sessions() {
          h.storage.clear();
          h.clock = 100_000_000;
          h.replies.extend([
+            (200, r#"{"quests":[]}"#.to_owned()),
             (200, r#"{"analytics_token":"test"}"#.into()),
             (200, r#"[{"id":"7","name":"Example","executables":[{"os":"win32","name":"game.exe"}]}]"#.into()),
             (204, String::new()),
@@ -3287,8 +3306,9 @@ fn badge_shortcut_and_both_action_aliases_use_the_same_sessions() {
       assert!(matches!(host::run(dispatch_command(tag, args)), Outcome::Reply(text) if text.contains("started")));
       host::run(turn());
       let calls = sent();
-      assert_eq!(calls.len(), 3);
-      let body = calls[2].split_once(" /science ").unwrap().1;
+      assert_eq!(calls.len(), 4);
+      assert!(calls[0].ends_with(SCAN));
+      let body = calls[3].split_once(" /science ").unwrap().1;
       let body: serde_json::Value = serde_json::from_str(body).unwrap();
       assert_eq!(body["events"][2]["properties"]["duration_tracked_ms"], duration);
       assert_eq!(badge::snapshot().unwrap().state, badge::State::Completed);
@@ -3387,4 +3407,89 @@ fn a_timed_badge_never_picks_a_batch_still_in_flight() {
    assert_eq!(batches.len(), 2, "{batches:?}");
    assert!(batches[1].contains(r#""game_id":"2""#) && !batches[1].contains(r#""game_id":"1""#), "{batches:?}");
    assert_eq!(durations(&batches[1]), [HALF_HOUR]);
+}
+
+const SUSPENDED_LIST: &str = r#"{"quests":[],"quest_access_suspended_until":"2099-01-01T00:00:00+00:00"}"#;
+
+/// Runs `check` as after a reload: only storage and the clock are kept.
+fn after_reload(check: fn()) {
+   let (storage, clock) = host::with(|h| (h.storage.clone(), h.clock));
+   std::thread::spawn(move || {
+      host::with(|h| (h.storage, h.clock) = (storage, clock));
+      sign_in(Some(11));
+      check();
+   }).join().unwrap();
+}
+
+#[test]
+fn a_suspension_survives_a_reload_and_refuses_every_start() {
+   sign_in(Some(11));
+   traffic::suspend(11, 4_000_000_000_000);
+   after_reload(|| {
+      serve(|_| (200, "{}".to_owned()));
+      start();
+      assert!(!running());
+      auto_start();
+      assert!(!running());
+      let reply = host::run(start_badge(1, badge::HOUR_MS));
+      assert!(reply.contains("suspended"), "{reply}");
+      elapse(30);
+      assert_eq!(sent(), Vec::<String>::new());
+   });
+}
+
+#[test]
+fn after_a_suspension_ends_only_a_manual_start_runs_and_nothing_enrolls() {
+   sign_in(Some(11));
+   traffic::suspend(11, 1);
+   after_reload(|| {
+      host::with(|h| h.clock = 1_000_000);
+      serve(|call| if call == SCAN {
+         listed(&[quest("u", "WATCH_VIDEO", 20, false)])
+      } else {
+         (200, "{}".to_owned())
+      });
+      set("autoEnroll", true);
+      auto_start();
+      elapse(30);
+      assert_eq!(sent(), Vec::<String>::new());
+      start();
+      assert!(running());
+      elapse(120);
+      assert!(!sent_to(SCAN).is_empty());
+      assert_eq!(sent_to("/enroll"), Vec::<String>::new());
+   });
+}
+
+#[test]
+fn an_unreadable_end_is_checked_again_after_a_reload() {
+   sign_in(Some(11));
+   traffic::suspend(11, u64::MAX);
+   assert!(traffic::suspended());
+   after_reload(|| {
+      assert!(!traffic::suspended());
+      assert!(traffic::manual_only());
+   });
+}
+
+#[test]
+fn a_badge_start_reads_the_quest_list_first_and_stops_on_a_suspension() {
+   sign_in(Some(11));
+   host::with(|h| h.clock = 1_000_000);
+   serve(|call| if call == SCAN { (200, SUSPENDED_LIST.to_owned()) } else { (200, "{}".to_owned()) });
+   let reply = host::run(start_badge(1, badge::HOUR_MS));
+   assert!(reply.contains("suspended"), "{reply}");
+   assert!(!badge::present());
+   assert!(traffic::suspended());
+   assert_eq!(sent(), [format!("0: {SCAN}")]);
+}
+
+#[test]
+fn a_badge_does_not_start_when_quest_access_is_unknown() {
+   sign_in(Some(11));
+   host::with(|h| h.clock = 1_000_000);
+   serve(|_| (500, "{}".to_owned()));
+   let reply = host::run(start_badge(1, badge::HOUR_MS));
+   assert!(reply.contains("could not be confirmed"), "{reply}");
+   assert_eq!(sent(), [format!("0: {SCAN}")]);
 }
