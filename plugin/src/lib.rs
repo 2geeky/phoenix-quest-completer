@@ -58,6 +58,7 @@ use host::{
    },
 };
 
+mod achievement;
 mod badge;
 mod cooldown;
 mod floating;
@@ -217,6 +218,13 @@ struct Options {
       default = false
    )]
    try_to_claim_reward: bool,
+   #[setting(
+      key = "achievementBypass",
+      title = "Achievement bypass",
+      description = "WARNING: can get your Quest access suspended. When heartbeats cannot finish an activity achievement, authorize the quest's app on your account and report the achievement to its server. The app keeps that access until you remove it in Discord under User Settings, Authorized Apps",
+      default = false
+   )]
+   achievement_bypass:  bool,
    #[setting(
       key = "verbose",
       title = "Verbose Logging",
@@ -530,6 +538,7 @@ mod fixtures {
          done: false,
          completed: false,
          unconfirmed: false,
+         bypass_tried: false,
          earlier: false,
          claimed: false,
          claim_attempted: false,

@@ -675,7 +675,7 @@ mod regression_tests {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, opened: false, progress: 0,
          next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
-         earlier: false, claimed: false, unconfirmed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
+         earlier: false, claimed: false, unconfirmed: false, bypass_tried: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
          claim_attempted: false, withheld: None, credited_at: None,
       }
    }

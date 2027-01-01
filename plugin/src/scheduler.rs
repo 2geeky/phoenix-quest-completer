@@ -218,13 +218,13 @@ mod engine_tests {
    }
 
    #[test]
-   fn a_declined_bypass_marks_the_achievement_failed_and_shows_the_hint() {
+   fn a_failed_achievement_names_the_bypass_setting_while_it_is_off() {
       let active = failing_achievement();
-      achievement_fallback(&active, "heartbeat credited nothing");
+      host::run(achievement_fallback(&active, traffic::Lease::current().unwrap(), "heartbeat credited nothing"));
       let next = first();
       assert!(next.done, "the quest must leave the active lane");
       assert!(!next.completed);
-      assert!(next.note.contains("the plugin declines the achievement bypass"), "note: {}", next.note);
+      assert!(next.note.contains("turn on \"Achievement bypass\" in the plugin settings"), "note: {}", next.note);
       let banners = host::with(|host| host.banners.clone());
       assert_eq!(banners, [format!("werewolf failed: {}", next.note)]);
    }

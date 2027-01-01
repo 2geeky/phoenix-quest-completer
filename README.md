@@ -51,7 +51,7 @@ Game Variety is not a quest command. It reads your account's analytics token fro
 | Video | Reports watched time. Up to four video quests can run at once. |
 | Desktop play | Sends play heartbeats without launching the game. |
 | Activity | Sends heartbeats using a stream key from one of your channels. |
-| Activity achievement | Tries heartbeats first. The plugin never authorizes an activity for you. |
+| Activity achievement | Tries heartbeats first. An [optional bypass](docs/USAGE.md#achievement-bypass), off by default, authorizes the quest's app on your account. It can get your Quest access suspended. |
 | Streaming, console and in-game achievements | Skips the task and lists the reason in `/phoenix status`. |
 
 A sent heartbeat does not guarantee a finished quest or a reward.

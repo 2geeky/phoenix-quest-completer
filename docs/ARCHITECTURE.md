@@ -29,7 +29,8 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
 | [watch.rs](../plugin/src/watch.rs) | View only: reads the quest list, announces changes, and supplies the panel and status text. | `quest` and `state`. |
-| [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement heartbeats. | `quest` and `traffic`. |
+| [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement heartbeats. | `quest`, `achievement`, and `traffic`. |
+| [achievement.rs](../plugin/src/achievement.rs) | The opt-in achievement bypass: one authorization and one report to the activity. | `traffic` and host HTTP. |
 | [panel.rs](../plugin/src/panel.rs) | Panel content and status command text. Draws the docked card when the floating panel is refused. | `state`, `floating`, and host UI. |
 | [floating.rs](../plugin/src/floating.rs) | The floating panel: layout, in-place redraw, and the closed state. | `panel` and host UI. |
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
@@ -124,6 +125,9 @@ Cadences use the host clock and can be extended by pacing, rate limits, or a bus
 | `POST /quests/{id}/heartbeat` for desktop play | Report the selected application without a voice-channel key. | A completion timestamp in the response. The final terminal beat is best effort. |
 | `POST /quests/{id}/heartbeat` for activities | Report an application and channel-derived stream key. | Credited progress reaches the target, followed by a successful terminal heartbeat, and a readable completion timestamp (`completed_at`). |
 | `POST /quests/{id}/claim-reward` | Attempt a configured reward claim. | A claim timestamp. CAPTCHA fields are reported separately. |
+| `POST /oauth2/authorize` | Achievement bypass only: authorize the quest's application. | None. |
+| `POST /applications/{id}/proxy-tickets` | Achievement bypass only: get a ticket for the activity's proxy. | None. |
+| `POST https://{id}.discordsays.com/.proxy/acf/authorize` and `/quest/progress` | Achievement bypass only: get the activity's token, then report the target. | None. The next quest scan decides. |
 | `GET /users/@me/virtual-currency/balance` | Status command: read the Orb balance. | None. |
 | `GET /users/@me/channels` | Find a DM channel for an activity stream key. | None. |
 | `GET /users/@me/guilds` and `GET /guilds/{id}/channels` | Find a voice channel for an activity stream key. | None. |
@@ -173,16 +177,22 @@ These checks are not a transaction boundary. Pause and Stop cannot recall a requ
 
 ## Achievement authorization
 
-The plugin declines this path. It does not authorize an application, list or delete grants, or contact an activity's `discordsays.com` endpoint. When heartbeats cannot finish an activity achievement, the quest is marked failed with that reason.
+`achievementBypass` is off by default. While it is off, the plugin authorizes no application and contacts no `discordsays.com` endpoint. An activity achievement that heartbeats cannot finish is marked failed, and the reason names the setting.
 
-There is no setting for it. Grants that an earlier version created and did not remove stay on the account until you remove them under Authorized Apps in Discord.
+While it is on, [achievement.rs](../plugin/src/achievement.rs) runs at most once per quest and run. The account, the run, the pause state, the setting, view only, the suspension and the rate limit are checked before each request. A change stops the chain before its next request.
+
+- An accepted or unanswered report does not complete the quest. The quest waits for confirmation from the next scan.
+- Any other refusal ends the quest as failed with the step and the HTTP status.
+- Codes, tickets and tokens stay in memory for the length of the chain. They are neither logged nor shown.
+
+The plugin does not list or delete grants, because it cannot tell its own grant from one that the user made. Grants stay on the account until the user removes them under Authorized Apps in Discord.
 
 ## Permissions and data
 
 The manifest requests three grants:
 
 - `discord_write` permits enrollment, quest progress, claims and Game Variety reports.
-- `http` fetches the public game catalog.
+- `http` fetches the public game catalog and, with the achievement bypass on, contacts the activity's `discordsays.com` proxy.
 - `gateway` remains granted for compatibility with existing plugin permissions. The plugin does not read user settings through it.
 
 The host owns Discord authentication. The plugin has no telemetry service of its own. Game Variety does send data to Discord's analytics: it holds the account's analytics token in memory and posts synthetic launch and play events to `/science`. It stores acknowledged game IDs locally by account. Diagnostics can include quest names and task keys. Review and redact diagnostics before sharing them.

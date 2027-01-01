@@ -287,6 +287,7 @@ fn row(quest: &quest::Quest, task: quest::Task, index: usize, stamp: u64) -> Act
       done: quest.completed && !unsupported,
       completed: quest.completed,
       unconfirmed: false,
+      bypass_tried: false,
       earlier: quest.completed,
       claimed: quest.claimed,
       claim_attempted: false,

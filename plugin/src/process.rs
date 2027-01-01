@@ -67,13 +67,55 @@ fn wait_out(active: &Active, stamp: u64, err: traffic::Error) {
    }
 }
 
+/// What a failed achievement says while the setting is off.
+const BYPASS_OFF: &str =
+   "turn on \"Achievement bypass\" in the plugin settings, read its warning, then start again";
+
 /// A rejected achievement heartbeat, or no channel to build a stream key from,
-/// cannot credit the task. The other route authorizes the quest's application
-/// on the account, and the plugin cannot safely remove that grant, so the
-/// failure is terminal and the queue does not spin at zero progress.
-pub(crate) fn achievement_fallback(active: &Active, reason: &str) {
+/// cannot credit the task. With the setting on, the other route runs once per
+/// quest and run. Otherwise the failure is terminal and names the setting.
+pub(crate) async fn achievement_fallback(active: &Active, lease: traffic::Lease, reason: &str) {
    if paused(&active.id, &active.name) { return; }
-   done(&active.id, &format!("{reason} · the plugin declines the achievement bypass"), false);
+   // No other route leads around a suspension.
+   if traffic::suspended() || watch::view_only() {
+      done(&active.id, reason, false);
+      return;
+   }
+   if !Options::load().achievement_bypass {
+      done(&active.id, &format!("{reason} · {BYPASS_OFF}"), false);
+      return;
+   }
+   if active.bypass_tried {
+      done(&active.id, &format!("{reason} · the achievement bypass already ran"), false);
+      return;
+   }
+   let live = || {
+      game_active(&active.id, lease.account())
+         && Options::load().achievement_bypass
+         && !watch::view_only()
+         && !traffic::suspended()
+   };
+   // The access outlives the quest, so this shows whatever Notify says.
+   let authorized = || toast(&format!(
+      "Authorized the app of {} · remove it in Discord under Authorized Apps",
+      short_name(&active.name, 24)
+   ));
+   let app_id = active.app_id.as_deref().unwrap_or_default();
+   let result = achievement::bypass(lease, &active.id, app_id, active.target, live, authorized).await;
+   if result == Err(achievement::Failure::Unsent) || !lease.holds() { return; }
+   run_state().queue_mut(|items| {
+      if let Some(item) = items.iter_mut().find(|item| item.id == active.id) {
+         item.bypass_tried = true;
+      }
+   });
+   match result {
+      // Only Discord's list tells whether the quest is complete.
+      Ok(()) | Err(achievement::Failure::Unanswered) => await_confirmation(active, lease),
+      Err(achievement::Failure::Refused(err)) if !paused(&active.id, &active.name) => {
+         done(&active.id, &format!("achievement bypass: {err}"), false);
+      },
+      Err(_) => {},
+   }
 }
 
 /// Keep retry accounting tied to credited progress, not to a numeric response.
@@ -361,7 +403,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
                return;
             },
             Err(err) => {
-               achievement_fallback(&active, &format!("channel lookup failed: {err}"));
+               achievement_fallback(&active, lease, &format!("channel lookup failed: {err}")).await;
                return;
             },
          };
@@ -393,14 +435,14 @@ pub(crate) async fn process(index: usize, stamp: u64) {
                   next.note = "sending the terminal beat".to_owned();
                } else if next.failures >= MAX_FAILURES {
                   // Upstream tries the Discord Says path here.
-                  achievement_fallback(&active, "heartbeat credited nothing");
+                  achievement_fallback(&active, lease, "heartbeat credited nothing").await;
                   return;
                }
                store(next);
             },
             Ok(progress) => {
                if denied(progress.status) || active.failures + 1 >= MAX_FAILURES {
-                  achievement_fallback(&active, &format!("heartbeat HTTP {}", progress.status));
+                  achievement_fallback(&active, lease, &format!("heartbeat HTTP {}", progress.status)).await;
                } else {
                   fail(active, stamp, &format!("heartbeat HTTP {}", progress.status));
                }
@@ -408,7 +450,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             Err(err) if not_answered(err) => wait_out(&active, stamp, err),
             Err(err) => {
                if active.failures + 1 >= MAX_FAILURES {
-                  achievement_fallback(&active, &err.to_string());
+                  achievement_fallback(&active, lease, &err.to_string()).await;
                } else {
                   fail(active, stamp, &err.to_string());
                }

@@ -43,6 +43,8 @@ pub(crate) struct Active {
    /// The final write is out and no scan has reported the completion: the
    /// task is done, but neither completed nor failed.
    pub(crate) unconfirmed: bool,
+   /// Whether this run already authorized the quest's application, or tried to.
+   pub(crate) bypass_tried: bool,
    /// Completed before this run first saw it: claimable, but not this run's work.
    pub(crate) earlier:     bool,
    pub(crate) claimed:     bool,
@@ -143,6 +145,7 @@ impl Active {
       if !self.same_task(current) { return; }
       self.started = current.started;
       self.opened = current.opened;
+      self.bypass_tried = current.bypass_tried;
       self.video_suspended_at = current.video_suspended_at;
       // The video anchor is the queue's; this row only adds the scan's credit.
       let credit = self.progress;

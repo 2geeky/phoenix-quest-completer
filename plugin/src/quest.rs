@@ -537,7 +537,7 @@ fn sealed_json(sealed: Option<&str>) -> String {
 }
 
 /// JSON-escapes `"`, `\` and control characters, then wraps the text in quotes.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
    let mut out = String::with_capacity(text.len() + 2);
    out.push('"');
    for ch in text.chars() {

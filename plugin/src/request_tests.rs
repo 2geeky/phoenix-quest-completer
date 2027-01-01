@@ -207,7 +207,7 @@ fn desktop_play_and_activity_heartbeats() {
 }
 
 #[test]
-fn a_refused_achievement_heartbeat_ends_the_quest_without_authorizing() {
+fn a_refused_achievement_heartbeat_names_the_setting_and_authorizes_nothing() {
    begin(refused_achievement);
    elapse(60);
    assert_eq!(sent(), [
@@ -217,7 +217,148 @@ fn a_refused_achievement_heartbeat_ends_the_quest_without_authorizing() {
       r#"4: GET /quests/@me"#,
    ]);
    let note = run_state().queue(|items| items[0].note.clone());
-   assert!(note.contains("the plugin declines the achievement bypass"), "{note}");
+   assert!(note.starts_with("heartbeat HTTP 404 · turn on \"Achievement bypass\""), "{note}");
+   assert_eq!(banners(), 1);
+}
+
+/// The chain as the server sees it, with only the secrets' placeholders in it.
+#[test]
+fn the_achievement_bypass_reports_once_and_waits_for_discord() {
+   set("achievementBypass", true);
+   begin(refused_achievement);
+   elapse(60);
+   assert_eq!(sent(), [
+      r#"1: GET /quests/@me"#,
+      r#"3: GET /users/@me/channels"#,
+      r#"3: WriteMethod::Post /quests/w/heartbeat {"stream_key":"call:7:11","application_id":"123","terminal":false}"#,
+      r#"4: WriteMethod::Post /oauth2/authorize?response_type=code&client_id=123&scope=identify%20applications.commands%20applications.entitlements {"permissions":"0","authorize":true,"integration_type":1,"location_context":{"guild_id":"10000","channel_id":"10000","channel_type":10000}}"#,
+      r#"5: WriteMethod::Post /applications/123/proxy-tickets {}"#,
+      r#"5: Method::Post https://123.discordsays.com/.proxy/acf/authorize"#,
+      r#"5: Method::Post https://123.discordsays.com/.proxy/acf/quest/progress"#,
+      r#"6: GET /quests/@me"#,
+   ]);
+   // The list still shows the quest as open, so it is neither done nor failed.
+   run_state().queue(|items| assert!(items[0].unconfirmed && !items[0].completed, "{}", items[0].note));
+   assert_eq!(banners(), 0);
+   assert_eq!(toasts(), ["Authorized the app of w · remove it in Discord under Authorized Apps"]);
+   let sent = host::with(|h| h.headers.clone());
+   let value = |call: usize, name: &str| {
+      sent[call].iter().find(|header| header.0 == name).map(|header| header.1.clone()).unwrap()
+   };
+   assert_eq!((value(0, "X-Auth-Token"), value(1, "X-Auth-Token")), (String::new(), "k".to_owned()));
+   for name in ["X-Discord-Quest-ID", "Referer"] {
+      assert_eq!(value(0, name), value(1, name), "{name}");
+   }
+}
+
+/// How often each step of the chain was sent: authorize, ticket, activity.
+fn chain() -> [usize; 3] {
+   ["/oauth2/authorize", "/proxy-tickets", "discordsays"].map(|part| sent_to(part).len())
+}
+
+#[test]
+fn a_refused_bypass_step_fails_the_quest_and_is_not_repeated() {
+   type Case = (&'static str, u16, &'static str, [usize; 3], &'static str);
+   const CASES: [Case; 4] = [
+      ("/oauth2/authorize", 403, "{}", [1, 0, 0], "the authorization answered HTTP 403"),
+      ("/proxy-tickets", 403, r#"{"code":50165}"#, [1, 1, 0], "age-gated or delisted"),
+      ("/acf/authorize", 200, "{}", [1, 1, 1], "the activity returned no token"),
+      ("/quest/progress", 500, "{}", [1, 1, 2], "the activity answered HTTP 500"),
+   ];
+   thread_local! { static CASE: std::cell::Cell<Case> = const { std::cell::Cell::new(CASES[0]) }; }
+   for case in CASES {
+      CASE.set(case);
+      host::with(|h| h.requests.clear());
+      set("achievementBypass", true);
+      begin(|call| {
+         let (at, status, body, ..) = CASE.get();
+         if call.contains(at) { (status, body.to_owned()) } else { refused_achievement(call) }
+      });
+      elapse(60);
+      let (.., steps, reason) = case;
+      assert_eq!(chain(), steps, "{reason}");
+      run_state().queue(|items| {
+         assert!(items[0].done && !items[0].completed && !items[0].unconfirmed);
+         assert!(items[0].note.contains(reason), "{}", items[0].note);
+      });
+      stop();
+   }
+}
+
+#[test]
+fn a_lost_report_waits_for_discord_and_is_not_repeated() {
+   set("achievementBypass", true);
+   begin(|call| if call.contains("/quest/progress") { (0, String::new()) } else { refused_achievement(call) });
+   elapse(60);
+   assert_eq!(chain(), [1, 1, 2]);
+   run_state().queue(|items| assert!(items[0].unconfirmed, "{}", items[0].note));
+}
+
+/// Runs the chain and changes something while the authorization is out.
+fn after_authorizing(change: fn(&str)) {
+   thread_local! { static CHANGE: std::cell::Cell<fn(&str)> = const { std::cell::Cell::new(|_| {}) }; }
+   CHANGE.set(change);
+   set("achievementBypass", true);
+   begin(|call| {
+      if call.contains("/oauth2/authorize") { CHANGE.get()(call); }
+      refused_achievement(call)
+   });
+   elapse(20);
+   assert_eq!(chain(), [1, 0, 0]);
+}
+
+#[test]
+fn a_change_during_the_authorization_ends_the_bypass() {
+   let changes: [fn(&str); 5] = [
+      |_| pause_quest("w"),
+      |_| stop(),
+      |_| set("achievementBypass", false),
+      |_| set("viewOnly", true),
+      |_| traffic::suspend(11, u64::MAX - 1),
+   ];
+   for change in changes {
+      host::with(|h| h.requests.clear());
+      run_state().set_paused(Vec::new());
+      set("viewOnly", false);
+      after_authorizing(change);
+      stop();
+   }
+}
+
+#[test]
+fn an_account_switch_during_the_authorization_ends_the_bypass() {
+   after_authorizing(|_| host::with(|h| h.user = Some(22)));
+}
+
+#[test]
+fn a_rate_limited_or_signed_out_bypass_ends_there() {
+   for status in [429, 401] {
+      thread_local! { static STATUS: std::cell::Cell<u16> = const { std::cell::Cell::new(0) }; }
+      STATUS.set(status);
+      host::with(|h| h.requests.clear());
+      set("achievementBypass", true);
+      begin(|call| {
+         if call.contains("/oauth2/authorize") { return (STATUS.get(), r#"{"retry_after":1}"#.to_owned()); }
+         refused_achievement(call)
+      });
+      elapse(60);
+      assert_eq!(chain(), [1, 0, 0], "{status}");
+      stop();
+   }
+}
+
+#[test]
+fn a_bypass_cancelled_before_it_was_sent_can_run_after_a_resume() {
+   set("achievementBypass", true);
+   begin(|call| {
+      if call.contains("/heartbeat") && sent_to("/heartbeat").len() == 1 { pause_quest("w"); }
+      refused_achievement(call)
+   });
+   elapse(20);
+   assert_eq!(chain(), [0, 0, 0]);
+   run_state().set_paused(Vec::new());
+   elapse(60);
+   assert_eq!(chain(), [1, 1, 2]);
 }
 
 #[test]
@@ -473,11 +614,11 @@ fn a_rate_limited_heartbeat_is_never_treated_as_refused() {
    elapse(8);
    let quest = || run_state().queue(|items| (items[0].done, items[0].note.clone()));
    let (done, note) = quest();
-   assert!(!done && !note.contains("declines"), "{done} {note}");
+   assert!(!done && !note.contains("turn on"), "{done} {note}");
    assert!(!sent_to("/heartbeat").is_empty(), "no request met the limit");
    elapse(82);
    // A rate limit is not counted as a failure, so the quest stays open.
-   assert!(!quest().0 && !quest().1.contains("declines"), "{}", quest().1);
+   assert!(!quest().0 && !quest().1.contains("turn on"), "{}", quest().1);
    assert_eq!(sent_to("/oauth2/"), Vec::<String>::new());
 }
 
@@ -829,7 +970,7 @@ fn a_failed_lookup_authorizes_nothing(lookup: fn(&str) -> (u16, String)) {
 fn declined_without_a_heartbeat() {
    let (done, completed, note) = run_state()
       .queue(|items| (items[0].done, items[0].completed, items[0].note.clone()));
-   assert!(done && !completed && note.contains("declines"), "{done} {completed} {note}");
+   assert!(done && !completed && note.contains("turn on"), "{done} {completed} {note}");
    assert_eq!(sent_to("/heartbeat"), Vec::<String>::new());
 }
 
@@ -859,10 +1000,10 @@ fn a_rate_limited_lookup_authorizes_nothing() {
    let quest = || run_state().queue(|items| (items[0].done, items[0].note.clone()));
    elapse(8);
    let (done, note) = quest();
-   assert!(!done && !note.contains("declines"), "{done} {note}");
+   assert!(!done && !note.contains("turn on"), "{done} {note}");
    assert!(!sent_to("/users/@me/channels").is_empty(), "no request met the limit");
    elapse(112);
-   assert!(!quest().1.contains("declines"), "{}", quest().1);
+   assert!(!quest().1.contains("turn on"), "{}", quest().1);
    assert_eq!(sent_to("/oauth2/"), Vec::<String>::new());
    assert_eq!(sent_to("discordsays"), Vec::<String>::new());
    assert_eq!(sent_to("/heartbeat"), Vec::<String>::new());

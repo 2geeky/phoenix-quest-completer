@@ -95,6 +95,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Desktop play quests of one game share a slot. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
+| Achievement bypass | `achievementBypass` | `false` | **Can get your Quest access suspended.** Finishes activity achievements that heartbeats cannot. See [achievement bypass](#achievement-bypass). |
 | Verbose Logging | `verbose` | `false` | Logs each task write, including desktop play and claim posts. The lines name no quest or account and hold no payload or token. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims, and the [view only](#view-only) notices. Also starts view only on load. The warning at a start always shows. |
 | Notices for Orb quests only | `noticeOrbsOnly` | `false` | Limits the view only toasts to quests with an Orb reward. Hides no quest. |
@@ -102,7 +103,21 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 
 Video Concurrency (1-4) and Game Concurrency (1-3) are sliders. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus the random delay. Later replacements start when their slot is available.
 
-Earlier versions could authorize an activity to finish an achievement quest. See [achievement authorization](ARCHITECTURE.md#achievement-authorization).
+### Achievement bypass
+
+Some activity achievements refuse heartbeats. With this setting off, such a quest fails, and its failure banner names the setting. With it on, the plugin does the following once per quest and run:
+
+1. Authorizes the quest's app on your account. A toast names the quest.
+2. Reports the achievement as done to the activity's own server, although you did not play it.
+3. Reads the quest list. Only Discord's list marks the quest as completed.
+
+Before you turn it on:
+
+- Discord can treat this as automation and suspend your Quest access.
+- The app keeps access to your account until you remove it in Discord under **User Settings > Authorized Apps**. The plugin does not remove it.
+- The activity's server can refuse the report. The quest then fails with the reason.
+
+The plugin does not use this route in view only or while Discord suspends quests on the account. To retry a failed quest after you turn the setting on, run `/phoenix stop`, then `/phoenix start`.
 
 ## Status panel
 
@@ -117,7 +132,7 @@ The panel only counts failed quests. The reason for each failure shows in an err
 | On the panel | Meaning |
 | --- | --- |
 | 0/9 and N failed | Quests done in this run out of the total, and failures. Unsupported tasks stay outside the count and the bar. |
-| ~4m | Estimated time left, for one quest row or, in the header and next to the progress bar, for the queue. Unknown estimates stay hidden. |
+| ~4m | Estimated time left, for one quest row or, in the header and next to the progress bar, for the queue. A quest row without a known estimate shows none. |
 | 700 🔮 | Remaining base Orbs for active and waiting quests. Discord determines any bonus. |
 | 🍿 and 🎮 | Video and game quests. The card beside the account controls also shows used slots and limits. Desktop play, activities and achievements share game slots. |
 | 🔒 signups in ~15m | Time until the next enrollment attempt after a rate limit. Enrolled quests can continue. |
@@ -131,6 +146,8 @@ A console-only quest can appear in the status list with `Requires PlayStation` o
 A quest row holds at most 40 characters, so the plugin shortens a long name with `...`. Use `/phoenix status` to read the full name.
 
 For example, two videos with two and five minutes left can share the next five minutes. A third three-minute video can use the first free slot after two minutes. The estimate for all three is about five minutes. A concurrent seven-minute game brings the estimate to seven minutes.
+
+The queue estimate stays visible while the queue runs and has work left, also while a quest retries or waits for its next progress. It is the longer of the video and game lanes, which run at the same time, not the sum of all quests. An activity achievement counts as one minute. Failed, unsupported, withheld and individually paused quests do not count.
 
 Estimates assume one second of credit per second for timed tasks. They update from the last recorded progress. Delayed responses, request pacing, final confirmation and new arrivals can change the result. Use `/phoenix status` for full names, unsupported keys and failure notes. Turn off **Notify** if completion messages cover the panel.
 
@@ -152,6 +169,7 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | Discord did not confirm video progress | Five answers in a row showed no higher progress, and no quest list showed any either. The task ended. Check the quest in Discord. |
 | Discord did not confirm desktop play progress | Five answers in a row showed no higher progress for this quest, and no other quest of the same game got credit meanwhile. The task ended. |
 | Reward needs a CAPTCHA | Complete the claim through Discord. The plugin does not solve CAPTCHAs. |
+| `turn on "Achievement bypass"` in a failure | The activity refused heartbeats. Read [achievement bypass](#achievement-bypass) before you turn the setting on. |
 | Account changed | The plugin clears the queue, pause filters and badge run of the previous account. If a run ended, restart Sunbird before starting again, as the plugin's message instructs. |
 | Loop stops after an error | Reload the plugin. Start and Stop do not recreate deferred loops after a trap. |
 
