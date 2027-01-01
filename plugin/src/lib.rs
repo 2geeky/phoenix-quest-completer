@@ -35,7 +35,6 @@ use host::{
       Value as CommandValue,
       ChoiceValue,
       declare_command,
-      Suggestion,
    },
    runtime::{
       current_user,
@@ -59,7 +58,6 @@ use host::{
    },
 };
 
-mod achievement;
 mod badge;
 mod cooldown;
 mod floating;
@@ -193,9 +191,10 @@ struct Options {
    #[setting(
       key = "achievementBypass",
       title = "Achievement bypass",
-      description = "Use the OAuth and discordsays path for achievement quests that refuse heartbeats",
+      description = "Declined: the plugin never authorizes an activity for an achievement quest",
       default = false
    )]
+   #[expect(dead_code, reason = "the setting stays visible while the plugin declines the path")]
    achievement_bypass:  bool,
    #[setting(
       key = "verbose",
@@ -223,6 +222,7 @@ pub(crate) fn log_info(text: &str) {
 
 /// One pass of the run loop.
 async fn turn() {
+   notice_account();
    if badge::present() {
       badge::tick().await;
    } else if running() {
@@ -230,6 +230,16 @@ async fn turn() {
       tick().await;
    }
    draw_panel();
+}
+
+/// The host can change accounts without calling back, so the loop and Start
+/// look too. Returns whether another account ended a run.
+fn notice_account() -> bool {
+   if matches!(run_state().engine.get(), Engine::Stopped) { return false; }
+   let Some((owner, user)) = run_state().account.get().zip(current_user()) else { return false; };
+   if owner == user { return false; }
+   on_account_switched(user);
+   true
 }
 
 fn on_account_switched(user: u64) {
@@ -279,7 +289,6 @@ impl Plugin for PhoenixQuests {
             description: "Quest ID or name for pause and resume".to_owned(),
             kind:        OptionKind::Text,
             required:    false,
-            autocomplete: true,
             ..Default::default()
          },
          CommandOption {
@@ -396,57 +405,13 @@ impl Plugin for PhoenixQuests {
             )),
             Err(err) => Outcome::Reply(format!("debug: {err}")),
          },
-         "pause" => {
-            if target.trim().is_empty() {
-               pause_queue();
-               return Outcome::Reply(title());
-            }
-            let needle = target.trim().to_owned();
-            run_state().paused_mut(|paused| paused.push(needle.clone()));
-            let stamp = pause_slot_stamp();
-            run_state().queue_mut(|active_list| {
-               for active in active_list {
-                  if !active.done
-                     && (active.id == needle
-                        || active
-                           .name
-                           .to_lowercase()
-                           .contains(&needle.to_lowercase()))
-                  {
-                     active.pause_slot(stamp);
-                  }
-               }
-            });
-            draw_panel();
-            Outcome::Reply(format!("Paused {}", target.trim()))
-         },
-         "resume" => {
-            if target.trim().is_empty() {
-               if matches!(run_state().engine.get(), Engine::Paused(_)) || badge::present() { start(); }
-               return Outcome::Reply(title());
-            }
-            run_state().paused_mut(|paused| {
-               paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
-            });
-            draw_panel();
-            Outcome::Reply(format!("Resumed {}", target.trim()))
-         },
+         "pause" => Outcome::Reply(pause_command(&target)),
+         "resume" => Outcome::Reply(resume_command(&target)),
          _ => Outcome::Reply(
             "usage: /orion or /phoenix start | stop | status | preview | types | debug | badge games:<1-500> | pause [quest] | resume [quest]"
                .to_owned(),
          ),
       }
-   }
-
-   async fn option_suggestions(
-      _tag: Hook,
-      invocation: Invocation,
-      option: String,
-      typed: String,
-      _place: Place,
-   ) -> Vec<Suggestion> {
-      let _ = (invocation, option, typed);
-      Vec::new()
    }
 
    async fn invoked(tag: Hook, invocation: Invocation, place: Place) -> Outcome {
@@ -507,7 +472,6 @@ mod fixtures {
          orbs: Default::default(),
          sealed: None,
          expires: None,
-         bypass_tried: false,
          note: String::new(),
       }
    }

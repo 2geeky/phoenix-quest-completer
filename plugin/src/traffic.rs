@@ -1,6 +1,6 @@
 //! Paced Discord writes with one attempt per operation.
 
-use std::cell::Cell;
+use std::{cell::Cell, fmt};
 
 use crate::host::{
    discord::{self, Response},
@@ -15,6 +15,7 @@ use crate::host::{
    },
    json::Value,
 };
+use crate::run_state;
 
 /// Every request reserves a globally spaced slot by 1200 to 1800 ms.
 const PACE_MS: u64 = 1_200;
@@ -25,6 +26,60 @@ const MAX_COOLDOWN_MS: u64 = 86_400_000;
 const DEFAULT_COOLDOWN_MS: u64 = 60_000;
 /// The host caps one `sleep` call at an hour.
 const MAX_SLEEP_MS: u64 = 3_600_000;
+/// Why a request has no answer to act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+   /// Not sent: its lease or its caller's check ended while it waited.
+   Cancelled,
+   /// Not sent: Discord has suspended quests on the account.
+   Restricted,
+   /// Discord answered 401.
+   SignedOut,
+   /// A rate limit, until this epoch millisecond.
+   Limited(u64),
+   /// The transport failed. A write may or may not have been accepted.
+   Lost,
+}
+
+impl fmt::Display for Error {
+   fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+      match *self {
+         Self::Cancelled => out.write_str("the request was cancelled before it was sent"),
+         Self::Restricted => out.write_str("Discord has suspended quests on this account"),
+         Self::SignedOut => out.write_str("Discord rejected the session (HTTP 401)"),
+         Self::Limited(until) => write!(
+            out,
+            "Discord rate limit: try again in {}s",
+            until.saturating_sub(now()).div_ceil(1_000)
+         ),
+         Self::Lost => out.write_str("the request got no answer from Discord"),
+      }
+   }
+}
+
+/// The account and run a request belongs to. A pause keeps the run; a stop or a
+/// new run ends it, and what a late response would change is then left alone.
+#[derive(Clone, Copy)]
+pub struct Lease {
+   account: u64,
+   run:     u64,
+}
+
+impl Lease {
+   pub fn current() -> Option<Self> {
+      let account = crate::host::runtime::current_user()?;
+      Some(Self { account, run: run_state().run() })
+   }
+
+   pub fn account(self) -> u64 {
+      self.account
+   }
+
+   pub fn valid(self) -> bool {
+      crate::host::runtime::current_user() == Some(self.account) && run_state().run() == self.run
+   }
+}
+
 thread_local! {
    /// The earliest epoch millisecond the next request may start. A caller
    /// reserves a slot before sleeping, so concurrent quests stay spaced
@@ -48,9 +103,9 @@ pub fn suspended() -> bool {
 }
 
 /// Checked after pacing, so a write queued before the restriction never leaves.
-fn permit(path: &str) -> Result<(), String> {
+fn permit(path: &str) -> Result<(), Error> {
    if path.starts_with("/quests/") && suspended() {
-      return Err("Discord has suspended quests on this account".to_owned());
+      return Err(Error::Restricted);
    }
    Ok(())
 }
@@ -105,48 +160,54 @@ pub fn blocked_ms() -> u64 {
 }
 
 /// For a command that answers now: an error instead of a wait.
-pub fn ready() -> Result<(), String> {
+pub fn ready() -> Result<(), Error> {
    match blocked_ms() {
       0 => Ok(()),
-      ms => Err(format!("Discord rate limit: try again in {}s", ms.div_ceil(1_000))),
+      ms => Err(Error::Limited(now().saturating_add(ms))),
    }
+}
+
+/// A 401 under a live lease means the session itself is over.
+fn signed_in(lease: Lease, response: &Response) -> Result<(), Error> {
+   if response.status != 401 {
+      return Ok(());
+   }
+   if lease.valid() {
+      crate::halt("Discord rejected the session (HTTP 401). Sign in again, then start the queue.");
+   }
+   Err(Error::SignedOut)
 }
 
 /// A read that sits out a 429 cooldown, its own or a write's, and checks for
 /// cancellation after the wait. Reads do not take a pacing slot.
-pub async fn get(path: String, active: impl Fn() -> bool) -> Result<Response, String> {
+pub async fn get(lease: Lease, path: String, active: impl Fn() -> bool) -> Result<Response, Error> {
    while blocked_ms() > 0 {
       wait(blocked_ms()).await;
    }
-   if !active() {
-      return Err(STOPPED.to_owned());
+   if !lease.valid() || !active() {
+      return Err(Error::Cancelled);
    }
-   let response = discord::get(path.clone()).await?;
+   let response = discord::get(path.clone()).await.map_err(|_| Error::Lost)?;
    remember_cooldown(&path, &response);
+   signed_in(lease, &response)?;
    Ok(response)
 }
 
-/// The error for a request whose run ended before it could be sent.
-pub const STOPPED: &str = "task stopped while the request was queued";
-
 /// Writes `path` with `body` once, after pacing, and checks for cancellation
-/// after the wait. `Err` is a transport-level failure; HTTP statuses come back
-/// in the `Response`, so a 429 on enrollment returns to the scan instead of
-/// sleeping out `retry_after`. Nothing is retried here, because the server may
-/// have accepted a request before the response failed.
+/// after the wait. HTTP statuses other than 401 come back in the `Response`, so
+/// a 429 on enrollment returns to the scan instead of sleeping out
+/// `retry_after`. Nothing is retried here, because the server may have accepted
+/// a request before the response failed.
 pub async fn send_once(
-   account: u64,
+   lease: Lease,
    method: WriteMethod,
    path: &str,
    body: Option<String>,
    active: impl Fn() -> bool,
-) -> Result<Response, String> {
+) -> Result<Response, Error> {
    pace().await;
-   if crate::host::runtime::current_user() != Some(account) {
-      return Err("account changed while the request was queued".to_owned());
-   }
-   if !active() {
-      return Err(STOPPED.to_owned());
+   if !lease.valid() || !active() {
+      return Err(Error::Cancelled);
    }
    permit(path)?;
    let response = send(Write {
@@ -155,8 +216,9 @@ pub async fn send_once(
       body,
    })
    .await
-   .map_err(|err| err.name().to_owned())?;
+   .map_err(|_| Error::Lost)?;
    remember_cooldown(path, &response);
+   signed_in(lease, &response)?;
    Ok(response)
 }
 
@@ -203,9 +265,10 @@ mod tests {
          ]
          .into();
       });
-      host::run(send_once(7, WriteMethod::Post, first, None, || true)).unwrap();
+      let lease = Lease::current().unwrap();
+      host::run(send_once(lease, WriteMethod::Post, first, None, || true)).unwrap();
       let before = now();
-      host::run(send_once(7, WriteMethod::Post, next, None, || true)).unwrap();
+      host::run(send_once(lease, WriteMethod::Post, next, None, || true)).unwrap();
       now() - before
    }
 

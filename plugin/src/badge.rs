@@ -6,7 +6,6 @@ use std::{cell::{Cell, RefCell}, collections::HashSet};
 
 use crate::{current_user, now, progress, traffic};
 use crate::host::{
-   discord::get,
    discord_write::WriteMethod,
    http::{fetch, Method, Request},
    json::Value,
@@ -77,9 +76,10 @@ async fn load_catalog() -> Result<String, String> {
    Ok(String::from_utf8_lossy(&response.body).into_owned())
 }
 
-async fn analytics_token() -> Result<String, String> {
-   let response = get("/users/@me?with_analytics_token=true".to_owned()).await
-      .map_err(|error| error.name().to_owned())?;
+async fn analytics_token(serial: u64, lease: traffic::Lease) -> Result<String, String> {
+   let response = traffic::get(lease, "/users/@me?with_analytics_token=true".to_owned(),
+      || with_run(serial, |_| ()).is_some()).await
+      .map_err(|error| error.to_string())?;
    if !(200..300).contains(&response.status) {
       return Err(format!("analytics identity returned HTTP {}", response.status));
    }
@@ -200,8 +200,9 @@ pub fn requested_games(value: i64) -> Result<usize, String> {
       .ok_or_else(|| format!("Choose between 1 and {MAX_REQUESTED_GAMES} games"))
 }
 
-async fn prepare(serial: u64, account: u64, requested: usize) -> Result<(String, Vec<Game>), String> {
-   let token = analytics_token().await?;
+async fn prepare(serial: u64, lease: traffic::Lease, requested: usize) -> Result<(String, Vec<Game>), String> {
+   let account = lease.account();
+   let token = analytics_token(serial, lease).await?;
    if with_run(serial, |_| ()).is_none() || crate::host::runtime::current_user() != Some(account) {
       return Err("the badge run ended while it was loading".to_owned());
    }
@@ -213,14 +214,16 @@ async fn prepare(serial: u64, account: u64, requested: usize) -> Result<(String,
 /// Replaces any open run. The run shows as loading while the token and catalog
 /// arrive, so Stop and Pause already apply to it.
 pub async fn start(requested: usize) -> Result<(), String> {
-   let account = current_user().ok_or("Badge needs a confirmed Discord account")?;
+   let lease = traffic::Lease::current().ok_or("Badge needs a confirmed Discord account")?;
+   let account = lease.account();
+   traffic::ready().map_err(|error| error.to_string())?;
    let serial = SERIAL.get() + 1;
    SERIAL.set(serial);
    RUN.set(Some(Run {
       serial, account, state: State::Loading, token: String::new(), games: Vec::new(),
       total: requested, sent: 0, failed: 0, rate_limits: 0, advice: None, error: None,
    }));
-   let prepared = prepare(serial, account, requested).await;
+   let prepared = prepare(serial, lease, requested).await;
    if current_user() != Some(account) {
       with_run(serial, |run| run.state = State::Failed);
       return Err("account changed while the badge run was loading".to_owned());
@@ -250,8 +253,9 @@ pub async fn tick() {
       clear();
       return;
    }
+   let Some(lease) = traffic::Lease::current() else { return; };
    let body = batch_body(&token, &batch, account, now());
-   let result = traffic::send_once(account, WriteMethod::Post, "/science", Some(body),
+   let result = traffic::send_once(lease, WriteMethod::Post, "/science", Some(body),
       || with_run(serial, |run| run.state == State::Running) == Some(true)).await;
    let status = result.map(|response| response.status);
 
@@ -284,7 +288,7 @@ pub async fn tick() {
       run.advice = Some("Check Discord connection and retry the badge");
       run.error = Some(match status {
          Ok(status) => format!("science endpoint returned HTTP {status}"),
-         Err(error) => error,
+         Err(error) => error.to_string(),
       });
    });
 }

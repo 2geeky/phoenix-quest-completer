@@ -17,7 +17,7 @@ fn listed(quests: &[String]) -> (u16, String) {
 }
 
 fn progress(task: &str, value: i64, completed: bool) -> (u16, String) {
-   let at = if completed { r#""x""# } else { "null" };
+   let at = if completed { r#""2026-01-01T00:00:00Z""# } else { "null" };
    (200, format!(r#"{{"completed_at":{at},"progress":{{"{task}":{{"value":{value}}}}}}}"#))
 }
 
@@ -31,7 +31,7 @@ fn video(call: &str) -> (u16, String) {
       return progress("WATCH_VIDEO", at as i64, at >= 20.0);
    }
    if call.contains("/claim-reward") {
-      return (200, r#"{"claimed_at":"x"}"#.to_owned());
+      return (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned());
    }
    (200, "{}".to_owned())
 }
@@ -201,39 +201,18 @@ fn desktop_play_and_activity_heartbeats() {
 }
 
 #[test]
-fn achievement_falls_back_to_the_grant_chain() {
+fn a_refused_achievement_heartbeat_ends_the_quest_without_authorizing() {
    set("achievementBypass", true);
-   begin(|call| {
-      if call == SCAN {
-         return listed(&[quest("w", "ACHIEVEMENT_IN_ACTIVITY", 1, true)]);
-      }
-      if call == "GET /users/@me/channels" {
-         return (200, r#"[{"id":"7","type":1}]"#.to_owned());
-      }
-      if call.contains("/heartbeat") {
-         return (404, "{}".to_owned());
-      }
-      if call == "GET /oauth2/tokens" {
-         return (200, "[]".to_owned());
-      }
-      if call.contains("/oauth2/authorize") {
-         return (200, r#"{"location":"https://x/?code=c"}"#.to_owned());
-      }
-      (200, r#"{"ticket":"t","token":"k"}"#.to_owned())
-   });
+   begin(refused_achievement);
    elapse(60);
    assert_eq!(sent(), [
       r#"1: GET /quests/@me"#,
       r#"3: GET /users/@me/channels"#,
       r#"3: WriteMethod::Post /quests/w/heartbeat {"stream_key":"call:7:11","application_id":"123","terminal":false}"#,
-      r#"3: GET /oauth2/tokens"#,
-      r#"4: WriteMethod::Post /oauth2/authorize?response_type=code&client_id=123&scope=identify%20applications.commands%20applications.entitlements {"permissions":"0","authorize":true,"integration_type":1,"location_context":{"guild_id":"10000","channel_id":"10000","channel_type":10000}}"#,
-      r#"5: WriteMethod::Post /applications/123/proxy-tickets {}"#,
-      r#"5: Method::Post https://123.discordsays.com/.proxy/acf/authorize"#,
-      r#"5: Method::Post https://123.discordsays.com/.proxy/acf/quest/progress"#,
-      r#"5: GET /oauth2/tokens"#,
-      r#"6: GET /quests/@me"#,
+      r#"4: GET /quests/@me"#,
    ]);
+   let note = run_state().queue(|items| items[0].note.clone());
+   assert!(note.contains("the plugin declines the achievement bypass"), "{note}");
 }
 
 #[test]
@@ -275,7 +254,7 @@ fn write_queued_behind_pacing_when_the_run_stops() {
    elapse(1);
    sent();
    host::with(|h| h.replies.push_back((200, "{}".to_owned())));
-   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
+   host::run(traffic::send_once(traffic::Lease::current().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(async {
@@ -301,7 +280,7 @@ fn restart_does_not_revive_a_queued_heartbeat() {
       progress("PLAY_ON_DESKTOP", 30, false)
    });
    elapse(2);
-   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
+   host::run(traffic::send_once(traffic::Lease::current().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(async {
@@ -325,12 +304,12 @@ fn claim_queued_across_a_pause_is_sent_after_the_resume() {
       if call == SCAN {
          return listed(&[quest("v", "WATCH_VIDEO", 20, true).replace(
             r#"{"enrolled_at":"x"}"#,
-            r#"{"enrolled_at":"x","completed_at":"x"}"#,
+            r#"{"enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z"}"#,
          )]);
       }
-      (200, r#"{"claimed_at":"x"}"#.to_owned())
+      (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned())
    });
-   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
+   host::run(traffic::send_once(traffic::Lease::current().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(async {
@@ -367,7 +346,7 @@ fn a_queued_achievement_heartbeat_dropped_by_a_pause_starts_no_fallback() {
    // The scan, then another write that takes the slot the heartbeat needs.
    elapse(2);
    host::with(|h| h.clock += 1_000);
-   host::run(traffic::send_once(current_user().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
+   host::run(traffic::send_once(traffic::Lease::current().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
    sent();
    host::with(|h| h.sleep_held = true);
    let mut pass = std::pin::pin!(turn());
@@ -394,8 +373,8 @@ fn sent_to(part: &str) -> Vec<String> {
    host::with(|h| h.requests.iter().filter(|r| r.1.contains(part)).map(|r| r.1.clone()).collect())
 }
 
-/// An achievement quest whose heartbeat is refused, so the grant chain runs.
-/// The answers cover every step of that chain.
+/// An achievement quest whose heartbeat is refused. The other answers would
+/// carry an authorization chain to its end, if one started.
 fn refused_achievement(call: &str) -> (u16, String) {
    if call == SCAN {
       return listed(&[quest("w", "ACHIEVEMENT_IN_ACTIVITY", 1, true)]);
@@ -413,73 +392,6 @@ fn refused_achievement(call: &str) -> (u16, String) {
       return (200, r#"{"location":"https://x/?code=c"}"#.to_owned());
    }
    (200, r#"{"ticket":"t","token":"k"}"#.to_owned())
-}
-
-#[test]
-fn pausing_a_quest_during_authorize_ends_the_grant_chain() {
-   set("achievementBypass", true);
-   begin(|call| {
-      if call.contains("/oauth2/authorize") {
-         pause_quest("w");
-      }
-      refused_achievement(call)
-   });
-   elapse(20);
-   assert_eq!(sent_to("/proxy-tickets"), Vec::<String>::new());
-   assert_eq!(sent_to("discordsays"), Vec::<String>::new());
-   // The grant may exist, so its cleanup still lists the grants.
-   assert_eq!(sent_to("/oauth2/tokens").len(), 2);
-   assert!(!run_state().queue(|items| items[0].done));
-}
-
-#[test]
-fn pausing_a_quest_before_authorize_leaves_oauth_alone() {
-   set("achievementBypass", true);
-   begin(|call| {
-      if call == "GET /oauth2/tokens" {
-         pause_quest("w");
-      }
-      refused_achievement(call)
-   });
-   elapse(20);
-   assert_eq!(sent_to("/oauth2/authorize"), Vec::<String>::new());
-   assert_eq!(sent_to("/oauth2/tokens").len(), 1);
-}
-
-#[test]
-fn an_account_switch_during_authorize_asks_for_no_ticket() {
-   set("achievementBypass", true);
-   begin(|call| {
-      if call.contains("/oauth2/authorize") {
-         host::with(|h| h.user = Some(22));
-      }
-      refused_achievement(call)
-   });
-   elapse(20);
-   assert_eq!(sent_to("/proxy-tickets"), Vec::<String>::new());
-}
-
-#[test]
-fn a_grant_delete_queued_across_an_account_switch_is_dropped() {
-   set("achievementBypass", true);
-   begin(|call| {
-      // The second listing holds the pacing sleep that precedes the delete.
-      if call == "GET /oauth2/tokens" && !sent_to("/oauth2/authorize").is_empty() {
-         host::with(|h| h.sleep_held = true);
-         return (200, r#"[{"id":"g","application":{"id":"123"}}]"#.to_owned());
-      }
-      refused_achievement(call)
-   });
-   elapse(2);
-   host::with(|h| h.clock += 1_000);
-   let mut pass = std::pin::pin!(turn());
-   assert!(host::poll(pass.as_mut()).is_pending(), "the delete was not queued");
-   host::with(|h| {
-      h.user = Some(22);
-      h.sleep_held = false;
-   });
-   assert!(host::poll(pass.as_mut()).is_ready());
-   assert_eq!(sent_to("Delete"), Vec::<String>::new());
 }
 
 /// An activity quest with no DM, so the stream key walks the guild list.
@@ -543,7 +455,7 @@ fn a_rate_limited_scan_waits_out_retry_after() {
 }
 
 #[test]
-fn a_rate_limited_heartbeat_starts_no_grant_chain() {
+fn a_rate_limited_heartbeat_is_never_treated_as_refused() {
    set("achievementBypass", true);
    begin(|call| {
       if call.contains("/heartbeat") {
@@ -551,7 +463,13 @@ fn a_rate_limited_heartbeat_starts_no_grant_chain() {
       }
       refused_achievement(call)
    });
-   elapse(90);
+   elapse(8);
+   let quest = || run_state().queue(|items| (items[0].done, items[0].note.clone()));
+   let (done, note) = quest();
+   assert!(!done && !note.contains("declines"), "{done} {note}");
+   elapse(82);
+   // The failure cap ends the quest in the end, but not as a refused path.
+   assert!(!quest().1.contains("declines"), "{}", quest().1);
    assert_eq!(sent_to("/oauth2/"), Vec::<String>::new());
 }
 
@@ -559,7 +477,7 @@ fn a_rate_limited_heartbeat_starts_no_grant_chain() {
 fn two_rewards() -> (u16, String) {
    listed(&["a", "b"].map(|id| quest(id, "WATCH_VIDEO", 20, true).replace(
       r#"{"enrolled_at":"x"}"#,
-      r#"{"enrolled_at":"x","completed_at":"x"}"#,
+      r#"{"enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z"}"#,
    )))
 }
 
@@ -571,7 +489,7 @@ fn pausing_a_quest_drops_its_pending_claim() {
          return two_rewards();
       }
       pause_quest("b");
-      (200, r#"{"claimed_at":"x"}"#.to_owned())
+      (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned())
    });
    elapse(20);
    assert_eq!(sent_to("/claim-reward").len(), 1);
@@ -585,7 +503,7 @@ fn turning_claiming_off_drops_the_pending_claims() {
          return two_rewards();
       }
       set("tryToClaimReward", false);
-      (200, r#"{"claimed_at":"x"}"#.to_owned())
+      (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned())
    });
    elapse(20);
    assert_eq!(sent_to("/claim-reward").len(), 1);
@@ -621,7 +539,7 @@ fn a_quest_claimed_elsewhere_gets_no_more_progress() {
          } else {
             listed_quest.replace(
                r#"{"enrolled_at":"x"}"#,
-               r#"{"enrolled_at":"x","completed_at":"x","claimed_at":"x"}"#,
+               r#"{"enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z","claimed_at":"2026-01-01T00:00:00Z"}"#,
             )
          }]);
       }
@@ -686,4 +604,629 @@ fn stopping_a_loading_badge_run_fetches_no_catalog() {
    sent();
    host::run(start_badge(20));
    assert_eq!(sent_to("games.json"), Vec::<String>::new());
+}
+
+/// A finished quest that awaits its claim, and a video quest still running.
+fn claim_and_video(call: &str) -> (u16, String) {
+   if call == SCAN {
+      return listed(&[
+         quest("c", "WATCH_VIDEO", 20, true)
+            .replace(r#"{"enrolled_at":"x"}"#, r#"{"enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z"}"#),
+         quest("v", "WATCH_VIDEO", 600, true),
+      ]);
+   }
+   if call.contains("/claim-reward") {
+      return (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned());
+   }
+   (200, "{}".to_owned())
+}
+
+fn serve(server: fn(&str) -> (u16, String)) {
+   host::with(|h| h.server = Some(server));
+}
+
+/// Runs until the next list read is due, with a claim and a video post pending
+/// on that same tick.
+fn reach_the_due_read() {
+   begin(claim_and_video);
+   elapse(30);
+   sent();
+   set("tryToClaimReward", true);
+   run_state().queue_mut(|items| items.iter_mut().for_each(|item| item.next_due = 0));
+}
+
+fn banners() -> usize {
+   host::with(|h| h.banners.len())
+}
+
+#[test]
+fn a_signed_out_list_read_is_the_last_request() {
+   reach_the_due_read();
+   serve(|call| if call == SCAN { (401, "{}".to_owned()) } else { claim_and_video(call) });
+   elapse(1);
+   assert_eq!(sent(), ["31: GET /quests/@me"]);
+   elapse(120);
+   assert_eq!(sent(), Vec::<String>::new());
+   assert_eq!(banners(), 1);
+   assert!(!running());
+   assert!(status_text().contains("401"), "{}", status_text());
+   // Status reads nothing, and only an explicit Start goes on, with a scan.
+   assert_eq!(sent(), Vec::<String>::new());
+   serve(claim_and_video);
+   start();
+   assert!(!status_text().contains("401"), "{}", status_text());
+   elapse(1);
+   assert_eq!(sent().first().map(String::as_str), Some("152: GET /quests/@me"));
+}
+
+/// No claim and no task write follows a rejected list until one is accepted.
+fn a_rejected_list_blocks_work(server: fn(&str) -> (u16, String)) {
+   reach_the_due_read();
+   serve(server);
+   elapse(1);
+   assert_eq!(sent(), ["31: GET /quests/@me"]);
+   elapse(20);
+   assert_eq!(sent(), Vec::<String>::new());
+   pause_queue();
+   elapse(5);
+   start();
+   elapse(4);
+   assert_eq!(sent(), Vec::<String>::new());
+   elapse(30);
+   assert_eq!(sent(), ["61: GET /quests/@me"]);
+   serve(claim_and_video);
+   elapse(40);
+   let work = sent();
+   assert!(work.first().is_some_and(|line| line.ends_with(SCAN)), "{work:?}");
+   assert!(work.iter().any(|line| line.contains("/claim-reward")), "{work:?}");
+   assert!(work.iter().any(|line| line.contains("/video-progress")), "{work:?}");
+}
+
+#[test]
+fn a_malformed_list_blocks_work() {
+   a_rejected_list_blocks_work(|call| {
+      if call == SCAN { (200, "<html>".to_owned()) } else { claim_and_video(call) }
+   });
+}
+
+#[test]
+fn a_denied_list_blocks_work() {
+   a_rejected_list_blocks_work(|call| {
+      if call == SCAN { (403, "{}".to_owned()) } else { claim_and_video(call) }
+   });
+}
+
+#[test]
+fn a_failed_list_blocks_work() {
+   a_rejected_list_blocks_work(|call| {
+      if call == SCAN { (500, "{}".to_owned()) } else { claim_and_video(call) }
+   });
+}
+
+#[test]
+fn a_lost_list_blocks_work() {
+   a_rejected_list_blocks_work(|call| {
+      if call == SCAN { (0, String::new()) } else { claim_and_video(call) }
+   });
+}
+
+#[test]
+fn a_list_that_fails_during_a_pause_blocks_work_after_the_resume() {
+   reach_the_due_read();
+   serve(|call| if call == SCAN { (500, "{}".to_owned()) } else { claim_and_video(call) });
+   host::with(|h| h.held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "the read was not in flight");
+   pause_queue();
+   host::with(|h| h.held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   sent();
+   start();
+   elapse(10);
+   assert_eq!(sent(), Vec::<String>::new());
+}
+
+#[test]
+fn five_failed_list_reads_in_a_row_stop_the_run() {
+   begin(|_| (500, "{}".to_owned()));
+   elapse(600);
+   assert_eq!(sent().len(), 5);
+   assert!(!running());
+   assert_eq!(banners(), 1);
+   assert!(status_text().contains("5 times"), "{}", status_text());
+}
+
+#[test]
+fn rate_limited_list_reads_do_not_stop_the_run() {
+   begin(|_| (429, r#"{"retry_after":1}"#.to_owned()));
+   elapse(600);
+   assert!(sent().len() > 5);
+   assert!(running());
+   assert_eq!(banners(), 0);
+}
+
+#[test]
+fn a_signed_out_task_write_silences_its_sibling() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("v", "WATCH_VIDEO", 600, true), quest("g", "PLAY_ON_DESKTOP", 600, true)]);
+      }
+      (401, "{}".to_owned())
+   });
+   elapse(1);
+   sent();
+   run_state().queue_mut(|items| items.iter_mut().for_each(|item| item.next_due = 0));
+   host::with(|h| {
+      h.held = true;
+      h.sleep_held = true;
+   });
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 2_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "the writes were not queued");
+   assert_eq!(sent().len(), 1);
+   host::with(|h| h.held = false);
+   assert!(host::poll(pass.as_mut()).is_pending(), "the sibling was not waiting");
+   host::with(|h| h.sleep_held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   elapse(120);
+   assert_eq!(sent(), Vec::<String>::new());
+   assert_eq!(banners(), 1);
+   assert!(!running());
+}
+
+#[test]
+fn a_signed_out_claim_is_the_last_request() {
+   set("tryToClaimReward", true);
+   begin(|call| if call == SCAN { two_rewards() } else { (401, "{}".to_owned()) });
+   elapse(120);
+   assert_eq!(sent_to("/claim-reward").len(), 1);
+   assert_eq!(sent().len(), 2);
+   assert_eq!(banners(), 1);
+   assert!(!running());
+}
+
+#[test]
+fn a_signed_out_enrollment_is_the_last_request() {
+   set("autoEnroll", true);
+   begin(|_| (200, "{}".to_owned()));
+   host::with(|h| h.replies = [
+      listed(&["a", "b"].map(|id| quest(id, "WATCH_VIDEO", 20, false))),
+      (401, "{}".to_owned()),
+   ].into());
+   elapse(120);
+   assert_eq!(sent().len(), 2);
+   assert_eq!(banners(), 1);
+   assert!(!running());
+}
+
+/// An achievement quest, with the bypass on, whose channel lookup answers
+/// `lookup`. The plugin touches no authorization and no activity proxy.
+fn a_failed_lookup_authorizes_nothing(lookup: fn(&str) -> (u16, String)) {
+   set("achievementBypass", true);
+   begin(lookup);
+   elapse(120);
+   assert_eq!(sent_to("/users/@me/channels").first().map(|line| line.ends_with("/users/@me/channels")), Some(true));
+   assert_eq!(sent_to("/oauth2/"), Vec::<String>::new());
+   assert_eq!(sent_to("discordsays"), Vec::<String>::new());
+}
+
+/// A lookup that fails for good leaves the quest refused, with no beat sent.
+fn declined_without_a_heartbeat() {
+   let (done, completed, note) = run_state()
+      .queue(|items| (items[0].done, items[0].completed, items[0].note.clone()));
+   assert!(done && !completed && note.contains("declines"), "{done} {completed} {note}");
+   assert_eq!(sent_to("/heartbeat"), Vec::<String>::new());
+}
+
+fn lookup_answers(call: &str, status: u16, body: &str) -> (u16, String) {
+   if call == "GET /users/@me/channels" {
+      return (status, body.to_owned());
+   }
+   refused_achievement(call)
+}
+
+#[test]
+fn a_signed_out_lookup_authorizes_nothing_and_stops() {
+   a_failed_lookup_authorizes_nothing(|call| lookup_answers(call, 401, "{}"));
+   assert!(!running());
+   assert_eq!(banners(), 1);
+}
+
+#[test]
+fn a_denied_lookup_authorizes_nothing() {
+   a_failed_lookup_authorizes_nothing(|call| lookup_answers(call, 403, "{}"));
+   declined_without_a_heartbeat();
+}
+
+#[test]
+fn a_rate_limited_lookup_authorizes_nothing() {
+   set("achievementBypass", true);
+   begin(|call| lookup_answers(call, 429, r#"{"retry_after":5}"#));
+   let quest = || run_state().queue(|items| (items[0].done, items[0].note.clone()));
+   elapse(8);
+   let (done, note) = quest();
+   assert!(!done && !note.contains("declines"), "{done} {note}");
+   elapse(112);
+   assert!(!quest().1.contains("declines"), "{}", quest().1);
+   assert_eq!(sent_to("/oauth2/"), Vec::<String>::new());
+   assert_eq!(sent_to("discordsays"), Vec::<String>::new());
+   assert_eq!(sent_to("/heartbeat"), Vec::<String>::new());
+}
+
+#[test]
+fn a_failing_lookup_authorizes_nothing() {
+   a_failed_lookup_authorizes_nothing(|call| lookup_answers(call, 500, "{}"));
+   declined_without_a_heartbeat();
+}
+
+#[test]
+fn a_lost_lookup_authorizes_nothing() {
+   a_failed_lookup_authorizes_nothing(|call| lookup_answers(call, 0, ""));
+   declined_without_a_heartbeat();
+}
+
+#[test]
+fn a_lookup_with_no_channel_authorizes_nothing() {
+   a_failed_lookup_authorizes_nothing(|call| {
+      if call == "GET /users/@me/guilds" {
+         return (200, "[]".to_owned());
+      }
+      lookup_answers(call, 200, "[]")
+   });
+}
+
+#[test]
+fn a_late_signed_out_answer_from_an_old_run_does_not_halt_the_new_one() {
+   begin(video);
+   elapse(1);
+   host::with(|h| h.held = true);
+   let mut check = std::pin::pin!(quest::snapshot());
+   assert!(host::poll(check.as_mut()).is_pending());
+   stop();
+   start();
+   host::with(|h| {
+      h.held = false;
+      h.replies.push_back((401, "{}".to_owned()));
+   });
+   assert!(host::poll(check.as_mut()).is_ready());
+   assert!(running());
+   assert_eq!(banners(), 0);
+}
+
+#[test]
+fn a_late_completion_from_an_old_run_changes_no_quest() {
+   begin(video);
+   elapse(2);
+   host::with(|h| h.held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "the post was not in flight");
+   stop();
+   start();
+   run_state().set_queue(vec![fixtures::item("v", quest::Kind::Video)]);
+   host::with(|h| {
+      h.held = false;
+      h.replies.push_back(progress("WATCH_VIDEO", 20, true));
+   });
+   assert!(host::poll(pass.as_mut()).is_ready());
+   assert!(!run_state().queue(|items| items[0].completed));
+   assert_eq!(host::with(|h| h.toasts.len()), 0);
+}
+
+#[test]
+fn a_rate_limited_list_read_blocks_work() {
+   reach_the_due_read();
+   serve(|call| if call == SCAN { (429, r#"{"retry_after":1}"#.to_owned()) } else { claim_and_video(call) });
+   elapse(20);
+   assert_eq!(sent(), ["31: GET /quests/@me"]);
+   // A pause that lands during the next read does not open the gate either.
+   host::with(|h| h.clock += 15_000);
+   host::with(|h| h.held = true);
+   let mut pass = std::pin::pin!(turn());
+   assert!(host::poll(pass.as_mut()).is_pending(), "the read was not in flight");
+   pause_queue();
+   host::with(|h| h.held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   sent();
+   start();
+   elapse(20);
+   assert!(sent().iter().all(|line| line.ends_with(SCAN)));
+}
+
+#[test]
+fn a_list_of_the_wrong_shape_is_a_failed_read() {
+   reach_the_due_read();
+   for (read, shape) in [
+      "{}",
+      r#"{"message":"x"}"#,
+      r#"{"quests":null}"#,
+      r#"{"quests":{}}"#,
+   ].into_iter().enumerate() {
+      host::with(|h| h.replies.push_back((200, shape.to_owned())));
+      elapse(if read == 0 { 1 } else { 30 });
+      let work = sent();
+      assert!(work.len() == 1 && work[0].ends_with(SCAN), "{shape}: {work:?}");
+      assert_eq!(run_state().scan_failures.get(), read as u32 + 1, "{shape}");
+   }
+}
+
+#[test]
+fn an_empty_list_is_accepted_in_both_shapes() {
+   for shape in [r#"{"quests":[]}"#, "[]"] {
+      stop();
+      host::with(|h| {
+         h.user = Some(11);
+         h.clock += 60_000;
+         h.replies.push_back((200, shape.to_owned()));
+      });
+      start();
+      elapse(1);
+      assert_eq!(run_state().scan_failures.get(), 0, "{shape}");
+      assert!(matches!(run_state().scan.get(), Scan::Idle), "{shape}");
+   }
+}
+
+/// Runs one pass of the loop with its request held, changes the world, then
+/// lets the pass end.
+fn held_pass(change: impl FnOnce()) {
+   host::with(|h| h.held = true);
+   let mut pass = std::pin::pin!(async {
+      host::with(|h| h.clock += 1_000);
+      turn().await;
+   });
+   assert!(host::poll(pass.as_mut()).is_pending(), "nothing was in flight");
+   change();
+   host::with(|h| h.held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+}
+
+fn sign_in(user: Option<u64>) {
+   host::with(|h| h.user = user);
+}
+
+#[test]
+fn a_late_completion_for_another_account_changes_nothing() {
+   set("tryToClaimReward", true);
+   begin(video);
+   elapse(2);
+   sent();
+   let seen = || run_state().queue(|items| (items[0].progress, items[0].completed));
+   let before = seen();
+   held_pass(|| {
+      sign_in(Some(22));
+      host::with(|h| h.replies.push_back(progress("WATCH_VIDEO", 20, true)));
+   });
+   assert_eq!(seen(), before);
+   sent();
+   elapse(60);
+   assert_eq!(sent(), Vec::<String>::new());
+}
+
+#[test]
+fn an_account_change_without_a_callback_ends_the_run() {
+   for before in [Some(11), None] {
+      stop();
+      sign_in(Some(11));
+      begin(video);
+      elapse(1);
+      sent();
+      let shown = banners();
+      // A missing account for a moment sends nothing and keeps the queue.
+      sign_in(before);
+      if before.is_none() {
+         elapse(20);
+         assert_eq!(sent(), Vec::<String>::new());
+         assert!(running() && run_state().queue(|items| items.len() == 1));
+      }
+      sign_in(Some(22));
+      elapse(60);
+      assert_eq!(sent(), Vec::<String>::new(), "{before:?}");
+      assert!(!running(), "{before:?}");
+      assert_eq!(banners(), shown + 1, "{before:?}");
+   }
+}
+
+#[test]
+fn a_request_dropped_while_the_account_is_missing_is_not_a_failure() {
+   begin(video);
+   elapse(2);
+   held_pass(|| sign_in(None));
+   sign_in(Some(11));
+   assert_eq!(run_state().queue(|items| items[0].failures), 0);
+   assert!(running());
+}
+
+#[test]
+fn start_without_an_account_sends_nothing_until_the_next_start() {
+   host::with(|h| {
+      h.clock = 1_000_000;
+      h.server = Some(video);
+   });
+   start();
+   elapse(10);
+   assert!(!running());
+   assert_eq!(host::with(|h| h.toasts.len()), 1);
+   sign_in(Some(11));
+   elapse(60);
+   assert_eq!(sent(), Vec::<String>::new());
+   start();
+   elapse(1);
+   assert_eq!(sent().len(), 1);
+}
+
+#[test]
+fn a_late_list_failure_from_an_old_run_counts_for_nothing() {
+   begin(video);
+   held_pass(|| {
+      stop();
+      start();
+      host::with(|h| h.replies.push_back((500, "{}".to_owned())));
+   });
+   assert_eq!(run_state().scan_failures.get(), 0);
+   sent();
+   elapse(1);
+   assert_eq!(sent().first().map(|line| line.ends_with(SCAN)), Some(true));
+}
+
+/// Writes that wait for their pacing slot when the account changes never leave.
+#[test]
+fn writes_queued_across_an_account_change_never_leave() {
+   use crate::host::discord_write::WriteMethod;
+   fn claim(_: &str) -> (u16, String) { two_rewards() }
+   fn enrollment(_: &str) -> (u16, String) { listed(&[quest("v", "WATCH_VIDEO", 20, false)]) }
+   fn badge_batch(call: &str) -> (u16, String) {
+      if call.contains("games.json") {
+         return (200, r#"[{"id":"1","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned());
+      }
+      (200, r#"{"analytics_token":"t"}"#.to_owned())
+   }
+   let cases: [(&str, fn(&str) -> (u16, String)); 3] =
+      [("tryToClaimReward", claim), ("autoEnroll", enrollment), ("badge", badge_batch)];
+   for (case, server) in cases {
+      stop();
+      host::with(|h| {
+         h.settings.clear();
+         h.user = Some(11);
+         h.clock += 1_000_000;
+         h.server = Some(server);
+      });
+      if case == "badge" {
+         host::run(start_badge(1));
+      } else {
+         set(case, true);
+         start();
+      }
+      host::run(traffic::send_once(traffic::Lease::current().unwrap(), WriteMethod::Post, "/first", None, || true)).unwrap();
+      sent();
+      host::with(|h| h.sleep_held = true);
+      let mut pass = std::pin::pin!(turn());
+      assert!(host::poll(pass.as_mut()).is_pending(), "{case}: the write was not queued");
+      sent();
+      sign_in(Some(22));
+      host::with(|h| h.sleep_held = false);
+      assert!(host::poll(pass.as_mut()).is_ready());
+      assert_eq!(sent(), Vec::<String>::new(), "{case}");
+   }
+}
+
+#[test]
+fn a_signed_out_answer_during_a_pause_still_ends_the_run() {
+   fn on_list(call: &str) -> (u16, String) {
+      if call == SCAN { (401, "{}".to_owned()) } else { claim_and_video(call) }
+   }
+   fn on_write(call: &str) -> (u16, String) {
+      if call == SCAN { claim_and_video(call) } else { (401, "{}".to_owned()) }
+   }
+   for (case, server) in [("list read", on_list as fn(&str) -> (u16, String)), ("task write", on_write)] {
+      stop();
+      sent();
+      host::with(|h| h.clock += 1_000_000);
+      begin(claim_and_video);
+      elapse(if case == "task write" { 1 } else { 0 });
+      serve(server);
+      run_state().queue_mut(|items| items.iter_mut().for_each(|item| item.next_due = 0));
+      host::with(|h| h.clock += 2_000);
+      let shown = banners();
+      held_pass(pause_queue);
+      assert_eq!(banners(), shown + 1, "{case}");
+      assert!(!running(), "{case}");
+      sent();
+      // The Resume button and command only act on a paused run.
+      assert!(!matches!(run_state().engine.get(), Engine::Paused(_)), "{case}");
+      elapse(60);
+      assert_eq!(sent(), Vec::<String>::new(), "{case}");
+   }
+}
+
+#[test]
+fn a_signed_out_badge_request_ends_the_run() {
+   fn on_read(_: &str) -> (u16, String) { (401, "{}".to_owned()) }
+   fn on_write(call: &str) -> (u16, String) {
+      if call.contains("games.json") {
+         return (200, r#"[{"id":"1","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned());
+      }
+      if call.starts_with("GET /users/@me?") {
+         return (200, r#"{"analytics_token":"t"}"#.to_owned());
+      }
+      (401, "{}".to_owned())
+   }
+   for (case, server) in [("analytics read", on_read as fn(&str) -> (u16, String)), ("science write", on_write)] {
+      host::with(|h| {
+         h.user = Some(11);
+         h.clock += 1_000_000;
+         h.server = Some(server);
+      });
+      let shown = banners();
+      host::run(start_badge(1));
+      elapse(5);
+      assert_eq!(banners(), shown + 1, "{case}");
+      assert!(!badge::present(), "{case}");
+      sent();
+      elapse(60);
+      assert_eq!(sent(), Vec::<String>::new(), "{case}");
+   }
+}
+
+#[test]
+fn a_channel_lookup_from_an_old_run_is_not_reused() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("a", "PLAY_ACTIVITY", 600, true)]);
+      }
+      if call == "GET /users/@me/channels" {
+         // Stop and Start land while the first lookup is in flight.
+         if sent_to("/users/@me/channels").len() == 1 {
+            stop();
+            start();
+         }
+         return (200, r#"[{"id":"7","type":1}]"#.to_owned());
+      }
+      progress("PLAY_ACTIVITY", 30, false)
+   });
+   elapse(10);
+   assert_eq!(sent_to("/users/@me/channels").len(), 2);
+}
+
+#[test]
+fn a_late_restriction_from_an_old_run_leaves_the_new_run_alone() {
+   fn restart() {
+      stop();
+      start();
+   }
+   fn switch() {
+      sign_in(Some(22));
+      on_account_switched(22);
+      start();
+   }
+   // A restriction stays in memory, so each case has its own first account.
+   for (case, change, first, last) in [("restart", restart as fn(), 11, 11), ("switch", switch, 33, 22)] {
+      stop();
+      host::with(|h| h.clock += 1_000_000);
+      sign_in(Some(first));
+      serve(video);
+      start();
+      let mut shown = 0;
+      held_pass(|| {
+         change();
+         shown = banners();
+         host::with(|h| h.replies.push_back(
+            (200, r#"{"quests":[],"quest_access_suspended_until":"2099-01-01T00:00:00Z"}"#.to_owned())));
+      });
+      assert_eq!(banners(), shown, "{case}");
+      assert!(running(), "{case}");
+      // The restriction belongs to the account that asked, also after a restart.
+      assert_eq!(traffic::suspended(), first == last, "{case}");
+      sent();
+      if first != last {
+         elapse(1);
+         assert_eq!(sent().first().map(|line| line.ends_with(SCAN)), Some(true), "{case}");
+      }
+   }
 }

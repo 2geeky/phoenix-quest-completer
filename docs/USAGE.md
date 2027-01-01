@@ -6,11 +6,11 @@
 
 1. Install the component in a [compatible host](BUILDING.md#host-requirements).
 2. Open the plugin settings. Review automatic enrollment before starting.
-3. Keep automatic reward claims and the achievement fallback off unless you intend to use them.
+3. Keep automatic reward claims off unless you intend to use them.
 4. Run `/phoenix preview` to check the panel. This does not start the engine or send quest progress.
 5. Run `/phoenix start` when ready. Select **Pause** to reveal **Resume** and **Stop**.
 
-Auto-start and automatic enrollment are off by default. With enrollment on, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting.
+Auto-start and automatic enrollment are off by default. With enrollment on, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting. Start does nothing until the host reports that account, so start again if it says so.
 
 ## Commands
 
@@ -20,14 +20,14 @@ These are local Sunbird commands. `action` is the first argument. `pause` and `r
 | --- | --- |
 | `/phoenix start` | Starts the engine. A later tick scans and processes eligible quests. |
 | `/phoenix pause` | Suspends the whole queue. |
-| `/phoenix resume` | Continues a paused queue. |
+| `/phoenix resume` | Continues a paused queue or badge run. Otherwise starts nothing and replies `Nothing is paused`. |
 | `/phoenix stop` | Ends the run immediately and clears the local queue and filters. |
 | `/phoenix status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
 | `/phoenix preview` | Shows the status panel for 15 seconds. Does not start quest work. |
 | `/phoenix types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/phoenix debug` | Fetches a read-only summary and a sample configuration shape. |
-| `/phoenix pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. |
-| `/phoenix resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. |
+| `/phoenix pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. A repeated filter, ignoring case, is added once. |
+| `/phoenix resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. Replies `No pause filter matches` when nothing was removed. |
 
 A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. Stop and account changes clear them.
 
@@ -50,13 +50,13 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
-| Achievement bypass | `achievementBypass` | `false` | Enables the OAuth fallback for activity achievements. It can create an application grant and attempts to remove newly created grants afterward. |
+| Achievement bypass | `achievementBypass` | `false` | Declined. The plugin never authorizes an activity for an achievement quest, whatever this is set to. |
 | Verbose Logging | `verbose` | `false` | Adds per-task write diagnostics. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims. |
 
 Video Concurrency (1-4) and Game Concurrency (1-3) are sliders. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus the random delay. Later replacements start when their slot is available.
 
-The achievement fallback uses a separate network path and has narrower cleanup guarantees. Read [achievement authorization](ARCHITECTURE.md#achievement-authorization) before enabling it.
+Earlier versions could authorize an activity to finish an achievement quest. See [achievement authorization](ARCHITECTURE.md#achievement-authorization).
 
 ## Status panel
 
@@ -94,6 +94,8 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | --- | --- |
 | Nothing is queued | Check `/phoenix debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
 | Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue stops and sends no more quest requests until the end time. Without a readable end time, restart Sunbird to check again. |
+| Signed out, HTTP 401 | Discord rejected the session. The queue stops, clears and sends no more requests. Sign in again, then run `/phoenix start`. `/phoenix status` shows the reason. |
+| Last scan failed, or 5 failures in a row | Claims and quest progress wait until a quest list is read, also after a rate limit. After 5 failed reads in a row the queue stops. Start it again once Discord answers. Rate limits do not count. |
 | New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. |
 | No channel for a stream key | Activity tasks need a suitable DM or guild voice channel in the account's accessible channel lists. Desktop play does not. |
 | Reward needs a CAPTCHA | Complete the claim through Discord. The plugin does not solve CAPTCHAs. |

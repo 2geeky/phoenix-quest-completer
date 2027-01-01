@@ -9,10 +9,19 @@ pub(crate) fn start() {
    }
    // A finished badge run only holds the card open.
    badge::clear();
+   let Some(user) = current_user() else {
+      toast("Phoenix Quests did not start: no signed-in account yet. Start it again.");
+      draw_panel();
+      return;
+   };
+   // A queue of another account is dropped, not resumed.
+   if notice_account() { return; }
    let state = run_state();
-   if state.account.get().is_none() { state.account.set(current_user()); }
    match state.start(now()) {
-      Some(true) => DETAILS.set(true),
+      Some(true) => {
+         state.account.set(Some(user));
+         DETAILS.set(true);
+      },
       Some(false) => {},
       None => return,
    }
@@ -31,6 +40,53 @@ pub(crate) fn pause_queue() {
    }
 }
 
+/// The `pause` action: the whole run, or the quests matching `target`.
+pub(crate) fn pause_command(target: &str) -> String {
+   if target.trim().is_empty() {
+      pause_queue();
+      return title();
+   }
+   let needle = target.trim().to_owned();
+   run_state().paused_mut(|paused| {
+      if !paused.iter().any(|item| item.to_lowercase() == needle.to_lowercase()) {
+         paused.push(needle.clone());
+      }
+   });
+   let stamp = pause_slot_stamp();
+   run_state().queue_mut(|active_list| {
+      for active in active_list {
+         if !active.done
+            && (active.id == needle || active.name.to_lowercase().contains(&needle.to_lowercase()))
+         {
+            active.pause_slot(stamp);
+         }
+      }
+   });
+   draw_panel();
+   format!("Paused {}", target.trim())
+}
+
+/// The `resume` action: a paused run, or the pause filters contained in `target`.
+pub(crate) fn resume_command(target: &str) -> String {
+   if target.trim().is_empty() {
+      let paused = match badge::snapshot() {
+         Some(run) => run.state == badge::State::Paused,
+         None => matches!(run_state().engine.get(), Engine::Paused(_)),
+      };
+      if !paused { return "Nothing is paused".to_owned(); }
+      start();
+      return title();
+   }
+   let removed = run_state().paused_mut(|paused| {
+      let before = paused.len();
+      paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
+      paused.len() < before
+   });
+   if !removed { return format!("No pause filter matches {}", target.trim()); }
+   draw_panel();
+   format!("Resumed {}", target.trim())
+}
+
 pub(crate) fn stop() {
    run_state().stop();
    badge::clear();
@@ -38,18 +94,20 @@ pub(crate) fn stop() {
    draw_panel();
 }
 
-/// Discord restricted this account's quests: end the queue instead of rescanning.
-pub(crate) fn halt_suspended() {
-   if !matches!(run_state().engine.get(), Engine::Stopped) { stop(); }
-   let text = "Discord has suspended quests on this account.";
-   log(Level::Warn, text);
-   alert("Phoenix Quests stopped", text);
+/// Ends the run for a reason only the user can clear, and keeps it for Status.
+/// Nothing is sent again until an explicit Start, which scans first.
+pub(crate) fn halt(reason: &'static str) {
+   stop();
+   run_state().halted.set(Some(reason));
+   log(Level::Warn, reason);
+   alert("Phoenix Quests stopped", reason);
 }
 
 pub(crate) async fn quest_types() -> Result<String, String> {
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
-   traffic::ready()?;
-   let quests = quest::fetch(|| true).await?;
+   traffic::ready().map_err(|err| err.to_string())?;
+   let lease = traffic::Lease::current().ok_or("no confirmed account for the quest scan")?;
+   let quests = quest::fetch(lease, || true).await.map_err(|err| err.to_string())?;
    if current_user() != Some(account) {
       return Err("account changed during quest scan".to_owned());
    }
@@ -111,5 +169,83 @@ pub(crate) fn on_ui_event(tag: Hook, event: ui_handler::Event) {
          toast("Phoenix Quests stopped");
       },
       _ => {},
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::{fixtures::item, host::{self, run}};
+
+   fn filters() -> Vec<String> {
+      run_state().paused(Clone::clone)
+   }
+
+   /// A one-game badge run that has finished.
+   fn finished_badge() {
+      host::with(|h| {
+         h.user = Some(7);
+         h.clock = 10_000_000;
+         h.replies = [
+            (200, r#"{"analytics_token":"token"}"#.to_owned()),
+            (200, r#"[{"id":"1","name":"Game","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned()),
+            (204, String::new()),
+         ].into();
+      });
+      run(badge::start(1)).unwrap();
+      run(badge::tick());
+   }
+
+   #[test]
+   fn resume_on_a_finished_badge_starts_nothing_and_keeps_the_card() {
+      finished_badge();
+      let reply = resume_command("");
+      assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Completed));
+      assert!(run_state().engine.get() == Engine::Stopped);
+      assert_eq!(reply, "Nothing is paused");
+   }
+
+   #[test]
+   fn resume_acts_only_on_a_paused_run() {
+      crate::host::with(|h| h.user = Some(11));
+      run_state().account.set(Some(11));
+      for engine in [Engine::Stopped, Engine::Running, Engine::Finished] {
+         run_state().engine.set(engine);
+         assert_eq!(resume_command("  "), "Nothing is paused");
+         assert!(run_state().engine.get() == engine);
+      }
+      run_state().engine.set(Engine::Paused(1));
+      assert_eq!(resume_command(""), "Phoenix Quests · Running");
+      assert!(run_state().engine.get() == Engine::Running);
+   }
+
+   #[test]
+   fn a_duplicate_pause_adds_no_second_filter() {
+      assert_eq!(pause_command("Alpha"), "Paused Alpha");
+      assert_eq!(pause_command(" alpha "), "Paused alpha");
+      assert_eq!(filters(), ["Alpha"]);
+   }
+
+   #[test]
+   fn resume_reports_success_only_when_it_removed_a_filter() {
+      run_state().set_paused(vec!["alpha".to_owned(), "beta".to_owned()]);
+      assert_eq!(resume_command("gamma"), "No pause filter matches gamma");
+      assert_eq!(filters(), ["alpha", "beta"]);
+      assert_eq!(resume_command("   "), "Nothing is paused");
+      assert_eq!(filters(), ["alpha", "beta"]);
+      assert_eq!(resume_command("ALPHA quest"), "Resumed ALPHA quest");
+      assert_eq!(filters(), ["beta"]);
+   }
+
+   #[test]
+   fn pause_by_name_releases_the_matching_slot_once() {
+      host::with(|h| h.clock = 5_000);
+      let mut video = item("q", quest::Kind::Video);
+      video.started = true;
+      run_state().set_queue(vec![video]);
+      pause_command("q");
+      host::with(|h| h.clock = 9_000);
+      pause_command("q");
+      assert_eq!(run_state().queue(|items| items[0].video_suspended_at), Some(5_000));
    }
 }

@@ -1,11 +1,36 @@
 use crate::*;
 
-pub(crate) async fn refresh() -> Result<bool, String> {
-   let account = current_user().ok_or("no confirmed account for the quest scan")?;
-   let quests = quest::fetch(|| tick_active() && current_user() == Some(account)).await?;
+/// Why a scan was not accepted.
+pub(crate) enum Missed {
+   /// The request was cancelled before it was sent.
+   Skipped,
+   /// Discord asked to wait, which is not a failure.
+   Limited,
+   Failed(String),
+}
+
+impl From<String> for Missed {
+   fn from(reason: String) -> Self {
+      Self::Failed(reason)
+   }
+}
+
+impl From<quest::ReadError> for Missed {
+   fn from(err: quest::ReadError) -> Self {
+      match err {
+         quest::ReadError::Traffic(traffic::Error::Cancelled) => Self::Skipped,
+         quest::ReadError::Traffic(traffic::Error::Limited(_)) => Self::Limited,
+         err => Self::Failed(err.to_string()),
+      }
+   }
+}
+
+pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
+   let account = lease.account();
+   let quests = quest::fetch(lease, tick_active).await?;
    if !tick_active() { return Ok(false); }
    if current_user() != Some(account) {
-      return Err("account changed during quest scan".to_owned());
+      return Err("account changed during quest scan".to_owned().into());
    }
    let options = Options::load();
    let stamp = now();
@@ -78,7 +103,6 @@ pub(crate) async fn refresh() -> Result<bool, String> {
                orbs: quest.orbs,
                sealed: quest.sealed.clone(),
                expires: quest.expires,
-               bypass_tried: false,
                note: note.to_owned(),
             });
          }
@@ -94,14 +118,14 @@ pub(crate) async fn refresh() -> Result<bool, String> {
             pending = true;
             continue;
          }
-         let response = quest::enroll(quest, options.verbose, account).await;
+         let response = quest::enroll(lease, quest, options.verbose).await;
          if let Ok(response) = &response && response.status == 429 {
             let wait = traffic::cooldown(response).unwrap_or(60_000);
             cooldown::record(account, now().saturating_add(wait))?;
          }
          if !tick_active() { return Ok(false); }
          if current_user() != Some(account) {
-            return Err("account changed during enrollment".to_owned());
+            return Err("account changed during enrollment".to_owned().into());
          }
          match response {
             Ok(response) if (200..300).contains(&response.status) => enrolled = true,
@@ -147,7 +171,7 @@ pub(crate) async fn refresh() -> Result<bool, String> {
          active.kind = task.kind;
          active.progress = active.progress.max(progress);
          if quest.completed {
-            if !active.completed { newly_completed.push(active.id.clone()); }
+            if !active.completed { newly_completed.push(short_name(&active.name, 24)); }
             active.done = true;
             active.completed = true;
             active.note = "completed".to_owned();
@@ -175,7 +199,6 @@ pub(crate) async fn refresh() -> Result<bool, String> {
             orbs: quest.orbs,
             sealed: quest.sealed.clone(),
             expires: quest.expires,
-            bypass_tried: false,
             note: if quest.completed {
                "completed".to_owned()
             } else {
@@ -193,6 +216,12 @@ pub(crate) async fn refresh() -> Result<bool, String> {
       }
    });
    run_state().set_queue(active_list);
+   // Announced after the queue keeps them, so a rescan cannot repeat one.
+   if options.notify {
+      for name in newly_completed {
+         toast(&format!("Completed · {name}"));
+      }
+   }
    let queued = run_state().queue(Vec::len);
    log(
       Level::Info,
@@ -220,6 +249,7 @@ pub(crate) async fn claim_done() {
          .cloned()
          .collect::<Vec<_>>()
    });
+   let Some(lease) = traffic::Lease::current() else { return; };
    for active in pending {
       run_state().queue_mut(|active_list| {
          if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
@@ -238,9 +268,9 @@ pub(crate) async fn claim_done() {
          sealed: active.sealed.clone(),
          expires: active.expires,
       };
-      let result = quest::claim(&quest).await;
+      let result = quest::claim(lease, &quest).await;
       // A claim that never left is tried again after a resume.
-      if matches!(&result, Err(err) if err == traffic::STOPPED) {
+      if matches!(result, Err(traffic::Error::Cancelled)) {
          run_state().queue_mut(|active_list| {
             if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
                item.claim_attempted = false;
@@ -271,7 +301,28 @@ pub(crate) async fn claim_done() {
               false,
             );
          },
-         Err(err) => done(&active.id, &err, false),
+         Err(err) => done(&active.id, &err.to_string(), false),
       }
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::{fixtures::item, host::{self, run}};
+
+   #[test]
+   fn a_completion_seen_by_a_scan_is_announced_once() {
+      host::with(|h| h.user = Some(11));
+      run_state().account.set(Some(11));
+      run_state().engine.set(Engine::Running);
+      run_state().begin_tick();
+      run_state().set_queue(vec![item("1", quest::Kind::Video)]);
+      let listed = r#"{"quests":[{"id":"1","config":{"task_config_v2":{"tasks":{"WATCH_VIDEO":{"target":10}}}},"user_status":{"enrolled_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:00Z"}}]}"#;
+      host::with(|h| h.replies = [(200, listed.to_owned()), (200, listed.to_owned())].into());
+      assert!(run(refresh(traffic::Lease::current().unwrap())).is_ok());
+      assert_eq!(host::with(|h| h.toasts.clone()), ["Completed · 1"]);
+      assert!(run(refresh(traffic::Lease::current().unwrap())).is_ok());
+      assert_eq!(host::with(|h| h.toasts.len()), 1);
    }
 }

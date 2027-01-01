@@ -16,6 +16,7 @@ pub(crate) fn status_text() -> String {
       let queue = Queue::new(items);
       let stamp = now();
       let mut lines = vec![title(), queue.summary(stamp, false)];
+      lines.extend(run_state().halted.get().map(str::to_owned));
       let (left, total) = queue.counts();
       if total > 0 {
          lines.push(format!("{}/{} done     {} failed", queue.completed.len(), total, queue.failed.len()));
@@ -320,11 +321,14 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
       Engine::Finished if failed == 0 => "completed",
       Engine::Finished => "queue ended",
       Engine::Paused(_) => "paused",
+      Engine::Stopped if traffic::suspended() => "blocked",
       Engine::Stopped => "stopped",
       Engine::Running if matches!(run_state().scan.get(), Scan::Failed) => "retrying",
+      Engine::Running if wait > 0 && left == 0 => "blocked",
       Engine::Running if total == 0 && (matches!(run_state().scan.get(), Scan::Busy) || run_state().last_scan.get() == 0) => "scanning…",
       Engine::Running if total == 0 => "no quests · checking again",
-      Engine::Running if total > 0 && left == 0 => "completed",
+      // Every row has settled, but no scan has confirmed the end of the run.
+      Engine::Running if total > 0 && left == 0 => "confirming",
       Engine::Running => "running",
    }.to_owned();
    let word = title.clone();
@@ -500,6 +504,7 @@ mod regression_tests {
 
    #[test]
    fn pausing_one_video_during_queue_pause_does_not_count_queue_pause_time() {
+      host::with(|host| host.user = Some(11));
       let mut video = pending("Video", quest::Kind::Video, 300, true);
       video.progress = 30;
       video.last_post = 1_000;
@@ -530,6 +535,7 @@ mod regression_tests {
 
    #[test]
    fn queue_pause_does_not_double_count_a_single_quest_pause() {
+      host::with(|host| host.user = Some(11));
       let mut video = pending("Video", quest::Kind::Video, 300, true);
       video.progress = 30;
       video.last_post = 1_000;
@@ -591,7 +597,7 @@ mod regression_tests {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, opened: false, progress: 0,
          next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
-         earlier: false, claimed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
+         earlier: false, claimed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
          claim_attempted: false,
       }
    }
@@ -710,6 +716,32 @@ mod regression_tests {
    }
 
    #[test]
+   fn the_header_says_completed_only_for_an_ended_run_without_failures() {
+      let rows = [item("done", quest::Kind::Game, true), item("failed", quest::Kind::Game, false)];
+      run_state().engine.set(Engine::Running);
+      assert!(card(&rows, false).title.starts_with("confirming"));
+      assert!(card(&rows[..1], false).title.starts_with("confirming"));
+      run_state().engine.set(Engine::Finished);
+      assert_eq!(card(&rows, false).title, "queue ended");
+      assert_eq!(card(&rows[..1], false).title, "completed");
+   }
+
+   #[test]
+   fn a_held_signup_or_a_suspended_account_reads_as_blocked() {
+      sign_in(Some(7));
+      set_clock(1_000);
+      run_state().engine.set(Engine::Running);
+      run_state().last_scan.set(1);
+      cooldown::record(current_user().unwrap(), 600_000).unwrap();
+      assert!(card(&[], false).title.starts_with("blocked"));
+      assert!(card(&[item("done", quest::Kind::Game, true)], false).title.starts_with("blocked"));
+      run_state().engine.set(Engine::Stopped);
+      assert_eq!(card(&[], false).title, "stopped");
+      traffic::suspend(current_user().unwrap(), 600_000);
+      assert_eq!(card(&[], false).title, "blocked");
+   }
+
+   #[test]
    fn paused_and_terminal_entries_never_hold_slots() {
       let tasks = [
          pending("Paused", quest::Kind::Video, 10, true),
@@ -723,12 +755,13 @@ mod regression_tests {
       let bar = panel.progress.unwrap();
       assert_eq!(bar.start, "1/3 · 1 failed");
       assert_eq!(bar.end, "");
-      assert!(panel_view(&tasks[1..]).title.starts_with("completed · "));
+      assert!(panel_view(&tasks[1..]).title.starts_with("confirming · "));
       assert_eq!(panel_view(&tasks[1..]).subtitle, "");
    }
 
    #[test]
    fn preview_controls_do_not_start_work_and_stop_frees_slots() {
+      host::with(|host| host.user = Some(11));
       fn press(tag: Hook) {
          on_ui_event(tag, ui_handler::Event::Press);
       }
@@ -794,6 +827,7 @@ mod regression_tests {
 
    #[test]
    fn floating_panel_follows_the_run() {
+      host::with(|host| host.user = Some(11));
       let mut video = pending("One", quest::Kind::Video, 120, true);
       video.orbs.add(100, 120);
       run_state().set_queue(vec![video, item("Broken", quest::Kind::Game, false)]);
@@ -811,6 +845,7 @@ mod regression_tests {
 
    #[test]
    fn a_closed_panel_stays_closed_until_asked_for() {
+      host::with(|host| host.user = Some(11));
       run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
       start();
       draw_panel();
@@ -826,6 +861,7 @@ mod regression_tests {
 
    #[test]
    fn a_build_without_floating_panels_keeps_the_docked_card() {
+      host::with(|host| host.user = Some(11));
       host::with(|host| host.float_refused = true);
       PANEL.with_borrow_mut(|slot| *slot = host::ui::add_user_panel(None).ok());
       run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
@@ -837,6 +873,7 @@ mod regression_tests {
 
    #[test]
    fn late_responses_cannot_update_a_paused_or_restarted_queue() {
+      host::with(|host| host.user = Some(11));
       let task = pending("Video", quest::Kind::Video, 120, true);
       let update = Active { progress: 10, ..task.clone() };
       run_state().set_queue(vec![task.clone()]);
@@ -1008,7 +1045,8 @@ mod regression_tests {
    }
 
    #[test]
-   fn unknown_startup_identity_does_not_invent_an_account_switch() {
+   fn a_first_notification_for_the_owner_is_not_a_switch() {
+      sign_in(Some(123));
       start();
       on_account_switched(123);
       assert!(running());
@@ -1091,7 +1129,7 @@ mod regression_tests {
       assert_eq!(quest::expiry_ms("2000-02-29T12:34:56.789+00:00"), Some(951827696789));
       assert_eq!(quest::expiry_ms("2026-02-29T00:00:00Z"), None);
       assert_eq!(quest::expiry_ms("2026-12-17T25:00:00Z"), None);
-      assert_eq!(quest::expiry_ms("2026-12-17T00:00:00+02:00"), None);
+      assert_eq!(quest::expiry_ms("2026-12-17T00:00:00+02:00"), Some(1_797_458_400_000));
    }
 
    #[test]

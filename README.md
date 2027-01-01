@@ -20,13 +20,13 @@ Collapsed:
 | Video | Reports watched time to Discord. |
 | Desktop game | Sends play heartbeats. No game runs. |
 | Activity | Sends heartbeats with a stream key taken from one of your channels. |
-| Activity achievement | Tries heartbeats. An OAuth fallback exists and is off by default. |
+| Activity achievement | Tries heartbeats. The plugin never authorizes an activity for you. |
 | Streaming, console, in-game achievement | Skips the task. `/phoenix status` lists it with the reason. |
 
 - **Parallel slots.** Up to 4 video quests and 3 game quests run at the same time.
 - **Quest panel.** See what runs, the time left and the Orbs still to earn. Drag the panel, collapse it, and pause or resume from its header.
 - **Rate limit handling.** When Discord refuses new signups, the panel counts down and accepted quests keep running.
-- **Opt-in actions.** Automatic enrollment, auto-start, reward claims and the achievement fallback are all off until you turn them on.
+- **Opt-in actions.** Automatic enrollment, auto-start, and reward claims are all off until you turn them on.
 
 A sent heartbeat does not guarantee a finished quest or a reward.
 

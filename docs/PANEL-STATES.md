@@ -51,12 +51,23 @@ video rows. The progress count covers only this run.
 | Empty queue | `no quests` | pause | none |
 | Last scan failed | `retrying  · 0/9` | pause | none |
 | Paused | `paused  · 3/9 · 700 left 🔮` | stop, resume | none |
+| All rows settled, end not yet confirmed | `confirming  · 9/9` | pause | none |
+| Signups held with nothing else to run | `blocked` | pause | none |
+| Account suspended from quests | `blocked` | none | none |
 | All done | `completed  · 9/9` | none | none |
 | Ended with failures | `queue ended  · 8/9 · 1 failed` | none | none |
+
+A failed or rate-limited scan holds claims and quest work. After 5 failed reads in a row, or a
+401 from Discord, the run stops and `/orion status` shows the reason.
 
 `/orion preview` opens the panel for 15 seconds. It does not scan or send
 progress. Pause preserves the queue and the run
 count. `stop` clears the queue. The next run counts from zero.
+
+`completed` appears only after the run has ended with no failed quest.
+
+A quest whose end, completion or claim time cannot be read is left out of the
+queue, so nothing is written for it.
 
 Automatic reward claiming is one attempt per quest. A CAPTCHA or claim error
 does not keep the queue scanning. Full failure notes remain in `/orion status`.

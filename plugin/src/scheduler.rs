@@ -3,6 +3,9 @@ use crate::*;
 /// How often the quest list is refetched.
 pub(crate) const SCAN_MS: u64 = 30_000;
 
+/// The failed list reads in a row that end the run.
+const MAX_SCAN_FAILURES: u32 = 5;
+
 /// Upstream's slider ranges: game 1 to 3, video 1 to 4.
 pub(crate) const MAX_GAME_CONCURRENCY: usize = 3;
 
@@ -71,21 +74,47 @@ pub(crate) fn record_initial_start(lane: &mut (usize, u64), limit: usize, stamp:
 }
 
 pub(crate) async fn tick() {
+   // A missing or foreign account starts nothing and takes no lane slot.
+   if !tick_active() { return; }
    let stamp = now();
    let mut settled_scan = false;
    if stamp.saturating_sub(run_state().last_scan.get()) >= SCAN_MS {
+      let Some(lease) = traffic::Lease::current() else { return; };
       run_state().scan.set(Scan::Busy);
       draw_panel();
-      let result = refresh().await;
-      if !tick_active() { return; }
+      let result = refresh(lease).await;
+      // A stop or another account makes this answer nobody's business. A pause
+      // does not: a failure it brought still blocks work after the resume.
+      if !lease.valid() { return; }
       match result {
-         Err(err) => {
-            run_state().scan.set(Scan::Failed);
-            log(Level::Warn, &format!("scan: {err}"));
-            run_state().last_scan.set(stamp);
+         Ok(settled) => {
+            if !tick_active() { return; }
+            run_state().scan_failures.set(0);
+            run_state().list_rejected.set(false);
+            run_state().scan.set(Scan::Idle);
+            settled_scan = settled;
          },
-         Ok(settled) => { run_state().scan.set(Scan::Idle); settled_scan = settled; },
+         Err(Missed::Skipped) => return,
+         Err(missed) => {
+            run_state().scan.set(Scan::Failed);
+            run_state().list_rejected.set(true);
+            run_state().last_scan.set(stamp);
+            if let Missed::Failed(err) = missed {
+               log(Level::Warn, &format!("scan: {err}"));
+               let failures = run_state().scan_failures.get() + 1;
+               run_state().scan_failures.set(failures);
+               if failures >= MAX_SCAN_FAILURES {
+                  halt("Phoenix Quests could not read the quest list 5 times in a row.");
+               }
+            }
+            return;
+         },
       }
+      if !tick_active() { return; }
+   }
+   // No claim and no task write until a read is accepted.
+   if run_state().list_rejected.get() {
+      return;
    }
    claim_done().await;
    if !tick_active() { return; }
@@ -178,6 +207,7 @@ mod engine_tests {
 
    fn run_engine() {
       host::with(|host| host.user = Some(11));
+      run_state().account.set(Some(11));
       run_state().engine.set(Engine::Running);
       run_state().begin_tick();
    }
@@ -192,14 +222,13 @@ mod engine_tests {
    }
 
    #[test]
-   fn disabled_bypass_marks_the_achievement_failed_and_shows_the_hint() {
+   fn a_declined_bypass_marks_the_achievement_failed_and_shows_the_hint() {
       let active = failing_achievement();
-      host::run(achievement_fallback(&active, false, "heartbeat credited nothing"));
+      achievement_fallback(&active, "heartbeat credited nothing");
       let next = first();
       assert!(next.done, "the quest must leave the active lane");
       assert!(!next.completed);
-      assert!(next.note.contains("turn off achievement bypass"), "note: {}", next.note);
-      assert!(!next.note.contains("enable the achievement bypass"));
+      assert!(next.note.contains("the plugin declines the achievement bypass"), "note: {}", next.note);
       let banners = host::with(|host| host.banners.clone());
       assert_eq!(banners, [format!("werewolf failed: {}", next.note)]);
    }
@@ -264,7 +293,8 @@ mod engine_tests {
       });
       run_state().set_queue((0..2).map(|id| item(&id.to_string(), quest::Kind::Video)).collect());
       let listed = [0, 1].map(|id| format!(r#"{{"id":"{id}"}}"#)).join(",");
-      host::with(|host| host.replies = [(200, format!(r#"{{"quests":[{listed}]}}"#))].into());
+      let listed = (200, format!(r#"{{"quests":[{listed}]}}"#));
+      host::with(|host| host.replies = [listed.clone()].into());
       host::run(tick());
       first_posts(&mut seen);
       assert_eq!(seen.iter().map(|post| post.0.as_str()).collect::<Vec<_>>(), ["0"]);
@@ -274,7 +304,11 @@ mod engine_tests {
       host::run(tick());
       first_posts(&mut seen);
       assert_eq!(seen.len(), 1);
-      host::with(|host| host.clock = started + 45_000);
+      // The list is due again, and only an accepted read lets work go on.
+      host::with(|host| {
+         host.replies = [listed].into();
+         host.clock = started + 45_000;
+      });
       host::run(tick());
       first_posts(&mut seen);
       assert_eq!(seen.len(), 2);

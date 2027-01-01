@@ -35,7 +35,7 @@ pub struct State {
    pub held: bool,
    /// Every request the plugin sent, with the clock time it left.
    pub requests: Vec<(u64, String)>,
-   /// Answers a call when `replies` is empty.
+   /// Answers a call when `replies` is empty. Status 0 is a transport failure.
    pub server: Option<fn(&str) -> (u16, String)>,
    /// Clock time a Discord read takes.
    pub read_ms: u64,
@@ -148,7 +148,7 @@ async fn reply(call: String) -> Option<(u16, String)> {
    // The server runs outside the borrow, so it can change the host while its
    // request is still in flight.
    let (queued, server) = with(|state| (state.replies.pop_front(), state.server));
-   queued.or_else(|| server.map(|server| server(&call)))
+   queued.or_else(|| server.map(|server| server(&call))).filter(|(status, _)| *status != 0)
 }
 
 pub mod discord {

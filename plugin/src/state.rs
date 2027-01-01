@@ -46,7 +46,6 @@ pub(crate) struct Active {
    pub(crate) orbs:        quest::Orbs,
    pub(crate) sealed:      Option<String>,
    pub(crate) expires:     Option<u64>,
-   pub(crate) bypass_tried: bool,
    pub(crate) note:        String,
 }
 
@@ -86,10 +85,13 @@ impl Active {
 /// one. Borrows end inside the accessors, so none can be held across an await.
 #[derive(Default)]
 pub(crate) struct RunState {
+   /// The last confirmed account. While a run exists, it owns the run.
    pub(crate) account:      Cell<Option<u64>>,
    pub(crate) engine:       Cell<Engine>,
    /// Counts the pauses and stops.
    generation:              Cell<u64>,
+   /// Counts the stops and new runs, not the pauses.
+   run:                     Cell<u64>,
    /// The generation of the last tick. Only the engine loop can begin a tick, so
    /// a quick resume never reactivates a request left over from the previous one.
    ticking:                 Cell<u64>,
@@ -97,8 +99,15 @@ pub(crate) struct RunState {
    /// Name or ID filters of the quests the user paused.
    paused:                  RefCell<Vec<String>>,
    skipped:                 RefCell<Vec<String>>,
-   stream_key:              RefCell<Option<Result<String, String>>>,
+   stream_key:              RefCell<Option<Result<String, quest::ReadError>>>,
    pub(crate) scan:         Cell<Scan>,
+   /// Quest list reads that failed in a row. A rate limit is not one.
+   pub(crate) scan_failures: Cell<u32>,
+   /// The last list read was not accepted, so claims and jobs wait. Unlike
+   /// `scan`, a pause or the next read leaves it alone.
+   pub(crate) list_rejected: Cell<bool>,
+   /// Why Discord ended the last run, for the status command.
+   pub(crate) halted:       Cell<Option<&'static str>>,
    pub(crate) last_scan:    Cell<u64>,
    pub(crate) initial_starts: Cell<[(usize, u64); 2]>,
 }
@@ -149,16 +158,22 @@ impl RunState {
    }
 
    /// The key, or the finding that there is no channel to build one from.
-   pub(crate) fn stream_key(&self) -> Option<Result<String, String>> {
+   pub(crate) fn stream_key(&self) -> Option<Result<String, quest::ReadError>> {
       self.stream_key.borrow().clone()
    }
 
-   pub(crate) fn set_stream_key(&self, key: Option<Result<String, String>>) {
+   pub(crate) fn set_stream_key(&self, key: Option<Result<String, quest::ReadError>>) {
       self.stream_key.replace(key);
    }
 
+   pub(crate) fn run(&self) -> u64 {
+      self.run.get()
+   }
+
    pub(crate) fn tick_active(&self) -> bool {
-      self.engine.get() == Engine::Running && self.ticking.get() == self.generation.get()
+      self.engine.get() == Engine::Running
+         && self.ticking.get() == self.generation.get()
+         && self.account.get().is_some_and(|owner| current_user() == Some(owner))
    }
 
    pub(crate) fn begin_tick(&self) {
@@ -180,6 +195,10 @@ impl RunState {
          Engine::Finished => self.set_queue(Vec::new()),
          Engine::Stopped => {},
       }
+      self.run.set(self.run.get() + 1);
+      self.scan_failures.set(0);
+      self.list_rejected.set(false);
+      self.halted.set(None);
       self.initial_starts.set([(0, 0); 2]);
       self.last_scan.set(0);
       Some(true)
@@ -207,7 +226,10 @@ impl RunState {
       if self.engine.get() != Engine::Running { return false; }
       self.engine.set(Engine::Paused(stamp));
       self.generation.set(self.generation.get() + 1);
-      self.scan.set(Scan::Idle);
+      // A read in flight is abandoned; an earlier failure still stands.
+      if matches!(self.scan.get(), Scan::Busy) {
+         self.scan.set(if self.list_rejected.get() { Scan::Failed } else { Scan::Idle });
+      }
       true
    }
 
@@ -215,11 +237,15 @@ impl RunState {
    pub(crate) fn stop(&self) {
       self.engine.set(Engine::Stopped);
       self.generation.set(self.generation.get() + 1);
+      self.run.set(self.run.get() + 1);
       self.set_queue(Vec::new());
       self.set_paused(Vec::new());
       self.set_skipped(Vec::new());
       self.set_stream_key(None);
       self.scan.set(Scan::Idle);
+      self.scan_failures.set(0);
+      self.list_rejected.set(false);
+      self.halted.set(None);
       self.last_scan.set(0);
       self.initial_starts.set([(0, 0); 2]);
    }

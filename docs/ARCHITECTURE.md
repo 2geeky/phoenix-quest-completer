@@ -28,13 +28,12 @@ The [build guide](BUILDING.md#host-requirements) owns the compatible host revisi
 | [state.rs](../plugin/src/state.rs) | `RunState`: the engine, queue, filters, account and scan state, and their transitions. | `quest`. |
 | [scan.rs](../plugin/src/scan.rs) | Quest refresh and reward claims. | `quest`, `state`, and `cooldown`. |
 | [scheduler.rs](../plugin/src/scheduler.rs) | The engine tick, concurrency lanes, and start timing. | `scan`, `process`, and `state`. |
-| [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement fallback. | `quest`, `traffic`, and `achievement`. |
+| [process.rs](../plugin/src/process.rs) | Progress for one quest: video, desktop play, activity, and achievement heartbeats. | `quest` and `traffic`. |
 | [panel.rs](../plugin/src/panel.rs) | Panel content and status command text. Draws the docked card when the floating panel is refused. | `state`, `floating`, and host UI. |
 | [floating.rs](../plugin/src/floating.rs) | The floating panel: layout, in-place redraw, and the closed state. | `panel` and host UI. |
 | [quest.rs](../plugin/src/quest.rs) | Quest parsing, task selection, progress and claim requests, and channel-derived stream keys. | Host JSON and Discord reads, plus `traffic`. |
 | [traffic.rs](../plugin/src/traffic.rs) | Shared write pacing, rate-limit cooldowns, and guarded single-attempt writes. | Host clock, sleep, and Discord writes. |
 | [cooldown.rs](../plugin/src/cooldown.rs) | Enrollment deadlines stored by account. | Host plugin storage. |
-| [achievement.rs](../plugin/src/achievement.rs) | Optional OAuth/proxy achievement flow and grant cleanup. | Discord requests, generic HTTP, and account identity. |
 | [host.rs](../plugin/src/host.rs) | The single entry point for host calls. A native test build gets [a fake host](../plugin/src/host/fake.rs). | The SDK bindings. |
 
 The SDK is the plugin crate's only direct dependency. The host defines the imported interfaces and generates the bindings.
@@ -45,7 +44,7 @@ Initialization declares `/orion` and `/phoenix`, attempts to create the docked c
 
 The callback runs a one-second loop. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
 
-`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped.
+`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped. A separate run number rises on Stop and on a new run, but not on Pause. A request holds a lease of the account and run number. A request whose lease is no longer valid is not sent, and its answer cannot halt or change a later run.
 
 The queue is an in-memory vector of `Active` entries. Each entry holds the selected task, application ID, target, progress, next due time, failure count, lane state, completion state, claim state, and a status note.
 
@@ -63,7 +62,7 @@ Queue entries, pause filters, skipped quest IDs, and cached stream keys are tran
 
 ## Discovery and parsing
 
-A scan fetches `GET /quests/@me`. The parser accepts a `quests` array in an object or a bare array. It accepts snake_case and camelCase variants for selected fields. Null snake_case values allow a camelCase fallback.
+A scan fetches `GET /quests/@me`. The parser accepts a `quests` array in an object or a bare array. Any other shape is a failed read. It accepts snake_case and camelCase variants for selected fields. Null snake_case values allow a camelCase fallback.
 
 The parser reads the quest name, enrollment and completion timestamps, Orb amounts, task targets, application IDs, progress values, and sealed traffic metadata. A task-specific application ID takes precedence over the quest application ID.
 
@@ -123,45 +122,47 @@ Desktop play retains the greatest credited value. Repeated successful responses 
 
 Activities and activity achievements use a stream key built from an accessible DM or guild voice channel. The lookup can inspect up to 20 guilds. It caches a key, or the finding that no channel exists, until the run stops. Desktop play does not use this key.
 
-Activity achievements have an additional rule: once the target was already credited, a failed terminal request can still end the local entry as completed. The optional OAuth fallback accepts a successful progress response. These paths do not have the same timestamp requirement as desktop play and video.
+Activity achievements have an additional rule: once the target was already credited, a failed terminal request can still end the local entry as completed. This path does not have the same timestamp requirement as desktop play and video.
 
 ### Pacing and retries
 
 All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-1,800 ms apart. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
 
-Every write uses `send_once`: one attempt, with the account and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 holds later requests for `retry_after`, which is bounded, and long sleeps are split into host-sized chunks. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. The scan records its deadline for that account.
+Every write uses `send_once`: one attempt, with the lease and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 holds later requests for `retry_after`, which is bounded, and long sleeps are split into host-sized chunks. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. The scan records its deadline for that account.
 
-Reads that the queue makes on its own (quest scan, OAuth grant listing, channel lookup) wait out the same cooldown and then check that they are still wanted. `/orion types` and `/orion debug` report the cooldown instead of waiting. Grant removal can still run after a stop, but never for another account.
+Reads that the queue makes on its own (quest scan, channel lookup) wait out the same cooldown and then check that they are still wanted. `/orion types` and `/orion debug` report the cooldown instead of waiting.
+
+### Failures
+
+A 401 from Discord on a request with a valid lease stops the run, clears the queue, shows one alert and keeps the reason for `/phoenix status`. Only an explicit Start resumes, and it scans first. A 401 from a third party does not do this.
+
+A failed or rate-limited quest list read, or a response of the wrong shape, ends the tick. Claims and quest work wait until a later scan is accepted, including after Pause and Resume. Five failed reads in a row stop the run with a reason. A rate limit is not counted as a failure, and neither is a request that the plugin dropped itself.
 
 ## Stop and account changes
 
 Pause suspends scheduling. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
 
-Stop clears queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. The plugin records its account at initialization, or at Start if initialization had no identity. The first account notification fills an unknown identity. Repeated notifications for the same account preserve the queue and show no warning. A notification for a different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle startup identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
+Stop clears queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. Start needs a confirmed account. Without one it starts nothing and says so, also for auto-start, and the next Start tries again. That account owns the run: queue updates, claims and quest work happen only while it is the signed-in account. The loop compares the signed-in account with the owner, so a change ends the run even without a notification from the host. A briefly missing account keeps the queue and sends nothing for it. Repeated notifications for the same account preserve the queue and show no warning. A different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
 
-Every Discord write checks the account and whether the write is still wanted, after its pacing wait. A write queued before a pause, a stop or an account switch is dropped. A reward claim queued across a pause is sent after the resume. Desktop play also checks before the request and after the response, and a response for another account does not update the queue.
+Every Discord write checks the lease and whether the write is still wanted, after its pacing wait. A write queued before a pause, a stop or an account switch is dropped. A reward claim queued across a pause is sent after the resume. Desktop play also checks before the request and after the response, and a response for another account does not update the queue.
 
-These checks are not a transaction boundary. Pause and Stop cannot recall a request that was already sent. The achievement flow sends its `discordsays.com` requests directly, outside write pacing, and checks identity between stages. Stop the plugin and let outstanding work settle before switching accounts.
+These checks are not a transaction boundary. Pause and Stop cannot recall a request that was already sent. Stop the plugin and let outstanding work settle before switching accounts.
 
 ## Achievement authorization
 
-The OAuth fallback is disabled by default. It runs only for activity achievement handling when enabled. It is separate from the ordinary heartbeat path.
+The plugin declines this path. It does not authorize an application, list or delete grants, or contact an activity's `discordsays.com` endpoint. When heartbeats cannot finish an activity achievement, the quest is marked failed with that reason.
 
-The flow validates the application ID, confirms an account, and snapshots existing grants for that application. It then authorizes the application, obtains a proxy ticket, and sends authorization and progress requests to the application's `discordsays.com` endpoint.
-
-After the attempt, cleanup lists grants and attempts to delete matching grants absent from the snapshot. It preserves grants that existed before the attempt. Cleanup checks account identity before its main stages and stops if identity changes.
-
-Cleanup is best effort. Network errors, account changes, process termination, and gaps in per-request account checks can prevent complete cleanup. A failed grant snapshot aborts the flow before authorization. The native tests cover the request chain and its cancellation against a fake server. It has no recorded live check.
+The `achievementBypass` setting is still listed and defaults to off. It has no effect. Grants that an earlier version created and did not remove stay on the account until you remove them under Authorized Apps in Discord.
 
 ## Permissions and data
 
 The manifest requests three grants:
 
 - `discord_write` permits enrollment, progress and claim writes.
-- `http` supports requests to the activity proxy in the optional achievement flow.
+- `http` supports the badge helper's download of the public game catalog.
 - `gateway` remains granted for compatibility with existing plugin permissions. The plugin does not read user settings through it.
 
-The host owns Discord authentication. The optional achievement flow holds codes, tickets, and activity tokens in memory while it runs. The plugin has no telemetry service. Diagnostics can include quest names, task keys, and grant identifiers. Review and redact diagnostics before sharing them.
+The host owns Discord authentication. The plugin has no telemetry service. Diagnostics can include quest names and task keys. Review and redact diagnostics before sharing them.
 
 ## Build boundaries
 
