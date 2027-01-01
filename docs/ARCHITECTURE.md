@@ -175,7 +175,7 @@ These checks are not a transaction boundary. Pause and Stop cannot recall a requ
 
 The plugin declines this path. It does not authorize an application, list or delete grants, or contact an activity's `discordsays.com` endpoint. When heartbeats cannot finish an activity achievement, the quest is marked failed with that reason.
 
-The `achievementBypass` setting is still listed and defaults to off. It has no effect. Grants that an earlier version created and did not remove stay on the account until you remove them under Authorized Apps in Discord.
+There is no setting for it. Grants that an earlier version created and did not remove stay on the account until you remove them under Authorized Apps in Discord.
 
 ## Permissions and data
 

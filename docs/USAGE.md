@@ -92,7 +92,6 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Game Concurrency | `gameConcurrency` | `1.0` | Number of desktop play, activity, and achievement quests that hold lane slots. Desktop play quests of one game share a slot. Clamped to 1-3. |
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
-| Achievement bypass | `achievementBypass` | `false` | Declined. The plugin never authorizes an activity for an achievement quest, whatever this is set to. |
 | Verbose Logging | `verbose` | `false` | Logs each task write, including desktop play and claim posts. The lines name no quest or account and hold no payload or token. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims, and the [view only](#view-only) notices. The warning at a start always shows. |
 

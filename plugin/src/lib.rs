@@ -198,14 +198,6 @@ struct Options {
    )]
    try_to_claim_reward: bool,
    #[setting(
-      key = "achievementBypass",
-      title = "Achievement bypass",
-      description = "Declined: the plugin never authorizes an activity for an achievement quest",
-      default = false
-   )]
-   #[expect(dead_code, reason = "the setting stays visible while the plugin declines the path")]
-   achievement_bypass:  bool,
-   #[setting(
       key = "verbose",
       title = "Verbose Logging",
       description = "Log each task write",

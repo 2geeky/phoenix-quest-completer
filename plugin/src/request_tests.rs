@@ -202,7 +202,6 @@ fn desktop_play_and_activity_heartbeats() {
 
 #[test]
 fn a_refused_achievement_heartbeat_ends_the_quest_without_authorizing() {
-   set("achievementBypass", true);
    begin(refused_achievement);
    elapse(60);
    assert_eq!(sent(), [
@@ -337,7 +336,6 @@ fn claim_queued_across_a_pause_is_sent_after_the_resume() {
 /// heartbeat, so it starts no OAuth fallback.
 #[test]
 fn a_queued_achievement_heartbeat_dropped_by_a_pause_starts_no_fallback() {
-   set("achievementBypass", true);
    begin(|call| {
       if call == SCAN {
          return listed(&[quest("w", "ACHIEVEMENT_IN_ACTIVITY", 1, true)]);
@@ -460,7 +458,6 @@ fn a_rate_limited_scan_waits_out_retry_after() {
 
 #[test]
 fn a_rate_limited_heartbeat_is_never_treated_as_refused() {
-   set("achievementBypass", true);
    begin(|call| {
       if call.contains("/heartbeat") {
          return (429, r#"{"retry_after":1}"#.to_owned());
@@ -812,10 +809,9 @@ fn a_signed_out_enrollment_is_the_last_request() {
    assert!(!running());
 }
 
-/// An achievement quest, with the bypass on, whose channel lookup answers
+/// An achievement quest whose channel lookup answers
 /// `lookup`. The plugin touches no authorization and no activity proxy.
 fn a_failed_lookup_authorizes_nothing(lookup: fn(&str) -> (u16, String)) {
-   set("achievementBypass", true);
    begin(lookup);
    elapse(120);
    assert_eq!(sent_to("/users/@me/channels").first().map(|line| line.ends_with("/users/@me/channels")), Some(true));
@@ -853,7 +849,6 @@ fn a_denied_lookup_authorizes_nothing() {
 
 #[test]
 fn a_rate_limited_lookup_authorizes_nothing() {
-   set("achievementBypass", true);
    begin(|call| lookup_answers(call, 429, r#"{"retry_after":5}"#));
    let quest = || run_state().queue(|items| (items[0].done, items[0].note.clone()));
    elapse(8);
