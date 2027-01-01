@@ -1,6 +1,9 @@
 use crate::*;
 
 pub(crate) fn start() {
+   // A run of another account ends here and is not resumed.
+   if notice_account() { return; }
+   run_state().auto_start.set(false);
    floating::reopen();
    if badge::active() {
       badge::resume();
@@ -9,19 +12,13 @@ pub(crate) fn start() {
    }
    // A finished badge run only holds the card open.
    badge::clear();
-   let Some(user) = current_user() else {
+   if current_user().is_none() {
       toast("Phoenix Quests did not start: no signed-in account yet. Start it again.");
       draw_panel();
       return;
-   };
-   // A queue of another account is dropped, not resumed.
-   if notice_account() { return; }
-   let state = run_state();
-   match state.start(now()) {
-      Some(true) => {
-         state.account.set(Some(user));
-         DETAILS.set(true);
-      },
+   }
+   match run_state().start(now()) {
+      Some(true) => DETAILS.set(true),
       Some(false) => {},
       None => return,
    }
@@ -29,7 +26,26 @@ pub(crate) fn start() {
    draw_panel();
 }
 
+/// The `autoStart` setting, applied once on load. The host may not know the user
+/// yet; the loop then starts on the first turn that sees one.
+pub(crate) fn auto_start() {
+   if current_user().is_some() {
+      start();
+   } else {
+      run_state().auto_start.set(true);
+   }
+}
+
+/// Shows the card for 15 seconds without running a quest.
+pub(crate) fn preview() {
+   notice_account();
+   PREVIEW_UNTIL.set(now() + 15_000);
+   draw_panel();
+}
+
 pub(crate) fn pause_queue() {
+   // A pause of everything also ends the wait for the first user.
+   run_state().auto_start.set(false);
    if badge::present() {
       badge::pause();
       draw_panel();
@@ -42,6 +58,7 @@ pub(crate) fn pause_queue() {
 
 /// The `pause` action: the whole run, or the quests matching `target`.
 pub(crate) fn pause_command(target: &str) -> String {
+   notice_account();
    if target.trim().is_empty() {
       pause_queue();
       return title();
@@ -68,6 +85,7 @@ pub(crate) fn pause_command(target: &str) -> String {
 
 /// The `resume` action: a paused run, or the pause filters contained in `target`.
 pub(crate) fn resume_command(target: &str) -> String {
+   notice_account();
    if target.trim().is_empty() {
       let paused = match badge::snapshot() {
          Some(run) => run.state == badge::State::Paused,
@@ -88,6 +106,7 @@ pub(crate) fn resume_command(target: &str) -> String {
 }
 
 pub(crate) fn stop() {
+   run_state().auto_start.set(false);
    run_state().stop();
    badge::clear();
    PREVIEW_UNTIL.set(0);
@@ -104,6 +123,7 @@ pub(crate) fn halt(reason: &'static str) {
 }
 
 pub(crate) async fn quest_types() -> Result<String, String> {
+   notice_account();
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
    traffic::ready().map_err(|err| err.to_string())?;
    let lease = traffic::Lease::current().ok_or("no confirmed account for the quest scan")?;
@@ -129,11 +149,11 @@ pub(crate) async fn quest_types() -> Result<String, String> {
 
 pub(crate) async fn start_badge(requested: usize) -> String {
    floating::reopen();
+   notice_account();
    if !matches!(run_state().engine.get(), Engine::Stopped | Engine::Finished) || badge::active() {
       return "Stop or close the current run before starting the badge".to_owned();
    }
    stop();
-   run_state().account.set(current_user());
    let result = badge::start(requested).await;
    draw_panel();
    match result {
@@ -147,7 +167,8 @@ pub(crate) fn on_ui_event(tag: Hook, event: ui_handler::Event) {
       floating::dismissed();
       return;
    }
-   if !matches!(event, ui_handler::Event::Press) {
+   // A press on the card of another account does nothing more than end it.
+   if !matches!(event, ui_handler::Event::Press) || notice_account() {
       return;
    }
    match tag {

@@ -43,6 +43,8 @@ pub struct State {
    pub headers: Vec<Vec<(String, String)>>,
    /// While set, a sleep does not return.
    pub sleep_held: bool,
+   /// While set, every save fails.
+   pub storage_fails: bool,
 }
 
 impl Default for State {
@@ -65,6 +67,7 @@ impl Default for State {
          read_ms: 0,
          headers: Vec::new(),
          sleep_held: false,
+         storage_fails: false,
       }
    }
 }
@@ -363,8 +366,13 @@ pub mod storage {
    }
 
    pub fn set(key: &str, json: &str) -> Result<(), StorageError> {
-      with(|state| state.storage.insert(key.to_owned(), json.to_owned()));
-      Ok(())
+      with(|state| {
+         if state.storage_fails {
+            return Err(StorageError::Disk);
+         }
+         state.storage.insert(key.to_owned(), json.to_owned());
+         Ok(())
+      })
    }
 }
 

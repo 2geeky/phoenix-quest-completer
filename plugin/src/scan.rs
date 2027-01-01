@@ -42,7 +42,8 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
    let mut enrolled_count = 0usize;
    let mut claimed_count = 0usize;
    let mut newly_completed = Vec::new();
-   let mut pending = false;
+   let mut signup = false;
+   let mut filtered = false;
    for (index, quest) in quests.iter().enumerate() {
       if !quest.tasks.is_empty() {
          with_tasks += 1;
@@ -55,19 +56,23 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
          // Claimed elsewhere: nothing is left to post.
          if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
             active.claimed = true;
-            active.done = true;
-            active.completed = true;
+            if active.unconfirmed { active.note = "claimed".to_owned(); }
+            active.confirm();
          }
-      }
-      if !quest.claimed && paused(&quest.id, &quest.name) { pending = true; }
-      if quest.claimed || skipped(&quest.id) || paused(&quest.id, &quest.name) {
          continue;
       }
+      let held = paused(&quest.id, &quest.name);
       let Some(task) = quest::pick(quest) else {
          continue;
       };
-      runnable += usize::from(!is_unsupported(task.kind));
+      runnable += usize::from(!held && !is_unsupported(task.kind));
       if options.orb_quests_only && !quest.orbs.any() {
+         continue;
+      }
+      if held {
+         // A filter holds the run open only over work the run would otherwise do.
+         filtered |= !quest.completed && !is_unsupported(task.kind)
+            && (quest.enrolled || options.auto_enroll && !skipped(&quest.id));
          continue;
       }
       if is_unsupported(task.kind) {
@@ -97,6 +102,7 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
                failures: 0,
                done: false,
                completed: quest.completed,
+               unconfirmed: false,
                earlier: quest.completed,
                claimed: false,
                claim_attempted: false,
@@ -110,53 +116,44 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
       }
 
       let mut enrolled = quest.enrolled;
-      if !enrolled && !quest.completed && options.auto_enroll {
+      // A skipped quest is never enrolled again, but runs if the server lists it as enrolled.
+      if !enrolled && !quest.completed && options.auto_enroll && !skipped(&quest.id) {
          // Discord's enroll route is one shared bucket. A 429 answers for every
          // quest, so wait out its `retry_after` without holding up the scan or
          // the quests already enrolled.
-         if now() < cooldown::until(current_user()) {
-            pending = true;
+         if run_state().signups_stopped.get().is_some() || now() < cooldown::until(current_user()) {
+            signup = true;
             continue;
          }
          let response = quest::enroll(lease, quest, options.verbose).await;
-         if let Ok(response) = &response && response.status == 429 {
-            let wait = traffic::cooldown(response).unwrap_or(60_000);
-            cooldown::record(account, now().saturating_add(wait))?;
+         let accepted = response.as_ref().is_ok_and(|response| (200..300).contains(&response.status));
+         // A refused or lost signup may have been received, so it is not sent again.
+         if !accepted && lease.valid()
+            && !matches!(response, Err(traffic::Error::Limited(_) | traffic::Error::Cancelled))
+         {
+            run_state().skip(quest.id.clone());
+         }
+         if matches!(response, Err(traffic::Error::Limited(u64::MAX))) && lease.valid() {
+            let reason = "Discord sent an enrollment limit with no reachable end. This run signs up no more quests.";
+            log(Level::Warn, reason);
+            run_state().signups_stopped.set(Some(reason));
          }
          if !tick_active() { return Ok(false); }
          if current_user() != Some(account) {
             return Err("account changed during enrollment".to_owned().into());
          }
          match response {
-            Ok(response) if (200..300).contains(&response.status) => enrolled = true,
-            Ok(response) if matches!(response.status, 403 | 404 | 410) => {
-               run_state().skip(quest.id.clone());
-               continue;
+            Ok(_) if accepted => enrolled = true,
+            Ok(response) => log(Level::Warn, &format!("enroll returned HTTP {}", response.status)),
+            Err(err) => {
+               signup |= matches!(err, traffic::Error::Limited(_));
+               log(Level::Warn, &format!("enroll: {err}"));
             },
-            Ok(response) if response.status == 429 => {
-               pending = true;
-               let wait = traffic::cooldown(&response).unwrap_or(60_000);
-               log(
-                  Level::Warn,
-                  &format!(
-                     "enroll {}: rate limited, next enroll in {}s",
-                     quest.name,
-                     wait.div_ceil(1_000)
-                  ),
-               );
-               continue;
-            },
-            Ok(response) => {
-               log(
-                  Level::Warn,
-                  &format!("enroll {} returned HTTP {}", quest.name, response.status),
-               );
-            },
-            Err(err) => log(Level::Warn, &format!("enroll {}: {err}", quest.name)),
          }
+         // A filter set while the signup waited holds this quest too.
+         filtered |= !enrolled && !skipped(&quest.id) && paused(&quest.id, &quest.name);
       }
       if !enrolled {
-         pending |= options.auto_enroll && !quest.completed;
          continue;
       }
 
@@ -172,8 +169,7 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
          active.progress = active.progress.max(progress);
          if quest.completed {
             if !active.completed { newly_completed.push(short_name(&active.name, 24)); }
-            active.done = true;
-            active.completed = true;
+            active.confirm();
             active.note = "completed".to_owned();
          }
       } else {
@@ -193,6 +189,7 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
             failures: 0,
             done: quest.completed,
             completed: quest.completed,
+            unconfirmed: false,
             earlier: quest.completed,
             claimed: quest.claimed,
             claim_attempted: false,
@@ -216,6 +213,11 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
       }
    });
    run_state().set_queue(active_list);
+   run_state().held.set(match (signup, filtered) {
+      (true, _) => Held::Signup,
+      (false, true) => Held::Filter,
+      (false, false) => Held::Nothing,
+   });
    // Announced after the queue keeps them, so a rescan cannot repeat one.
    if options.notify {
       for name in newly_completed {
@@ -231,10 +233,12 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
          quests.len()
       ),
    );
-   if with_tasks == 0 && !quests.is_empty() && let Some(sample) = quest::first_config() {
-      log(Level::Warn, &format!("scan sample: {sample}"));
-   }
-   Ok(!pending)
+   Ok(!(signup || filtered))
+}
+
+/// A claim that the setting asks for and that has not been sent yet.
+pub(crate) fn claim_due(item: &Active) -> bool {
+   item.done && item.completed && !item.claimed && !item.claim_attempted && !paused(&item.id, &item.name)
 }
 
 pub(crate) async fn claim_done() {
@@ -244,8 +248,7 @@ pub(crate) async fn claim_done() {
    let pending = run_state().queue(|active_list| {
       active_list
          .iter()
-         .filter(|item| item.done && item.completed && !item.claimed)
-         .filter(|item| !item.claim_attempted && !paused(&item.id, &item.name))
+         .filter(|item| claim_due(item))
          .cloned()
          .collect::<Vec<_>>()
    });
@@ -270,12 +273,14 @@ pub(crate) async fn claim_done() {
       };
       let result = quest::claim(lease, &quest).await;
       // A claim that never left is tried again after a resume.
-      if matches!(result, Err(traffic::Error::Cancelled)) {
+      let limited = matches!(result, Err(traffic::Error::Limited(_)));
+      if limited || matches!(result, Err(traffic::Error::Cancelled)) {
          run_state().queue_mut(|active_list| {
             if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
                item.claim_attempted = false;
             }
          });
+         if limited { return; }
          if tick_active() { continue; }
       }
       if !tick_active() { return; }
@@ -294,12 +299,11 @@ pub(crate) async fn claim_done() {
          Ok(claim) if claim.captcha => {
             done(&active.id, "claim needs a captcha", false);
          },
+         Ok(claim) if denied(claim.status) => {
+            done(&active.id, &format!("Discord refused the claim (HTTP {})", claim.status), false);
+         },
          Ok(claim) => {
-            done(
-               &active.id,
-               claim.message.as_deref().unwrap_or("claim failed"),
-              false,
-            );
+            done(&active.id, &format!("claim not confirmed (HTTP {})", claim.status), false);
          },
          Err(err) => done(&active.id, &err.to_string(), false),
       }

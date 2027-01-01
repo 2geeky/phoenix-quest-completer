@@ -5,6 +5,7 @@ use crate::*;
 pub(crate) const PANEL_TITLE_LIMIT: usize = 36;
 
 pub(crate) fn status_text() -> String {
+   notice_account();
    if let Some(run) = badge::snapshot() {
       let mut lines = vec![title(), format!("{}/{} · {} failed", run.number, run.total, run.failed)];
       if let Some(advice) = run.advice { lines.push(advice.to_owned()); }
@@ -17,6 +18,7 @@ pub(crate) fn status_text() -> String {
       let stamp = now();
       let mut lines = vec![title(), queue.summary(stamp, false)];
       lines.extend(run_state().halted.get().map(str::to_owned));
+      lines.extend(run_state().signups_stopped.get().map(str::to_owned));
       let (left, total) = queue.counts();
       if total > 0 {
          lines.push(format!("{}/{} done     {} failed", queue.completed.len(), total, queue.failed.len()));
@@ -42,6 +44,7 @@ pub(crate) fn status_text() -> String {
       let filters = run_state().paused(Clone::clone);
       section("PAUSE FILTERS", filters);
       section("FAILED", queue.failed.iter().map(|item| format!("{} · {}", name(item), item.note)).collect());
+      section("UNCONFIRMED", queue.unconfirmed.iter().map(|item| format!("{} · {}", name(item), item.note)).collect());
       section("COMPLETED", queue.completed.iter().map(name).collect());
       section("UNSUPPORTED", queue.unsupported.iter().map(|item| {
          format!("{}\n  {} · {}", item.name, unsupported_reason(&item.key), item.key)
@@ -211,6 +214,7 @@ pub(crate) struct Queue<'a> {
    pub(crate) game: Lane<'a>,
    pub(crate) completed: Vec<&'a Active>,
    pub(crate) failed: Vec<&'a Active>,
+   pub(crate) unconfirmed: Vec<&'a Active>,
    pub(crate) unsupported: Vec<&'a Active>,
    pub(crate) paused: Vec<&'a Active>,
    pub(crate) orbs: i64,
@@ -231,6 +235,8 @@ impl<'a> Queue<'a> {
             if !item.completed { queue.unsupported.push(item); }
          } else if item.completed {
             if !item.earlier { queue.completed.push(item); }
+         } else if item.unconfirmed {
+            queue.unconfirmed.push(item);
          } else if item.done {
             queue.failed.push(item);
          } else if paused(&item.id, &item.name) {
@@ -250,7 +256,7 @@ impl<'a> Queue<'a> {
    pub(crate) fn counts(&self) -> (usize, usize) {
       let left = self.video.held.len() + self.video.waiting.len()
          + self.game.held.len() + self.game.waiting.len() + self.paused.len();
-      (left, left + self.completed.len() + self.failed.len())
+      (left, left + self.completed.len() + self.failed.len() + self.unconfirmed.len())
    }
 
    pub(crate) fn append_orbs(&self, line: &mut String) {
@@ -261,10 +267,18 @@ impl<'a> Queue<'a> {
 
    pub(crate) fn summary(&self, stamp: u64, panel: bool) -> String {
       let (left, total) = self.counts();
-      let mut line = if total == 0 {
-         "Queue empty".to_owned()
-      } else if left == 0 {
-         if self.failed.is_empty() { "Queue complete" } else { "Queue ended" }.to_owned()
+      let (engine, held) = (run_state().engine.get(), run_state().held.get());
+      let open = matches!(engine, Engine::Running | Engine::Paused(_));
+      let mut line = if left == 0 {
+         match engine {
+            _ if open && held == Held::Signup => "Signups blocked",
+            _ if open && held == Held::Filter => "Waiting for a paused quest",
+            _ if total == 0 => "Queue empty",
+            // Only a scan ends a run.
+            _ if open => "Queue not confirmed yet",
+            _ if self.failed.is_empty() && self.unconfirmed.is_empty() => "Queue complete",
+            _ => "Queue ended",
+         }.to_owned()
       } else if left == self.paused.len() {
          format!("Queue paused · {left} left")
       } else {
@@ -285,9 +299,16 @@ impl<'a> Queue<'a> {
    }
 }
 
-pub(crate) fn queue_finished(items: &[Active]) -> bool {
+/// Whether no task is left to run, so a scan can confirm the end.
+pub(crate) fn tasks_settled(items: &[Active]) -> bool {
    let (left, _) = Queue::new(items).counts();
    left == 0 && items.iter().any(|item| !is_unsupported(item.kind))
+}
+
+/// Whether the run has nothing left to do, a claim still to be sent included.
+pub(crate) fn queue_finished(items: &[Active]) -> bool {
+   tasks_settled(items)
+      && !(Options::load().try_to_claim_reward && items.iter().any(claim_due))
 }
 
 /// The card's text is all lowercase, quest and game names included.
@@ -318,13 +339,14 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    let mut title = match run_state().engine.get() {
-      Engine::Finished if failed == 0 => "completed",
+      Engine::Finished if failed == 0 && queue.unconfirmed.is_empty() => "completed",
       Engine::Finished => "queue ended",
       Engine::Paused(_) => "paused",
       Engine::Stopped if traffic::suspended() => "blocked",
       Engine::Stopped => "stopped",
       Engine::Running if matches!(run_state().scan.get(), Scan::Failed) => "retrying",
-      Engine::Running if wait > 0 && left == 0 => "blocked",
+      Engine::Running if left == 0 && run_state().held.get() == Held::Signup => "blocked",
+      Engine::Running if left == 0 && run_state().held.get() == Held::Filter => "waiting",
       Engine::Running if total == 0 && (matches!(run_state().scan.get(), Scan::Busy) || run_state().last_scan.get() == 0) => "scanning…",
       Engine::Running if total == 0 => "no quests · checking again",
       // Every row has settled, but no scan has confirmed the end of the run.
@@ -451,7 +473,7 @@ pub(crate) fn panel_progress_value(active_list: &[Active]) -> f32 {
       total += target;
       let progress = if item.completed {
          target
-      } else if item.done {
+      } else if item.done && !item.unconfirmed {
          0.0
       } else {
          item.progress.clamp(0, item.target.max(0)) as f64
@@ -597,7 +619,7 @@ mod regression_tests {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, opened: false, progress: 0,
          next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
-         earlier: false, claimed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
+         earlier: false, claimed: false, unconfirmed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
          claim_attempted: false,
       }
    }
@@ -733,6 +755,9 @@ mod regression_tests {
       run_state().engine.set(Engine::Running);
       run_state().last_scan.set(1);
       cooldown::record(current_user().unwrap(), 600_000).unwrap();
+      // A stored cooldown alone holds nothing.
+      assert!(!card(&[], false).title.starts_with("blocked"));
+      run_state().held.set(Held::Signup);
       assert!(card(&[], false).title.starts_with("blocked"));
       assert!(card(&[item("done", quest::Kind::Game, true)], false).title.starts_with("blocked"));
       run_state().engine.set(Engine::Stopped);
@@ -837,7 +862,7 @@ mod regression_tests {
       assert_eq!(header, ["running", "· 0/2 · 1 failed · ~2m · 100 🔮", "[pause]"]);
       assert_eq!(body, ["🍿 0% · one · ~2m", "bar 0/2 · 1 failed · ~2m"]);
       press_float("pause");
-      let (header, body) = float().expect("panel open");
+      let (header, _) = float().expect("panel open");
       assert_eq!(header, ["paused", "· 0/2 · 1 failed · 100 left 🔮", "[stop]", "[resume]"]);
       press_float("stop");
       assert!(float().is_none());
@@ -931,7 +956,9 @@ mod regression_tests {
       assert!(!panel.subtitle.contains("Enrolled quests"));
       run_state().scan.set(Scan::Failed);
       run_state().last_scan.set(now());
-      cooldown::record(7, now()).unwrap();
+      // The longest deadline wins, so only time ends the cooldown.
+      host::with(|h| h.clock += 871_000);
+      run_state().last_scan.set(now());
       assert!(panel_view(&[]).title.starts_with("retrying"));
       assert_eq!(panel_view(&[]).subtitle, "");
    }

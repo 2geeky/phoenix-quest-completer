@@ -163,14 +163,14 @@ fn rate_limit_holds_the_next_write() {
       r#"1: GET /quests/@me"#,
       r#"1: WriteMethod::Post /quests/v/enroll {"location":11,"is_targeted":false,"metadata_sealed":null,"traffic_metadata_sealed":null}"#,
       r#"3: WriteMethod::Post /quests/v/video-progress {"timestamp":0.000000}"#,
-      r#"33: WriteMethod::Post /quests/v/video-progress {"timestamp":7.000000}"#,
-      // The scan is a read, so it waits out the cooldown too.
+      // Nothing is sent while the limit holds, and no request waits inside a
+      // call: each one is built when the limit has ended.
+      r#"33: GET /quests/@me"#,
+      r#"33: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
       r#"63: GET /quests/@me"#,
       r#"63: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
+      r#"93: GET /quests/@me"#,
       r#"93: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
-      r#"123: GET /quests/@me"#,
-      r#"123: WriteMethod::Post /quests/v/video-progress {"timestamp":20.000000}"#,
-      r#"153: GET /quests/@me"#,
    ]);
 }
 
@@ -1228,5 +1228,774 @@ fn a_late_restriction_from_an_old_run_leaves_the_new_run_alone() {
          elapse(1);
          assert_eq!(sent().first().map(|line| line.ends_with(SCAN)), Some(true), "{case}");
       }
+   }
+}
+
+fn queued_ids() -> Vec<String> {
+   run_state().queue(|items| items.iter().map(|item| item.id.clone()).collect())
+}
+
+fn toasts() -> Vec<String> {
+   host::with(|h| std::mem::take(&mut h.toasts))
+}
+
+fn title_now() -> String {
+   run_state().queue(|items| panel::card(items, false).title)
+}
+
+fn held_scans() -> usize {
+   sent_to("GET /quests/@me").len()
+}
+
+#[test]
+fn auto_start_waits_for_the_first_user() {
+   serve(video);
+   host::with(|h| h.clock = 1_000_000);
+   auto_start();
+   elapse(30);
+   assert_eq!((sent(), toasts()), (Vec::<String>::new(), Vec::<String>::new()));
+   sign_in(Some(11));
+   elapse(10);
+   assert_eq!(held_scans(), 1);
+   assert!(running());
+}
+
+#[test]
+fn a_stop_or_a_manual_start_ends_the_auto_start_wait() {
+   serve(video);
+   host::with(|h| h.clock = 1_000_000);
+   auto_start();
+   stop();
+   sign_in(Some(11));
+   elapse(10);
+   assert_eq!((sent(), running()), (Vec::<String>::new(), false));
+
+   sign_in(None);
+   auto_start();
+   sign_in(Some(11));
+   start();
+   elapse(10);
+   sign_in(Some(22));
+   sent();
+   elapse(120);
+   assert_eq!((sent(), running()), (Vec::<String>::new(), false));
+}
+
+#[test]
+fn a_stored_cooldown_with_no_waiting_signup_is_not_blocked() {
+   begin(video);
+   cooldown::record(11, 100_000_000).unwrap();
+   elapse(1);
+   run_state().queue_mut(|items| items.iter_mut().for_each(|item| item.done = true));
+   assert!(!title_now().starts_with("blocked"), "{}", title_now());
+   assert!(!status_text().contains("Queue complete"), "{}", status_text());
+}
+
+#[test]
+fn a_quest_held_by_a_pause_filter_reads_as_waiting() {
+   pause_quest("v");
+   begin(video);
+   pause_quest("v");
+   elapse(5);
+   assert!(title_now().starts_with("waiting"), "{}", title_now());
+   assert!(!status_text().contains("Queue complete"), "{}", status_text());
+   assert!(!status_text().contains("Queue empty"), "{}", status_text());
+}
+
+#[test]
+fn notify_off_silences_a_completion_found_by_a_scan() {
+   set("notify", false);
+   begin(video);
+   elapse(1);
+   serve(|call| {
+      if call == SCAN {
+         return (200, format!(r#"{{"quests":[{}]}}"#, quest("v", "WATCH_VIDEO", 20, true)
+            .replace(r#""enrolled_at":"x""#, r#""enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z""#)));
+      }
+      (500, "{}".to_owned())
+   });
+   run_state().last_scan.set(0);
+   elapse(5);
+   assert!(run_state().queue(|items| items[0].completed));
+   assert_eq!(toasts(), Vec::<String>::new());
+}
+
+#[test]
+fn a_captcha_answer_is_never_a_completion() {
+   begin(|call| {
+      if call.contains("/video-progress") {
+         return (200, r#"{"completed_at":"2026-01-01T00:00:00Z","captcha_sitekey":"s"}"#.to_owned());
+      }
+      video(call)
+   });
+   elapse(10);
+   assert!(!run_state().queue(|items| items[0].completed));
+   assert_eq!(toasts(), Vec::<String>::new());
+}
+
+fn denied_video<const STATUS: u16>(call: &str) -> (u16, String) {
+   if call.contains("/video-progress") { return (STATUS, "{}".to_owned()); }
+   video(call)
+}
+
+fn denied_activity<const STATUS: u16>(call: &str) -> (u16, String) {
+   if call.contains("/heartbeat") { return (STATUS, "{}".to_owned()); }
+   activity(call)
+}
+
+fn denied_desktop<const STATUS: u16>(call: &str) -> (u16, String) {
+   if call == SCAN { return listed(&[quest("g", "PLAY_ON_DESKTOP", 60, true)]); }
+   (STATUS, "{}".to_owned())
+}
+
+#[test]
+fn a_permanent_denial_ends_the_task_after_one_write() {
+   type Server = fn(&str) -> (u16, String);
+   let table: [(u16, [Server; 3]); 4] = [
+      (400, [denied_video::<400>, denied_activity::<400>, denied_desktop::<400>]),
+      (403, [denied_video::<403>, denied_activity::<403>, denied_desktop::<403>]),
+      (404, [denied_video::<404>, denied_activity::<404>, denied_desktop::<404>]),
+      (410, [denied_video::<410>, denied_activity::<410>, denied_desktop::<410>]),
+   ];
+   for (status, servers) in table {
+      for (kind, server) in ["video", "activity", "desktop"].into_iter().zip(servers) {
+         stop();
+         begin(server);
+         sent();
+         elapse(60);
+         assert_eq!(sent_to("WriteMethod").len(), 1, "{status} {kind}");
+         run_state().queue(|items| assert!(items[0].done && !items[0].completed, "{status} {kind}"));
+      }
+   }
+}
+
+#[test]
+fn an_uncertain_achievement_answer_is_not_a_completion() {
+   begin(|call| {
+      if call.contains("/heartbeat") { (409, "{}".to_owned()) } else { refused_achievement(call) }
+   });
+   elapse(200);
+   assert_eq!(sent_to("/heartbeat").len(), MAX_FAILURES as usize);
+   assert_eq!(sent_to("/oauth2/"), Vec::<String>::new());
+   assert!(!run_state().queue(|items| items[0].completed));
+   assert_eq!(toasts(), Vec::<String>::new());
+}
+
+#[test]
+fn a_refused_enrollment_is_not_sent_again() {
+   begin(|call| {
+      if call == SCAN { return listed(&[quest("v", "WATCH_VIDEO", 20, false)]); }
+      (500, "{}".to_owned())
+   });
+   set("autoEnroll", true);
+   elapse(10);
+   run_state().last_scan.set(0);
+   elapse(10);
+   assert_eq!(sent_to("/enroll").len(), 1);
+   // A quest the server lists as enrolled still runs.
+   serve(video);
+   run_state().last_scan.set(0);
+   elapse(10);
+   assert_eq!(queued_ids(), ["v"]);
+}
+
+/// The answer to one read of the quest list, with no queue loop around it.
+fn read_once() -> Result<u16, traffic::Error> {
+   let lease = traffic::Lease::current().unwrap();
+   host::run(traffic::get(lease, "/quests/@me".to_owned(), || true)).map(|response| response.status)
+}
+
+#[test]
+fn a_rate_limit_returns_at_once_with_the_longest_deadline() {
+   fn limited(seconds: &str) {
+      host::with(|h| h.replies.push_back((429, format!(r#"{{"retry_after":{seconds},"global":true}}"#))));
+   }
+   sign_in(Some(11));
+   host::with(|h| h.clock = 1_000_000);
+   let now = || host::with(|h| h.clock);
+   limited("0");
+   assert_eq!(read_once(), Err(traffic::Error::Limited(1_060_000)));
+   assert_eq!(read_once(), Err(traffic::Error::Limited(1_060_000)));
+   assert_eq!((now(), sent_to("/quests").len()), (1_000_000, 1));
+   host::with(|h| h.clock = 2_000_000);
+   limited("172800");
+   assert_eq!(read_once(), Err(traffic::Error::Limited(174_800_000)));
+}
+
+#[test]
+fn a_limit_with_no_reachable_end_halts_the_run() {
+   begin(|_| (429, r#"{"retry_after":1e30,"global":true}"#.to_owned()));
+   elapse(2);
+   assert!(!running());
+   assert_eq!(banners(), 1);
+}
+
+#[test]
+fn an_enrollment_limit_survives_a_failed_save() {
+   begin(|call| {
+      if call == SCAN { return listed(&[quest("v", "WATCH_VIDEO", 20, false)]); }
+      (429, r#"{"retry_after":600}"#.to_owned())
+   });
+   set("autoEnroll", true);
+   host::with(|h| h.storage_fails = true);
+   elapse(10);
+   run_state().last_scan.set(0);
+   elapse(10);
+   assert_eq!(sent_to("/enroll").len(), 1);
+   assert!(cooldown::until(Some(11)) > 1_500_000);
+}
+
+#[test]
+fn pause_filters_never_pass_to_another_account() {
+   serve(video);
+   sign_in(Some(11));
+   pause_command("v");
+   start();
+   assert!(!run_state().paused(Vec::is_empty), "the owner keeps the filter");
+   stop();
+   pause_command("w");
+   sign_in(Some(22));
+   start();
+   assert!(run_state().paused(Vec::is_empty));
+}
+
+fn terminal(call: &str) -> bool {
+   call.contains("/heartbeat") && call.contains(r#""terminal":true"#)
+}
+
+/// An activity quest with a DM whose target the first beat reaches.
+fn activity(call: &str) -> (u16, String) {
+   if call == SCAN {
+      return listed(&[quest("a", "PLAY_ACTIVITY", 30, true)]);
+   }
+   if call == "GET /users/@me/channels" {
+      return (200, r#"[{"id":"7","type":1}]"#.to_owned());
+   }
+   progress("PLAY_ACTIVITY", 30, false)
+}
+
+/// No success without a readable `completed_at`, and the final write is not
+/// sent again.
+fn unconfirmed_until_a_scan(server: fn(&str) -> (u16, String), last: fn(&str) -> bool) {
+   begin(server);
+   elapse(100);
+   let finals = host::with(|h| h.requests.iter().filter(|r| last(&r.1)).count());
+   assert_eq!(finals, 1);
+   run_state().queue(|items| assert!(items[0].done && !items[0].completed, "{}", items[0].note));
+   run_state().queue(|items| assert_eq!(items[0].note, "waiting for confirmation"));
+   assert_eq!((toasts(), banners()), (Vec::<String>::new(), 0));
+}
+
+#[test]
+fn a_terminal_beat_without_completed_at_is_not_a_completion() {
+   unconfirmed_until_a_scan(activity, terminal);
+}
+
+#[test]
+fn a_lost_terminal_beat_completes_nothing() {
+   unconfirmed_until_a_scan(
+      |call| {
+         if terminal(call) { return (0, String::new()); }
+         if call.contains("/heartbeat") { return progress("ACHIEVEMENT_IN_ACTIVITY", 1, false); }
+         refused_achievement(call)
+      },
+      terminal,
+   );
+}
+
+#[test]
+fn a_failed_terminal_beat_completes_nothing() {
+   unconfirmed_until_a_scan(
+      |call| {
+         if terminal(call) { return (500, "{}".to_owned()); }
+         if call.contains("/heartbeat") { return progress("ACHIEVEMENT_IN_ACTIVITY", 1, false); }
+         refused_achievement(call)
+      },
+      terminal,
+   );
+}
+
+#[test]
+fn a_failed_final_video_post_waits_for_a_scan_that_announces_once() {
+   begin(|call| {
+      if call.contains(r#""timestamp":20.000000"#) { return (500, "{}".to_owned()); }
+      video(call)
+   });
+   while run_state().queue(|items| items.first().is_none_or(|item| !item.done)) {
+      elapse(1);
+   }
+   run_state().queue(|items| {
+      assert_eq!((items[0].completed, items[0].note.as_str()), (false, "waiting for confirmation"));
+   });
+   assert_eq!((toasts(), banners()), (Vec::<String>::new(), 0));
+   serve(|call| {
+      if call == SCAN {
+         return listed(&[quest("v", "WATCH_VIDEO", 20, true).replace(
+            r#""enrolled_at":"x""#,
+            r#""enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z""#,
+         )]);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(70);
+   assert!(run_state().queue(|items| items[0].completed));
+   assert_eq!(toasts().len(), 1);
+}
+
+#[test]
+fn a_failed_guild_read_ends_the_walk() {
+   begin(|call| {
+      if call == "GET /guilds/1/channels" { return (500, "{}".to_owned()); }
+      guild_walk(call)
+   });
+   elapse(3);
+   assert_eq!(sent_to("/guilds/"), ["GET /guilds/1/channels"]);
+}
+
+#[test]
+fn a_denied_channel_read_ends_the_activity_and_the_walk() {
+   begin(|call| {
+      if call == "GET /guilds/1/channels" { return (403, "{}".to_owned()); }
+      guild_walk(call)
+   });
+   elapse(200);
+   assert_eq!(sent_to("/guilds/"), ["GET /guilds/1/channels"]);
+   run_state().queue(|items| assert!(items[0].done && !items[0].completed));
+}
+
+#[test]
+fn only_one_guild_walk_runs_at_a_time() {
+   number("gameConcurrency", 2.0);
+   begin(|call| {
+      if call == SCAN {
+         return listed(&["a", "b"].map(|id| quest(id, "PLAY_ACTIVITY", 600, true)));
+      }
+      guild_walk(call)
+   });
+   run_state().begin_tick();
+   host::run(tick());
+   // Both activities are due in the same pass, and no lookup has run yet.
+   run_state().queue_mut(|items| {
+      for item in items {
+         item.started = true;
+         item.next_due = 0;
+      }
+   });
+   assert_eq!(sent(), ["0: GET /quests/@me"]);
+   held_pass(|| assert_eq!(sent_to("/users/@me/channels").len(), 1));
+}
+
+#[test]
+fn a_held_diagnostic_read_from_an_old_run_is_rejected() {
+   for change in [(|| stop()) as fn(), || sign_in(Some(22))] {
+      begin(video);
+      let quest_scan = || host::run(quest::snapshot()).map(|seen| seen.scanned);
+      assert_eq!(quest_scan().unwrap(), 1);
+      host::with(|h| h.held = true);
+      let mut read = std::pin::pin!(quest::snapshot());
+      assert!(host::poll(read.as_mut()).is_pending());
+      change();
+      host::with(|h| h.held = false);
+      let std::task::Poll::Ready(result) = host::poll(read.as_mut()) else { panic!("still pending") };
+      assert!(result.is_err(), "an answer for an ended run was returned");
+   }
+}
+
+#[test]
+fn suspensions_of_two_accounts_both_hold() {
+   host::with(|h| h.clock = 1_000_000);
+   traffic::suspend(11, 5_000_000);
+   traffic::suspend(22, 2_000_000);
+   traffic::suspend(11, 1_500_000);
+   sign_in(Some(11));
+   host::with(|h| h.clock = 3_000_000);
+   assert!(traffic::suspended());
+}
+
+#[test]
+fn logs_alerts_and_toasts_hold_no_server_or_user_text() {
+   fn marked(call: &str) -> (u16, String) {
+      let quest = |enrolled| quest("MARKID", "WATCH_VIDEO", 20, enrolled)
+         .replace(r#""application":{"id":"123"}"#, r#""application":{"id":"123"},"messages":{"quest_name":"MARKNAME"}"#);
+      if call == SCAN { return listed(&[quest(false)]); }
+      if call.contains("/enroll") { return (200, r#"{"message":"MARKTEXT"}"#.to_owned()); }
+      if call.contains("/video-progress") { return progress("WATCH_VIDEO", 20, true); }
+      (403, r#"{"message":"MARKTEXT"}"#.to_owned())
+   }
+   fn marked_play(call: &str) -> (u16, String) {
+      if call == SCAN {
+         return listed(&[quest("MARKG", "PLAY_ON_DESKTOP", 60, true), quest("MARKA", "PLAY_ACTIVITY", 30, true)]);
+      }
+      if call == "GET /users/@me/channels" {
+         return (200, r#"[{"id":"7","type":1,"name":"MARKTEXT"}]"#.to_owned());
+      }
+      (500, r#"{"message":"MARKTEXT"}"#.to_owned())
+   }
+   fn marked_lookup(call: &str) -> (u16, String) {
+      if call == SCAN { return listed(&[quest("MARKA", "PLAY_ACTIVITY", 30, true)]); }
+      (403, r#"{"message":"MARKTEXT"}"#.to_owned())
+   }
+   for server in [
+      marked as fn(&str) -> (u16, String),
+      marked_play,
+      marked_lookup,
+      |call| if call.contains("/video-progress") { (403, r#"{"message":"MARKTEXT"}"#.to_owned()) } else { marked(call) },
+      |call| if call == SCAN {
+         listed(&[quest("MARKID", "MARKTASK", 1, true).replace(r#""target":1"#, r#""MARKTEXT":1"#)
+            .replace(r#""tasks""#, r#""MARKKEY""#)])
+      } else { marked(call) },
+   ] {
+      stop();
+      for key in ["verbose", "autoEnroll", "tryToClaimReward"] { set(key, true); }
+      host::with(|h| {
+         h.user = Some(11);
+         h.clock += 1_000_000;
+         h.server = Some(server);
+      });
+      start();
+      pause_command("MARKFILTER");
+      elapse(200);
+   }
+   stop();
+   host::with(|h| {
+      h.server = Some(|_| (403, r#"{"message":"MARKTEXT"}"#.to_owned()));
+      h.replies.extend([
+         (200, r#"{"analytics_token":"MARKTOKEN"}"#.to_owned()),
+         (200, r#"[{"id":"1","name":"MARKGAME","executables":[{"os":"win32","name":"MARKEXE.exe"}]}]"#.to_owned()),
+      ]);
+   });
+   host::run(start_badge(1));
+   elapse(5);
+   assert!(badge::snapshot().is_some_and(|run| run.state == badge::State::Failed));
+   let (logs, shown) = host::with(|h| {
+      let logs: Vec<_> = h.events.iter().filter(|event| event.starts_with("log ")).cloned().collect();
+      (logs, [h.banners.join("\n"), h.toasts.join("\n")].join("\n"))
+   });
+   assert!(!logs.is_empty());
+   assert!(logs.iter().all(|line| !line.contains("MARK")), "{logs:#?}");
+   for mark in ["MARKTEXT", "MARKID", "MARKFILTER", "MARKTOKEN"] {
+      assert!(!shown.contains(mark), "{mark}: {shown}");
+   }
+}
+
+/// A badge run of account 11 that has loaded and sent nothing.
+fn badge_of_eleven() {
+   sign_in(Some(11));
+   host::with(|h| {
+      h.clock = 1_000_000;
+      h.replies.extend([
+         (200, r#"{"analytics_token":"t"}"#.to_owned()),
+         (200, r#"[{"id":"1","name":"g","executables":[{"os":"win32","name":"g.exe"}]}]"#.to_owned()),
+      ]);
+   });
+   host::run(start_badge(1));
+   assert!(badge::present());
+   sent();
+}
+
+#[test]
+fn another_user_ends_a_paused_badge_run_before_anything_acts_on_it() {
+   for act in [
+      (|| {}) as fn(),
+      || { pause_command("x"); },
+      || { resume_command("x"); },
+      || { status_text(); },
+      || start(),
+      || { on_account_switched(22); },
+   ] {
+      badge_of_eleven();
+      pause_queue();
+      let shown = banners();
+      sign_in(Some(22));
+      act();
+      elapse(1);
+      assert!(!badge::present());
+      assert_eq!(sent_to("analytics_token"), Vec::<String>::new());
+      assert_eq!(sent_to("/science"), Vec::<String>::new());
+      assert_eq!(banners(), shown + 1);
+      stop();
+   }
+}
+
+#[test]
+fn a_halt_reason_and_a_filter_never_reach_another_user() {
+   begin(|_| (401, "{}".to_owned()));
+   elapse(2);
+   pause_command("v");
+   let shown = banners();
+   sign_in(Some(22));
+   elapse(1);
+   assert!(!status_text().contains("401"), "{}", status_text());
+   assert!(run_state().paused(Vec::is_empty));
+   assert_eq!(banners(), shown, "no run ended");
+}
+
+#[test]
+fn a_finished_run_hands_nothing_to_another_user() {
+   sign_in(Some(11));
+   serve(video);
+   start();
+   run_state().engine.set(Engine::Finished);
+   run_state().skip("s".to_owned());
+   run_state().set_stream_key(Some(Ok("call:7:11".to_owned())));
+   sign_in(Some(22));
+   start();
+   assert!(!skipped("s"));
+   assert!(run_state().stream_key().is_none());
+   assert!(running());
+   assert_eq!(banners(), 0);
+}
+
+#[test]
+fn a_missing_user_for_a_moment_keeps_a_badge_run() {
+   badge_of_eleven();
+   sign_in(None);
+   elapse(3);
+   sign_in(Some(11));
+   assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Running));
+   assert_eq!(sent(), Vec::<String>::new());
+}
+
+#[test]
+fn a_diagnostic_read_from_an_old_run_is_cancelled_whatever_answers() {
+   let answers = [
+      (200, r#"{"quests":[]}"#),
+      (500, "{}"),
+      (200, r#"{"quests":[],"quest_access_suspended_until":"2099-01-01T00:00:00Z"}"#),
+      (0, ""),
+      (401, "{}"),
+      (429, r#"{"retry_after":1,"global":true}"#),
+   ];
+   for (account, (status, body)) in (100..).zip(answers) {
+      stop();
+      host::with(|h| h.clock += 1_000_000);
+      sign_in(Some(account));
+      host::with(|h| h.held = true);
+      let mut read = std::pin::pin!(quest::snapshot());
+      assert!(host::poll(read.as_mut()).is_pending());
+      stop();
+      host::with(|h| {
+         h.replies.push_back((status, body.to_owned()));
+         h.held = false;
+      });
+      let std::task::Poll::Ready(result) = host::poll(read.as_mut()) else { panic!("still pending") };
+      assert_eq!(result.err(), Some(traffic::Error::Cancelled.to_string()), "{status} {body}");
+      assert_eq!(traffic::suspended(), body.contains("suspended"), "{status} {body}");
+   }
+}
+
+#[test]
+fn a_filter_on_a_completed_quest_does_not_hold_the_run_open() {
+   fn done_and_short(call: &str) -> (u16, String) {
+      if call == SCAN {
+         return listed(&[
+            quest("c", "WATCH_VIDEO", 20, true)
+               .replace(r#"{"enrolled_at":"x"}"#, r#"{"enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z"}"#),
+            quest("v", "WATCH_VIDEO", 20, true),
+         ]);
+      }
+      (200, r#"{"completed_at":"2026-01-01T00:00:00Z"}"#.to_owned())
+   }
+   sign_in(Some(11));
+   pause_command("c");
+   begin(done_and_short);
+   elapse(100);
+   assert!(run_state().engine.get() == Engine::Finished, "{}", status_text());
+}
+
+#[test]
+fn a_held_signup_is_not_an_empty_queue() {
+   begin(|_| listed(&[quest("v", "WATCH_VIDEO", 20, false)]));
+   set("autoEnroll", true);
+   cooldown::record(11, 100_000_000).unwrap();
+   elapse(2);
+   assert!(status_text().contains("Signups blocked"), "{}", status_text());
+}
+
+#[test]
+fn a_rate_limited_claim_keeps_the_run_open_until_it_is_sent() {
+   set("tryToClaimReward", true);
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("c", "WATCH_VIDEO", 20, true).replace(
+            r#""enrolled_at":"x""#, r#""enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z""#)]);
+      }
+      let claims = host::with(|h| h.requests.iter().filter(|r| r.1.contains("/claim-reward")).count());
+      if claims == 1 { return (429, r#"{"retry_after":600}"#.to_owned()); }
+      (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned())
+   });
+   elapse(700);
+   assert_eq!(sent_to("/claim-reward").len(), 2);
+   assert!(run_state().engine.get() == Engine::Finished);
+}
+
+#[test]
+fn an_enrollment_limit_with_no_end_stops_signups_only() {
+   set("autoEnroll", true);
+   host::with(|h| {
+      h.user = Some(11);
+      h.clock = 1_000_000;
+      h.server = Some(|call| {
+         if call == SCAN {
+            return listed(&[quest("u", "WATCH_VIDEO", 20, false), quest("v", "WATCH_VIDEO", 20, true)]);
+         }
+         if call.contains("/enroll") { return (429, r#"{"retry_after":1e30}"#.to_owned()); }
+         video(call)
+      });
+   });
+   start();
+   elapse(120);
+   assert!(running(), "{}", status_text());
+   assert!(run_state().queue(|items| items.iter().any(|item| item.id == "v" && item.completed)));
+   assert_eq!(sent_to("/enroll").len(), 1);
+   assert!(status_text().contains("no reachable end"), "{}", status_text());
+   assert!(cooldown::until(Some(11)) < u64::MAX, "the next run may sign up");
+}
+
+#[test]
+fn a_quest_paused_while_its_signup_waits_keeps_the_run_open() {
+   set("autoEnroll", true);
+   sign_in(Some(11));
+   serve(|call| {
+      if call == SCAN {
+         return listed(&[
+            quest("u", "WATCH_VIDEO", 20, false),
+            quest("d", "WATCH_VIDEO", 20, true).replace(
+               r#""enrolled_at":"x""#, r#""enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z""#),
+         ]);
+      }
+      (200, "{}".to_owned())
+   });
+   host::with(|h| h.clock = 1_000_000);
+   start();
+   // An earlier write takes the slot, so the signup has to wait.
+   host::run(traffic::send_once(
+      traffic::Lease::current().unwrap(), crate::host::discord_write::WriteMethod::Post, "/science", None, || true,
+   )).unwrap();
+   host::with(|h| h.sleep_held = true);
+   let mut pass = std::pin::pin!(turn());
+   assert!(host::poll(pass.as_mut()).is_pending());
+   pause_command("u");
+   host::with(|h| h.sleep_held = false);
+   assert!(host::poll(pass.as_mut()).is_ready());
+   assert_eq!(sent_to("/enroll"), Vec::<String>::new());
+   assert!(running());
+   assert!(title_now().starts_with("waiting"), "{}", title_now());
+}
+
+/// Runs until the first task settles, which is before the confirming scan.
+fn elapse_until_settled() {
+   for _ in 0..200 {
+      elapse(1);
+      if run_state().queue(|items| items.first().is_some_and(|item| item.done)) { return; }
+   }
+   panic!("the task never settled");
+}
+
+fn failed_final_post(call: &str) -> (u16, String) {
+   if call.contains(r#""timestamp":20.000000"#) { return (500, "{}".to_owned()); }
+   video(call)
+}
+
+#[test]
+fn a_task_waiting_for_confirmation_is_neither_failed_nor_completed() {
+   begin(failed_final_post);
+   elapse_until_settled();
+   for finished in [false, true] {
+      if finished { elapse(5); }
+      assert!((run_state().engine.get() == Engine::Finished) == finished);
+      let status = status_text();
+      assert!(status.contains("0/1 done     0 failed"), "{status}");
+      assert!(status.contains("waiting for confirmation"), "{status}");
+      assert!(!status.contains("FAILED") && !status.contains("COMPLETED"), "{status}");
+      assert!(!status.contains("Queue complete"), "{status}");
+      let card = run_state().queue(|items| panel::card(items, true));
+      assert!(!card.title.contains("completed") && !card.title.contains("failed"), "{}", card.title);
+      assert!(!card.subtitle.contains("failed"), "{}", card.subtitle);
+      assert!(!card.progress.is_some_and(|progress| progress.start.contains("failed")));
+      // The accepted progress stays on the bar, unlike a failed row's.
+      assert!(run_state().queue(|items| panel::panel_progress_value(items)) > 0.0);
+   }
+}
+
+#[test]
+fn a_claimed_answer_clears_the_wait_for_confirmation_quietly() {
+   begin(failed_final_post);
+   elapse_until_settled();
+   serve(|_| listed(&[quest("v", "WATCH_VIDEO", 20, true).replace(
+      r#""enrolled_at":"x""#, r#""enrolled_at":"x","claimed_at":"2026-01-01T00:00:00Z""#)]));
+   elapse(5);
+   run_state().queue(|items| {
+      assert!(items[0].claimed);
+      assert_ne!(items[0].note, "waiting for confirmation");
+   });
+   assert_eq!(toasts(), Vec::<String>::new());
+}
+
+#[test]
+fn a_guild_walk_of_an_ended_run_leaves_the_new_flag_set() {
+   begin(guild_walk);
+   let mut held = crate::fixtures::item("a", quest::Kind::Activity);
+   held.started = true;
+   run_state().set_queue(vec![held]);
+   run_state().begin_tick();
+   host::with(|h| h.held = true);
+   let mut walk = std::pin::pin!(cached_stream_key(traffic::Lease::current().unwrap(), "a"));
+   assert!(host::poll(walk.as_mut()).is_pending());
+   stop();
+   start();
+   // The new run starts its own walk.
+   run_state().walking.set(Some(run_state().run()));
+   host::with(|h| h.held = false);
+   assert!(host::poll(walk.as_mut()).is_ready());
+   assert_eq!(run_state().walking.get(), Some(run_state().run()));
+}
+
+#[test]
+fn start_itself_ends_the_auto_start_wait() {
+   serve(video);
+   host::with(|h| h.clock = 1_000_000);
+   auto_start();
+   sign_in(Some(11));
+   start();
+   pause_command("");
+   elapse(10);
+   assert_eq!(sent(), Vec::<String>::new());
+   assert!(matches!(run_state().engine.get(), Engine::Paused(_)));
+}
+
+#[test]
+fn a_pause_before_the_first_user_ends_the_auto_start_wait() {
+   serve(video);
+   host::with(|h| h.clock = 1_000_000);
+   auto_start();
+   pause_command("");
+   sign_in(Some(11));
+   elapse(10);
+   assert_eq!((sent(), running()), (Vec::<String>::new(), false));
+}
+
+#[test]
+fn status_preview_and_a_pressed_setting_send_nothing() {
+   sign_in(Some(11));
+   serve(|_| (200, "{}".to_owned()));
+   status_text();
+   preview();
+   assert_eq!(sent(), Vec::<String>::new());
+}
+
+#[test]
+fn preview_and_debug_end_another_users_run_at_once() {
+   for act in [
+      (|| preview()) as fn(),
+      || { let _ = host::run(quest::snapshot()); },
+   ] {
+      badge_of_eleven();
+      pause_queue();
+      serve(|_| listed(&[]));
+      sign_in(Some(22));
+      act();
+      assert!(!badge::present());
+      stop();
    }
 }

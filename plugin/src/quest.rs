@@ -1,7 +1,6 @@
 //! `/quests/@me` parsing and the quest REST calls, shaped after
 //! docs.discord.food/resources/quests and the upstream OrionQuests engine.
 
-use std::cell::RefCell;
 
 use crate::host::{
    discord::{
@@ -20,51 +19,6 @@ use crate::traffic::{
    self,
    send_once,
 };
-
-thread_local! {
-   /// The first quest's config shape from the last fetch. A scan that queues
-   /// nothing logs it, so the live payload can be compared with the parser.
-   static FIRST_CONFIG: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-/// One line describing a config's keys and task map, using the same host JSON
-/// calls the parser does.
-fn sample_config(name: &str, config: Option<&Value>) -> String {
-   let Some(config) = config else {
-      return format!("{name}: no config");
-   };
-   let keys = config
-      .entries()
-      .into_iter()
-      .map(|(key, _)| key)
-      .collect::<Vec<_>>()
-      .join(",");
-   let tasks = either(config, "task_config_v2", "taskConfigV2")
-      .and_then(|task_config| task_config.get("tasks"))
-      .map(|tasks| {
-         tasks
-            .entries()
-            .into_iter()
-            .map(|(key, task)| {
-               format!(
-                  "{key}:{}",
-                  task.get("target")
-                     .and_then(|target| target.integer())
-                     .unwrap_or(-1)
-               )
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-      })
-      .unwrap_or_else(|| "missing".to_owned());
-   format!("{name} | config keys=[{keys}] | tasks=[{tasks}]")
-}
-
-/// The first quest's config shape from the last fetch, for diagnostics.
-#[must_use]
-pub fn first_config() -> Option<String> {
-   FIRST_CONFIG.with_borrow(Clone::clone)
-}
 
 /// One task a quest asks for.
 #[derive(Clone, Debug)]
@@ -135,7 +89,7 @@ pub struct Progress {
 pub struct Claim {
    pub claimed: bool,
    pub captcha: bool,
-   pub message: Option<String>,
+   pub status:  u16,
 }
 
 /// Keys upstream refuses to automate: consoles, and the in-game achievement
@@ -242,11 +196,6 @@ fn parse_quest(value: &Value) -> Option<Quest> {
             .filter(|name| !name.is_empty())
       })
       .unwrap_or_else(|| id.clone());
-   FIRST_CONFIG.with_borrow_mut(|sample| {
-      if sample.is_none() {
-         *sample = Some(sample_config(&name, config.as_ref()));
-      }
-   });
    let app_id = config
       .as_ref()
       .and_then(|config| config.get("application"))
@@ -357,7 +306,6 @@ pub struct Snapshot {
    pub enrolled:   usize,
    pub claimed:    usize,
    pub orb_quests: usize,
-   pub sample:     Option<String>,
 }
 
 /// When the quest list says this account is restricted, the time it ends. An
@@ -383,7 +331,6 @@ pub enum ReadError {
    NotAList,
    /// The one stream key failure that another walk would repeat.
    NoChannel,
-   UnreadGuilds,
 }
 
 impl From<traffic::Error> for ReadError {
@@ -400,19 +347,12 @@ impl fmt::Display for ReadError {
          Self::NotJson(route) => write!(out, "GET {route} returned a body that is not JSON"),
          Self::NotAList => out.write_str("GET /quests/@me returned no list of quests"),
          Self::NoChannel => out.write_str("no DM or voice channel to build a stream key from"),
-         Self::UnreadGuilds => {
-            out.write_str("no voice channel found, and some guilds could not be read")
-         },
       }
    }
 }
 
 /// The body of a successful read of `route`.
 fn accepted(route: &'static str, response: &Response) -> Result<Value, ReadError> {
-   if response.status == 429 {
-      let wait = traffic::cooldown(response).unwrap_or(60_000);
-      return Err(traffic::Error::Limited(crate::host::runtime::now().saturating_add(wait)).into());
-   }
    if !(200..300).contains(&response.status) {
       return Err(ReadError::Status(route, response.status));
    }
@@ -430,13 +370,17 @@ async fn list(lease: Lease, active: impl Fn() -> bool) -> Result<Vec<Quest>, Rea
       return Err(halt());
    }
    let response = traffic::get(lease, "/quests/@me".to_owned(), active).await?;
-   let root = accepted("/quests/@me", &response)?;
-   if let Some(until) = restricted_until(&root) {
+   let root = accepted("/quests/@me", &response);
+   if let Ok(root) = &root && let Some(until) = restricted_until(root) {
       // The restriction is the account's, so a late answer still records it.
       crate::traffic::suspend(lease.account(), until);
-      return Err(if lease.valid() { halt() } else { traffic::Error::Restricted.into() });
+      return Err(if lease.valid() { halt() } else { traffic::Error::Cancelled.into() });
    }
-   FIRST_CONFIG.with_borrow_mut(|sample| *sample = None);
+   // The run or the account that asked may be gone.
+   if !lease.valid() {
+      return Err(traffic::Error::Cancelled.into());
+   }
+   let root = root?;
    // `{ "quests": [...] }` is the documented shape; a bare array is accepted
    // in case the endpoint is ever served that way. Anything else must not pass
    // for an empty list, which would let work go on from a stale queue.
@@ -454,6 +398,7 @@ pub async fn fetch(lease: Lease, active: impl Fn() -> bool) -> Result<Vec<Quest>
 
 /// A read-only summary of the current quest list, for `/orion debug`.
 pub async fn snapshot() -> Result<Snapshot, String> {
+   crate::notice_account();
    traffic::ready().map_err(|err| err.to_string())?;
    let lease = Lease::current().ok_or("no confirmed account for the quest scan")?;
    let quests = list(lease, || true).await.map_err(|err| err.to_string())?;
@@ -464,7 +409,6 @@ pub async fn snapshot() -> Result<Snapshot, String> {
       enrolled:   quests.iter().filter(|quest| quest.enrolled).count(),
       claimed:    quests.iter().filter(|quest| quest.claimed).count(),
       orb_quests: quests.iter().filter(|quest| quest.orbs.any()).count(),
-      sample:     first_config(),
    })
 }
 
@@ -554,7 +498,7 @@ fn quoted(text: &str) -> String {
 }
 
 /// Accepts `quest`; the response is what the caller classifies. Enrollment
-/// uses one try so a rate limit never stalls the scan, and the caller sets a
+/// uses one try so a rate limit never stalls the scan; `traffic` records the
 /// cooldown from Discord's `retry_after`. With `verbose`, each phase is logged.
 pub async fn enroll(lease: Lease, quest: &Quest, verbose: bool) -> Result<Response, traffic::Error> {
    let body = format!(
@@ -562,11 +506,7 @@ pub async fn enroll(lease: Lease, quest: &Quest, verbose: bool) -> Result<Respon
       sealed_json(quest.sealed.as_deref())
    );
    if verbose {
-      crate::log_info(&format!(
-         "enroll {}: sending {} bytes",
-         quest.name,
-         body.len()
-      ));
+      crate::log_info(&format!("enroll: sending {} bytes", body.len()));
    }
    let response = send_once(
       lease,
@@ -581,7 +521,7 @@ pub async fn enroll(lease: Lease, quest: &Quest, verbose: bool) -> Result<Respon
    )
    .await?;
    if verbose {
-      crate::log_info(&format!("enroll {}: HTTP {}", quest.name, response.status));
+      crate::log_info(&format!("enroll: HTTP {}", response.status));
    }
    Ok(response)
 }
@@ -607,7 +547,9 @@ fn parse_progress(response: &Response, key: &str, fallbacks: &[&str]) -> Progres
    let value = body
       .as_ref()
       .and_then(|body| progress_value(body, key, fallbacks));
-   let completed = (200..300).contains(&response.status) && body.as_ref().is_some_and(completed_at);
+   // A captcha outranks whatever completion fields come with it.
+   let completed = (200..300).contains(&response.status)
+      && body.as_ref().is_some_and(|body| !captcha(body) && completed_at(body));
    Progress {
       value,
       completed,
@@ -686,32 +628,23 @@ pub async fn play(
    Ok(parse_progress(&response, key, &[]))
 }
 
+fn captcha(body: &Value) -> bool {
+   ["captcha_key", "captcha_sitekey", "captchaKey", "captchaSitekey"]
+      .iter()
+      .any(|key| body.get(key).is_some_and(|value| non_null(&value)))
+}
+
 fn parse_claim(response: &Response) -> Claim {
+   let status = response.status;
    let Some(body) = Value::parse(&response.body) else {
-      return Claim {
-         claimed: false,
-         captcha: false,
-         message: None,
-      };
+      return Claim { claimed: false, captcha: false, status };
    };
-   let captcha = [
-      "captcha_key",
-      "captcha_sitekey",
-      "captchaKey",
-      "captchaSitekey",
-   ]
-   .iter()
-   .any(|key| body.get(key).is_some_and(|value| non_null(&value)));
-   let message = body.get("message").and_then(|message| message.text());
+   let captcha = captcha(&body);
    // A denial or a captcha outranks whatever claim fields come with it.
-   let claimed = (200..300).contains(&response.status)
+   let claimed = (200..300).contains(&status)
       && !captcha
       && either(&body, "claimed_at", "claimedAt").is_some_and(|at| timestamp(&at));
-   Claim {
-      claimed,
-      captcha,
-      message,
-   }
+   Claim { claimed, captcha, status }
 }
 
 /// Claims the reward.
@@ -755,7 +688,6 @@ pub async fn stream_key(lease: Lease, active: impl Fn() -> bool) -> Result<Strin
    }
    let response = traffic::get(lease, "/users/@me/guilds".to_owned(), &active).await?;
    let guilds = accepted("/users/@me/guilds", &response)?;
-   let mut unread = false;
    for guild in guilds
       .items()
       .into_iter()
@@ -763,19 +695,12 @@ pub async fn stream_key(lease: Lease, active: impl Fn() -> bool) -> Result<Strin
       .take(20)
    {
       let response = traffic::get(lease, format!("/guilds/{guild}/channels"), &active).await?;
-      let channels = match accepted("guild channels", &response) {
-         Ok(channels) => channels,
-         Err(err @ ReadError::Traffic(_)) => return Err(err),
-         Err(_) => {
-            unread = true;
-            continue;
-         },
-      };
+      let channels = accepted("guild channels", &response)?;
       if let Some(id) = channel_id(&channels.items(), 2) {
          return Ok(format!("guild:{guild}:{id}:{me}"));
       }
    }
-   Err(if unread { ReadError::UnreadGuilds } else { ReadError::NoChannel })
+   Err(ReadError::NoChannel)
 }
 
 #[cfg(test)]

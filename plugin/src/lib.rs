@@ -223,6 +223,9 @@ pub(crate) fn log_info(text: &str) {
 /// One pass of the run loop.
 async fn turn() {
    notice_account();
+   if run_state().auto_start.get() && current_user().is_some() {
+      start();
+   }
    if badge::present() {
       badge::tick().await;
    } else if running() {
@@ -232,23 +235,23 @@ async fn turn() {
    draw_panel();
 }
 
-/// The host can change accounts without calling back, so the loop and Start
-/// look too. Returns whether another account ended a run.
+/// The host can change accounts without calling back, so the loop and every
+/// command look before they touch anything an account owns. Returns whether
+/// another account ended a run. A missing account changes nothing.
 fn notice_account() -> bool {
-   if matches!(run_state().engine.get(), Engine::Stopped) { return false; }
-   let Some((owner, user)) = run_state().account.get().zip(current_user()) else { return false; };
-   if owner == user { return false; }
-   on_account_switched(user);
-   true
+   current_user().is_some_and(on_account_switched)
 }
 
-fn on_account_switched(user: u64) {
-   if !run_state().account_switched(user) { return; }
-   let had_queue = !matches!(run_state().engine.get(), Engine::Stopped) || badge::present();
+/// The one path that hands the plugin to another account. Queue, pause filters,
+/// skipped signups, stream key, halt reason and badge run all go.
+fn on_account_switched(user: u64) -> bool {
+   if !run_state().account_switched(user) { return false; }
+   let ended = matches!(run_state().engine.get(), Engine::Running | Engine::Paused(_)) || badge::active();
    stop();
-   if had_queue {
+   if ended {
       alert("Phoenix Quests stopped", "The account changed. Restart Sunbird before starting again.");
    }
+   ended
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -327,7 +330,7 @@ impl Plugin for PhoenixQuests {
       }
       let options = Options::load();
       if options.auto_start {
-         start();
+         auto_start();
       }
       // All queue states share one deferred loop.
       defer(Hook::Tick.into(), 0);
@@ -387,21 +390,19 @@ impl Plugin for PhoenixQuests {
             Err(err) => format!("types: {err}"),
          }),
          "preview" => {
-            PREVIEW_UNTIL.set(now() + 15_000);
             floating::reopen();
-            draw_panel();
+            preview();
             Outcome::Reply("Status card previewed for 15 seconds".to_owned())
          },
          "debug" => match quest::snapshot().await {
             Ok(snapshot) => Outcome::Reply(format!(
-               "scanned {}, tasks {}, runnable {}, enrolled {}, claimed {}, orb {}\n{}",
+               "scanned {}, tasks {}, runnable {}, enrolled {}, claimed {}, orb {}",
                snapshot.scanned,
                snapshot.with_tasks,
                snapshot.runnable,
                snapshot.enrolled,
                snapshot.claimed,
-               snapshot.orb_quests,
-               snapshot.sample.unwrap_or_else(|| "no sample".to_owned())
+               snapshot.orb_quests
             )),
             Err(err) => Outcome::Reply(format!("debug: {err}")),
          },
@@ -440,8 +441,7 @@ impl Plugin for PhoenixQuests {
       if key != "preview" {
          return;
       }
-      PREVIEW_UNTIL.set(now() + 15_000);
-      draw_panel();
+      preview();
    }
 }
 
@@ -466,6 +466,7 @@ mod fixtures {
          failures: 0,
          done: false,
          completed: false,
+         unconfirmed: false,
          earlier: false,
          claimed: false,
          claim_attempted: false,

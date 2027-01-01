@@ -38,6 +38,9 @@ pub(crate) struct Active {
    pub(crate) failures:    u32,
    pub(crate) done:        bool,
    pub(crate) completed:   bool,
+   /// The final write is out and no scan has reported the completion: the
+   /// task is done, but neither completed nor failed.
+   pub(crate) unconfirmed: bool,
    /// Completed before this run first saw it: claimable, but not this run's work.
    pub(crate) earlier:     bool,
    pub(crate) claimed:     bool,
@@ -73,6 +76,13 @@ impl Active {
       self.opened = false;
    }
 
+   /// Records Discord's own report that the quest is completed.
+   pub(crate) fn confirm(&mut self) {
+      self.done = true;
+      self.completed = true;
+      self.unconfirmed = false;
+   }
+
    pub(crate) fn preserve_slot_state(&mut self, current: &Self) {
       self.started = current.started;
       self.opened = current.opened;
@@ -81,11 +91,27 @@ impl Active {
    }
 }
 
+/// What the last accepted scan left open, so the run cannot end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Held {
+   #[default]
+   Nothing,
+   /// A signup waits out its cooldown.
+   Signup,
+   /// An unclaimed quest matches a pause filter.
+   Filter,
+}
+
 /// Everything one queue run owns. Each thread of the plugin, and each test, has
 /// one. Borrows end inside the accessors, so none can be held across an await.
 #[derive(Default)]
 pub(crate) struct RunState {
-   /// The last confirmed account. While a run exists, it owns the run.
+   pub(crate) held:         Cell<Held>,
+   /// `autoStart` is on and still waits for the first signed-in user.
+   pub(crate) auto_start:   Cell<bool>,
+   /// The run whose stream key lookup is in flight.
+   pub(crate) walking:      Cell<Option<u64>>,
+   /// The last confirmed account. It owns everything here that an account set.
    pub(crate) account:      Cell<Option<u64>>,
    pub(crate) engine:       Cell<Engine>,
    /// Counts the pauses and stops.
@@ -107,6 +133,8 @@ pub(crate) struct RunState {
    /// `scan`, a pause or the next read leaves it alone.
    pub(crate) list_rejected: Cell<bool>,
    /// Why Discord ended the last run, for the status command.
+   /// Why this run signs up no more quests.
+   pub(crate) signups_stopped: Cell<Option<&'static str>>,
    pub(crate) halted:       Cell<Option<&'static str>>,
    pub(crate) last_scan:    Cell<u64>,
    pub(crate) initial_starts: Cell<[(usize, u64); 2]>,
@@ -199,6 +227,8 @@ impl RunState {
       self.scan_failures.set(0);
       self.list_rejected.set(false);
       self.halted.set(None);
+      self.signups_stopped.set(None);
+      self.held.set(Held::Nothing);
       self.initial_starts.set([(0, 0); 2]);
       self.last_scan.set(0);
       Some(true)
@@ -243,9 +273,11 @@ impl RunState {
       self.set_skipped(Vec::new());
       self.set_stream_key(None);
       self.scan.set(Scan::Idle);
+      self.held.set(Held::Nothing);
       self.scan_failures.set(0);
       self.list_rejected.set(false);
       self.halted.set(None);
+      self.signups_stopped.set(None);
       self.last_scan.set(0);
       self.initial_starts.set([(0, 0); 2]);
    }
@@ -287,7 +319,8 @@ pub(crate) fn skipped(id: &str) -> bool {
 
 /// The card only counts failures, so the reason goes to a banner and the log.
 fn report_failure(name: &str, note: &str) {
-   log(Level::Warn, &format!("{name} failed: {note}"));
+   // Logs name no quest.
+   log(Level::Warn, &format!("a quest failed: {note}"));
    alert(&format!("{name} failed"), note);
 }
 

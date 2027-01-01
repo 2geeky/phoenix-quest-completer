@@ -1,6 +1,10 @@
 //! Paced Discord writes with one attempt per operation.
 
-use std::{cell::Cell, fmt};
+use std::{
+   cell::{Cell, RefCell},
+   collections::BTreeMap,
+   fmt,
+};
 
 use crate::host::{
    discord::{self, Response},
@@ -15,17 +19,13 @@ use crate::host::{
    },
    json::Value,
 };
-use crate::run_state;
+use crate::{cooldown, host::log::Level, log, run_state};
 
 /// Every request reserves a globally spaced slot by 1200 to 1800 ms.
 const PACE_MS: u64 = 1_200;
 const PACE_JITTER_MS: u64 = 600;
-/// Discord's cooldowns are short, but a body can claim any length.
-const MAX_COOLDOWN_MS: u64 = 86_400_000;
 /// A malformed rate-limit body still gets a conservative pause.
 const DEFAULT_COOLDOWN_MS: u64 = 60_000;
-/// The host caps one `sleep` call at an hour.
-const MAX_SLEEP_MS: u64 = 3_600_000;
 /// Why a request has no answer to act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -87,19 +87,25 @@ thread_local! {
    static NEXT: Cell<u64> = const { Cell::new(0) };
    /// A 429 pauses requests that already reserved a slot as well as new ones.
    static BLOCKED_UNTIL: Cell<u64> = const { Cell::new(0) };
-   /// The account Discord restricted from quests, and until when.
-   static SUSPENDED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+   /// The accounts Discord restricted from quests, and until when.
+   static SUSPENDED: RefCell<BTreeMap<u64, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Ends quest traffic for `account` until the `until` epoch millisecond.
 pub fn suspend(account: u64, until: u64) {
-   SUSPENDED.set(Some((account, until)));
+   // A late or shorter answer never lifts a restriction.
+   SUSPENDED.with_borrow_mut(|accounts| {
+      let end = accounts.entry(account).or_default();
+      *end = (*end).max(until);
+   });
 }
 
 /// Whether the signed-in account is still restricted from quests.
 pub fn suspended() -> bool {
    let current = crate::host::runtime::current_user();
-   SUSPENDED.get().is_some_and(|(account, until)| current == Some(account) && now() < until)
+   current.is_some_and(|account| {
+      SUSPENDED.with_borrow(|accounts| accounts.get(&account).is_some_and(|until| now() < *until))
+   })
 }
 
 /// Checked after pacing, so a write queued before the restriction never leaves.
@@ -119,39 +125,25 @@ fn wobble(base: u64, span: u64, divisor: u64) -> u64 {
 #[expect(
    clippy::cast_possible_truncation,
    clippy::cast_sign_loss,
-   reason = "finite, non-negative, and clamped to MAX_COOLDOWN_MS"
+   reason = "positive, and the cast saturates"
 )]
-fn cooldown_ms(seconds: f64) -> Option<u64> {
-   if !seconds.is_finite() || seconds < 0.0 {
-      return None;
-   }
-   Some((seconds * 1_000.0).ceil().min(MAX_COOLDOWN_MS as f64) as u64)
-}
-
-/// Host `sleep` takes at most an hour per call, so long waits are chunked.
-async fn wait(mut ms: u64) {
-   while ms > 0 {
-      let step = ms.min(MAX_SLEEP_MS);
-      sleep(step as u32).await;
-      ms -= step;
-   }
+fn cooldown_ms(seconds: f64) -> u64 {
+   if seconds > 0.0 { (seconds * 1_000.0).ceil() as u64 } else { DEFAULT_COOLDOWN_MS }
 }
 
 /// Waits for this caller's reserved slot and reserves the next one, so
-/// concurrent tasks are spaced instead of waking together and bursting.
-async fn pace() {
-   loop {
-      let scheduled = NEXT.get().max(now()).max(BLOCKED_UNTIL.get());
-      NEXT.set(scheduled + wobble(PACE_MS, PACE_JITTER_MS, 7));
-      let delay = scheduled.saturating_sub(now());
-      if delay > 0 {
-         wait(delay).await;
-      }
-      let blocked = BLOCKED_UNTIL.get().saturating_sub(now());
-      if blocked == 0 {
-         return;
-      }
+/// concurrent tasks are spaced instead of waking together and bursting. Only
+/// these short slots are slept; a rate limit returns at once.
+async fn pace() -> Result<(), Error> {
+   ready()?;
+   let scheduled = NEXT.get().max(now());
+   NEXT.set(scheduled + wobble(PACE_MS, PACE_JITTER_MS, 7));
+   let delay = scheduled.saturating_sub(now());
+   if delay > 0 {
+      sleep(u32::try_from(delay).unwrap_or(u32::MAX)).await;
    }
+   // A 429 also holds requests that had already reserved a slot.
+   ready()
 }
 
 /// How long a 429 cooldown still holds requests, in milliseconds.
@@ -159,7 +151,7 @@ pub fn blocked_ms() -> u64 {
    BLOCKED_UNTIL.get().saturating_sub(now())
 }
 
-/// For a command that answers now: an error instead of a wait.
+/// An error while a rate limit holds. Nothing waits one out inside a request.
 pub fn ready() -> Result<(), Error> {
    match blocked_ms() {
       0 => Ok(()),
@@ -178,26 +170,31 @@ fn signed_in(lease: Lease, response: &Response) -> Result<(), Error> {
    Err(Error::SignedOut)
 }
 
-/// A read that sits out a 429 cooldown, its own or a write's, and checks for
-/// cancellation after the wait. Reads do not take a pacing slot.
+/// A read. It takes no pacing slot and is not sent while a rate limit holds.
 pub async fn get(lease: Lease, path: String, active: impl Fn() -> bool) -> Result<Response, Error> {
-   while blocked_ms() > 0 {
-      wait(blocked_ms()).await;
-   }
    if !lease.valid() || !active() {
       return Err(Error::Cancelled);
    }
-   let response = discord::get(path.clone()).await.map_err(|_| Error::Lost)?;
-   remember_cooldown(&path, &response);
+   ready()?;
+   let response = discord::get(path.clone()).await;
+   // An answer for an ended run reports nothing. A limit it carries still holds.
+   let stale = !lease.valid();
+   let response = response.map_err(|_| if stale { Error::Cancelled } else { Error::Lost })?;
+   if response.status == 429 {
+      let limited = limit(lease, &path, &response);
+      return Err(if stale { Error::Cancelled } else { limited });
+   }
+   if stale && response.status == 401 {
+      return Err(Error::Cancelled);
+   }
    signed_in(lease, &response)?;
    Ok(response)
 }
 
 /// Writes `path` with `body` once, after pacing, and checks for cancellation
-/// after the wait. HTTP statuses other than 401 come back in the `Response`, so
-/// a 429 on enrollment returns to the scan instead of sleeping out
-/// `retry_after`. Nothing is retried here, because the server may have accepted
-/// a request before the response failed.
+/// after the wait. HTTP statuses other than 401 and 429 come back in the
+/// `Response`. Nothing is retried here, because the server may have accepted a
+/// request before the response failed.
 pub async fn send_once(
    lease: Lease,
    method: WriteMethod,
@@ -205,7 +202,7 @@ pub async fn send_once(
    body: Option<String>,
    active: impl Fn() -> bool,
 ) -> Result<Response, Error> {
-   pace().await;
+   pace().await?;
    if !lease.valid() || !active() {
       return Err(Error::Cancelled);
    }
@@ -217,29 +214,37 @@ pub async fn send_once(
    })
    .await
    .map_err(|_| Error::Lost)?;
-   remember_cooldown(path, &response);
+   if response.status == 429 {
+      return Err(limit(lease, path, &response));
+   }
    signed_in(lease, &response)?;
    Ok(response)
 }
 
-/// Discord's own `retry_after` in milliseconds, when a 429 names one.
-pub fn cooldown(response: &Response) -> Option<u64> {
-   Value::parse(&response.body)
+/// Records the deadline of a 429. Enrollment has its own bucket, kept per
+/// account: unless Discord calls the limit global, it must not hold claims or
+/// progress for the quests already enrolled. The longest deadline wins.
+fn limit(lease: Lease, path: &str, response: &Response) -> Error {
+   let wait = Value::parse(&response.body)
       .and_then(|body| body.get("retry_after"))
       .and_then(|value| value.number())
-      .and_then(cooldown_ms)
-}
-
-/// Hold the next slot until Discord's deadline so another task does not
-/// immediately repeat a rejected write. Enrollment has its own bucket, and the
-/// scan keeps that deadline per account: unless Discord calls the limit global,
-/// it must not hold claims or progress for the quests already enrolled.
-fn remember_cooldown(path: &str, response: &Response) {
-   if response.status != 429 || (path.ends_with("/enroll") && !global(response)) {
-      return;
+      .map_or(DEFAULT_COOLDOWN_MS, cooldown_ms);
+   let until = now().saturating_add(wait);
+   let enroll = path.ends_with("/enroll");
+   // A deadline the clock cannot hold is not saved: it would outlast every run.
+   if enroll && until < u64::MAX && let Err(error) = cooldown::record(lease.account(), until) {
+      log(Level::Warn, &error);
    }
-   let wait_ms = cooldown(response).unwrap_or(DEFAULT_COOLDOWN_MS);
-   BLOCKED_UNTIL.set(BLOCKED_UNTIL.get().max(now().saturating_add(wait_ms)));
+   let every_route = !enroll || global(response);
+   if every_route {
+      BLOCKED_UNTIL.set(BLOCKED_UNTIL.get().max(until));
+   }
+   // A limit with no end on every route ends the run. On signups alone, the
+   // scan stops them and the rest goes on.
+   if every_route && until == u64::MAX && lease.valid() {
+      crate::halt("Discord sent a rate limit with no reachable end.");
+   }
+   Error::Limited(until)
 }
 
 /// Whether a 429 covers every route and not only the one that was written.
@@ -255,7 +260,7 @@ mod tests {
    use super::*;
    use crate::host;
 
-   /// Milliseconds a write to `next` waits after `first` is rejected for an hour.
+   /// Milliseconds a write to `next` is held after `first` is rejected for an hour.
    fn waited(first: &str, next: &str, global: bool) -> u64 {
       host::with(|host| {
          host.user = Some(7);
@@ -266,10 +271,15 @@ mod tests {
          .into();
       });
       let lease = Lease::current().unwrap();
-      host::run(send_once(lease, WriteMethod::Post, first, None, || true)).unwrap();
-      let before = now();
-      host::run(send_once(lease, WriteMethod::Post, next, None, || true)).unwrap();
-      now() - before
+      let limited = host::run(send_once(lease, WriteMethod::Post, first, None, || true));
+      assert!(matches!(limited, Err(Error::Limited(_))));
+      match host::run(send_once(lease, WriteMethod::Post, next, None, || true)) {
+         Err(Error::Limited(until)) => until - now(),
+         sent => {
+            sent.unwrap();
+            0
+         },
+      }
    }
 
    #[test]

@@ -40,18 +40,18 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules a deferred callback. Auto-start decides whether the engine starts immediately.
+Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules a deferred callback. With auto-start on, the engine starts at load if the host already reports an account. Otherwise it waits for the first account and starts once. A Start or Stop before then ends the wait.
 
 The callback runs a one-second loop. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
 
-`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped. A separate run number rises on Stop and on a new run, but not on Pause. A request holds a lease of the account and run number. A request whose lease is no longer valid is not sent, and its answer cannot halt or change a later run.
+`RunState` owns everything one run needs: the engine state, the queue, the pause and skip filters, the account, and the scan state. Start, Pause, Stop and an account switch are its methods. Each Pause and Stop raises a generation number. A response that belongs to a tick from an older generation is dropped. A separate run number rises on Stop and on a new run, but not on Pause. A request holds a lease of the account and run number. A request whose lease is no longer valid is not sent, and its answer cannot halt or change a later run. A diagnostic read returns as cancelled then, whatever the answer. A restriction it carries is still recorded. Quest suspensions are kept per account. Logs name no quest, account, channel or server message.
 
 The queue is an in-memory vector of `Active` entries. Each entry holds the selected task, application ID, target, progress, next due time, failure count, lane state, completion state, claim state, and a status note.
 
 `done`, `completed`, and `claimed` are separate flags:
 
 - `done` means the scheduler will not process the entry again. It can mean failure.
-- `completed` means the task path accepted completion. The exact evidence depends on the task type.
+- `completed` means Discord reported a readable `completed_at`, in a response to a task request or in a later quest scan.
 - `claimed` means a claim response or scan reports that the reward was claimed.
 
 The [status panel](USAGE.md#status-panel) and status command share a read-only view of the queue. It groups supported entries by completion, failure, pause, held slot or waiting state. The scan flag distinguishes an active request from a scheduled scan and a failed scan.
@@ -120,17 +120,19 @@ Video timestamps advance from credited progress and elapsed time. The UI can use
 
 Desktop play retains the greatest credited value. Repeated successful responses with no new credit count toward the failure limit. Reaching the numeric target without server completion does not mark the quest complete.
 
-Activities and activity achievements use a stream key built from an accessible DM or guild voice channel. The lookup can inspect up to 20 guilds. It caches a key, or the finding that no channel exists, until the run stops. Desktop play does not use this key.
+Activities and activity achievements use a stream key built from an accessible DM or guild voice channel. The lookup can inspect up to 20 guilds. The first denied or failed read ends the walk, and only one walk runs at a time. It caches a key, the finding that no channel exists, or a permanent denial until the run stops. Desktop play does not use this key.
 
-Activity achievements have an additional rule: once the target was already credited, a failed terminal request can still end the local entry as completed. This path does not have the same timestamp requirement as desktop play and video.
+The final write of a timed task is not proof and is not sent again. If its answer has no readable `completed_at`, fails or is lost, the task ends as `waiting for confirmation` and the next tick scans once. Such a row counts as neither failed nor completed. A scan that reports completion announces it. A scan that reports it claimed clears the note without a notice.
+
+HTTP 400, 403, 404 or 410 on a task request ends that task. HTTP 409 and server errors are uncertain.
 
 ### Pacing and retries
 
 All Discord writes routed through `traffic` reserve a shared slot, spaced 1,200-1,800 ms apart. A caller reserves its slot before sleeping. This prevents concurrent jobs from waking into the same slot.
 
-Every write uses `send_once`: one attempt, with the lease and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 holds later requests for `retry_after`, which is bounded, and long sleeps are split into host-sized chunks. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. The scan records its deadline for that account.
+Every write uses `send_once`: one attempt, with the lease and a caller-supplied active predicate checked after pacing. A write that may have reached Discord is not repeated. A 429 sets a deadline from `retry_after`, or 60 seconds without a usable value, and the longest deadline wins. No request waits for it: requests return at once as limited, the scheduler and the badge loop do nothing until it ends, and Stop does not clear it. A limit with no reachable end stops the run. On an enrollment alone, it only stops signups for that run, and other quests go on. A run stays open while a rate-limited claim is still to be sent. An enrollment 429 does not delay other writes unless Discord marks it global, so already enrolled tasks can continue. Its deadline is kept per account in memory and in storage, so a failed save does not lose it.
 
-Reads that the queue makes on its own (quest scan, channel lookup) wait out the same cooldown and then check that they are still wanted. `/orion types` and `/orion debug` report the cooldown instead of waiting.
+Only short pacing slots sleep. An enrollment answered with anything but success or a rate limit marks that quest as skipped, so it is not sent again in this run.
 
 ### Failures
 
@@ -142,7 +144,7 @@ A failed or rate-limited quest list read, or a response of the wrong shape, ends
 
 Pause suspends scheduling. Resume shifts the task clocks by the pause duration. Time spent paused does not count toward video progress. The engine runs one tick at a time. Only the next tick clears cancellation, so a quick resume cannot reactivate a pending response from the previous tick.
 
-Stop clears queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. Start needs a confirmed account. Without one it starts nothing and says so, also for auto-start, and the next Start tries again. That account owns the run: queue updates, claims and quest work happen only while it is the signed-in account. The loop compares the signed-in account with the owner, so a change ends the run even without a notification from the host. A briefly missing account keeps the queue and sends nothing for it. Repeated notifications for the same account preserve the queue and show no warning. A different confirmed account clears the queue. It asks the user to restart Sunbird only if the engine was running or paused. Idle identity changes do not claim to have stopped a queue. This identity stays in memory and starts fresh on each plugin load.
+Stop clears queue entries, pause filters, skipped IDs and the cached stream key. It closes the panel. The next Start scans again. Start needs a confirmed account. Without one it starts nothing and says so, and the next Start tries again. Auto-start waits for the first account instead. The last confirmed account owns the queue, pause filters, skipped IDs, stream key, halt reason and badge run, also with no run. The loop, Start, every command and a press on the card compare the signed-in account with that owner before they read or change any of these, so the result is the same with and without a notification from the host. Another confirmed account clears all of it. It asks the user to restart Sunbird only if a quest run or an unfinished badge run ended. A briefly missing account keeps the run and sends nothing for it. Repeated notifications for the same account change nothing. This identity stays in memory and starts fresh on each plugin load.
 
 Every Discord write checks the lease and whether the write is still wanted, after its pacing wait. A write queued before a pause, a stop or an account switch is dropped. A reward claim queued across a pause is sent after the resume. Desktop play also checks before the request and after the response, and a response for another account does not update the queue.
 

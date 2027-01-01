@@ -76,6 +76,8 @@ pub(crate) fn record_initial_start(lane: &mut (usize, u64), limit: usize, stamp:
 pub(crate) async fn tick() {
    // A missing or foreign account starts nothing and takes no lane slot.
    if !tick_active() { return; }
+   // While a rate limit holds, nothing could be sent.
+   if traffic::blocked_ms() > 0 { return; }
    let stamp = now();
    let mut settled_scan = false;
    if stamp.saturating_sub(run_state().last_scan.get()) >= SCAN_MS {
@@ -189,7 +191,7 @@ pub(crate) async fn tick() {
    draw_panel();
    join_all(jobs).await;
    // The last quest just settled: confirm on the next tick, not the next scan.
-   if tick_active() && run_state().queue(|items| queue_finished(items)) { run_state().last_scan.set(0); }
+   if tick_active() && run_state().queue(|items| tasks_settled(items)) { run_state().last_scan.set(0); }
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@
 4. Run `/phoenix preview` to check the panel. This does not start the engine or send quest progress.
 5. Run `/phoenix start` when ready. Select **Pause** to reveal **Resume** and **Stop**.
 
-Auto-start and automatic enrollment are off by default. With enrollment on, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting. Start does nothing until the host reports that account, so start again if it says so.
+Auto-start and automatic enrollment are off by default. With enrollment on, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting. Start does nothing until the host reports that account, so start again if it says so. Auto-start waits for the account by itself.
 
 ## Commands
 
@@ -25,11 +25,11 @@ These are local Sunbird commands. `action` is the first argument. `pause` and `r
 | `/phoenix status` | Groups quests by state. Shows remaining Orbs, pause filters, failure notes and unsupported task keys. |
 | `/phoenix preview` | Shows the status panel for 15 seconds. Does not start quest work. |
 | `/phoenix types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
-| `/phoenix debug` | Fetches a read-only summary and a sample configuration shape. |
+| `/phoenix debug` | Fetches a read-only summary. |
 | `/phoenix pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. A repeated filter, ignoring case, is added once. |
 | `/phoenix resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. Replies `No pause filter matches` when nothing was removed. |
 
-A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. Stop and account changes clear them.
+A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. It also ends the auto-start wait. Stop and account changes clear them.
 
 Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
 
@@ -43,7 +43,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 
 | Setting | Storage key | Default | Behavior |
 | --- | --- | --- | --- |
-| Start on load | `autoStart` | `false` | Starts the engine when the plugin loads. |
+| Start on load | `autoStart` | `false` | Starts the engine when the plugin loads, or when the host first reports an account. |
 | Enroll quests | `autoEnroll` | `false` | Accepts eligible quests during a scan. |
 | Orb quests only | `orbQuestsOnly` | `false` | Filters out quests without an Orb reward. |
 | Random Delay | `randomDelay` | `15` seconds | Maximum extra delay added to initial parallel starts. Values are clamped to 0-3600 seconds. |
@@ -96,10 +96,11 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue stops and sends no more quest requests until the end time. Without a readable end time, restart Sunbird to check again. |
 | Signed out, HTTP 401 | Discord rejected the session. The queue stops, clears and sends no more requests. Sign in again, then run `/phoenix start`. `/phoenix status` shows the reason. |
 | Last scan failed, or 5 failures in a row | Claims and quest progress wait until a quest list is read, also after a rate limit. After 5 failed reads in a row the queue stops. Start it again once Discord answers. Rate limits do not count. |
-| New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. |
+| Waiting for confirmation | Discord did not confirm the last request of a quest. It is not sent again, and the quest counts as neither failed nor completed. The plugin reads the quest list once. Check the quest in Discord. |
+| New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. A limit with no reachable end stops signups for that run only. |
 | No channel for a stream key | Activity tasks need a suitable DM or guild voice channel in the account's accessible channel lists. Desktop play does not. |
 | Reward needs a CAPTCHA | Complete the claim through Discord. The plugin does not solve CAPTCHAs. |
-| Account changed | The plugin stops and clears its queue. Restart Sunbird before starting again, as the plugin's message instructs. |
+| Account changed | The plugin clears the queue, pause filters and badge run of the previous account. If a run ended, restart Sunbird before starting again, as the plugin's message instructs. |
 | Loop stops after an error | Reload the plugin. Start and Stop do not recreate deferred loops after a trap. |
 
 Before reporting a problem, read [how to report a bug](../CONTRIBUTING.md#report-a-bug). Do not publish raw authentication traffic or account data.

@@ -217,6 +217,7 @@ pub async fn start(requested: usize) -> Result<(), String> {
    let lease = traffic::Lease::current().ok_or("Badge needs a confirmed Discord account")?;
    let account = lease.account();
    traffic::ready().map_err(|error| error.to_string())?;
+   if traffic::suspended() { return Err(traffic::Error::Restricted.to_string()); }
    let serial = SERIAL.get() + 1;
    SERIAL.set(serial);
    RUN.set(Some(Run {
@@ -244,12 +245,15 @@ pub async fn start(requested: usize) -> Result<(), String> {
 
 /// Sends the next batch. `traffic` spaces the writes and holds them after a 429.
 pub async fn tick() {
+   if traffic::blocked_ms() > 0 { return; }
    let Some((serial, account, token, batch)) = RUN.with_borrow(|run| {
       let run = run.as_ref().filter(|run| run.state == State::Running)?;
       let batch: Vec<Game> = run.games.iter().skip(run.sent).take(BATCH_SIZE).cloned().collect();
       Some((run.serial, run.account, run.token.clone(), batch))
    }) else { return; };
-   if current_user() != Some(account) {
+   // A missing account sends nothing and keeps the run.
+   let Some(user) = current_user() else { return; };
+   if user != account {
       clear();
       return;
    }
@@ -271,19 +275,27 @@ pub async fn tick() {
             run.advice = Some("Badge sent, but local progress could not be saved");
             run.error = Some(error);
          }
-         if run.sent >= run.total { run.state = State::Completed; }
+         if run.sent >= run.total {
+            run.state = State::Completed;
+            run.token.clear();
+         }
       });
       return;
    }
 
+   // A write that never left keeps the batch.
+   if matches!(status, Err(traffic::Error::Cancelled)) { return; }
    with_run(serial, |run| {
-      // A paused run keeps the batch and sends it again on resume.
-      if run.state != State::Running { return; }
-      if matches!(status, Ok(429)) && run.rate_limits < MAX_RATE_LIMITS {
+      // A paused run keeps a rate-limited batch for the resume. Any other failure
+      // may have been received, so it ends the run as it would have otherwise.
+      let paused_and_unsure = run.state == State::Paused && !matches!(status, Err(traffic::Error::Limited(_)));
+      if run.state != State::Running && !paused_and_unsure { return; }
+      if matches!(status, Err(traffic::Error::Limited(_))) && run.rate_limits < MAX_RATE_LIMITS {
          run.rate_limits += 1;
          return;
       }
       run.state = State::Failed;
+      run.token.clear();
       run.failed = batch.len();
       run.advice = Some("Check Discord connection and retry the badge");
       run.error = Some(match status {
@@ -425,15 +437,23 @@ mod tests {
       setup();
       catalog(1);
       run(begin(1)).unwrap();
+      // Nothing is sent until the limit ends.
+      let after_the_limit = || host::with(|h| h.clock += 60_000);
       answer(&[429, 204]);
       run(tick());
       assert_eq!((view().state, view().number), (State::Running, 0));
+      run(tick());
+      assert_eq!(sent(), 1);
+      after_the_limit();
       run(tick());
       assert_eq!(view().state, State::Completed);
       host::with(|h| h.storage.clear());
       run(begin(1)).unwrap();
       answer(&[429, 429, 429, 429]);
-      for _ in 0..4 { run(tick()); }
+      for _ in 0..4 {
+         after_the_limit();
+         run(tick());
+      }
       assert_eq!((view().state, view().failed), (State::Failed, 1));
       assert!(progress::load(7).is_empty());
    }
@@ -456,6 +476,27 @@ mod tests {
       resume();
       run(tick());
       assert_eq!(view().state, State::Completed);
+   }
+
+   #[test]
+   fn a_failed_send_during_a_pause_is_not_sent_again() {
+      for status in [500, 0] {
+         setup();
+         catalog(60);
+         run(begin(60)).unwrap();
+         answer(&[status, 204]);
+         hold(true);
+         let mut task = Box::pin(tick());
+         assert!(host::poll(task.as_mut()).is_pending());
+         pause();
+         hold(false);
+         assert!(host::poll(task.as_mut()).is_ready());
+         assert_eq!(view().state, State::Failed, "{status}");
+         resume();
+         run(tick());
+         assert_eq!(sent(), 1, "{status}");
+         host::with(|h| { h.events.clear(); h.replies.clear(); });
+      }
    }
 
    #[test]
@@ -516,5 +557,32 @@ mod tests {
       run(tick());
       assert!(!present());
       assert_eq!(sent(), 0);
+   }
+
+   #[test]
+   fn a_terminal_run_keeps_no_token() {
+      let token = || RUN.with_borrow(|run| run.as_ref().unwrap().token.clone());
+      setup();
+      catalog(1);
+      run(begin(1)).unwrap();
+      assert_eq!(token(), "token");
+      answer(&[204]);
+      run(tick());
+      assert_eq!((view().state, token()), (State::Completed, String::new()));
+      host::with(|h| h.storage.clear());
+      run(begin(1)).unwrap();
+      answer(&[403]);
+      run(tick());
+      assert_eq!((view().state, token()), (State::Failed, String::new()));
+   }
+
+   #[test]
+   fn a_suspended_account_reads_no_analytics_identity() {
+      setup();
+      catalog(1);
+      host::with(|h| h.clock = 1_000);
+      traffic::suspend(current_user().unwrap(), 5_000);
+      assert!(run(begin(1)).is_err());
+      assert!(host::with(|h| h.requests.is_empty()));
    }
 }
