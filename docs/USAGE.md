@@ -26,12 +26,27 @@ These are local Sunbird commands. `action` is the first argument. `pause` and `r
 | `/phoenix preview` | Shows the status panel for 15 seconds. Does not start quest work. |
 | `/phoenix types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/phoenix debug` | Fetches a read-only summary. |
+| `/phoenix badge games:<n>` | Starts a badge run for 1-500 games. See [badge run](#badge-run). |
 | `/phoenix pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. A repeated filter, ignoring case, is added once. |
 | `/phoenix resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. Replies `No pause filter matches` when nothing was removed. |
+
+With a quest name, `pause` and `resume` add `No current quest matches.` to the reply when the name fits no quest in the queue. The filter is still saved or removed.
 
 A broad pause filter can match several quests. Pause filters are held in memory. A queue pause keeps the filters. It also ends the auto-start wait. Stop and account changes clear them.
 
 Pause and Stop cannot recall an HTTP request already sent. See [stop and account changes](ARCHITECTURE.md#stop-and-account-changes).
+
+## Badge run
+
+`/phoenix badge games:<n>` does not work on quests. It does the following:
+
+1. Reads the analytics token of your account from Discord.
+2. Downloads the public game catalog from Discord's CDN.
+3. Posts synthetic events to Discord's `/science` analytics endpoint, in batches of 50 games. For each game they report a launch and one hour of play. No game runs.
+
+It picks titles that have a Windows executable and that it has not already reported for this account. The IDs of reported games are kept in plugin storage.
+
+Stop or close the current run first. A badge that starts replaces a finished or stopped queue and keeps the pause filters. A refused or failed start changes nothing. If you stop a badge while a batch is still unanswered, a new badge does not pick the games of that batch.
 
 ## Settings
 
@@ -51,7 +66,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
 | Achievement bypass | `achievementBypass` | `false` | Declined. The plugin never authorizes an activity for an achievement quest, whatever this is set to. |
-| Verbose Logging | `verbose` | `false` | Adds per-task write diagnostics. |
+| Verbose Logging | `verbose` | `false` | Logs each task write, including desktop play and claim posts. The lines name no quest or account and hold no payload or token. |
 | Notify | `notify` | `true` | Shows toasts for completion and successful claims. |
 
 Video Concurrency (1-4) and Game Concurrency (1-3) are sliders. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus the random delay. Later replacements start when their slot is available.
@@ -94,11 +109,14 @@ Estimates assume one second of credit per second for timed tasks. They update fr
 | --- | --- |
 | Nothing is queued | Check `/phoenix debug`, enrollment, pause filters, expiry, and the Orb-only setting. Not every quest type is supported. |
 | Discord has suspended quests | `/quests/@me` reported an enrollment block or an access suspension. The queue stops and sends no more quest requests until the end time. Without a readable end time, restart Sunbird to check again. |
-| Signed out, HTTP 401 | Discord rejected the session. The queue stops, clears and sends no more requests. Sign in again, then run `/phoenix start`. `/phoenix status` shows the reason. |
+| Signed out, HTTP 401 | Discord rejected the session. The queue stops, clears and sends no more requests. Explicit commands such as `types`, `debug` and `badge` still send theirs. Sign in again, then run `/phoenix start`. `/phoenix status` shows the reason. |
 | Last scan failed, or 5 failures in a row | Claims and quest progress wait until a quest list is read, also after a rate limit. After 5 failed reads in a row the queue stops. Start it again once Discord answers. Rate limits do not count. |
 | Waiting for confirmation | Discord did not confirm the last request of a quest. It is not sent again, and the quest counts as neither failed nor completed. The plugin reads the quest list once. Check the quest in Discord. |
+| Rate limit with no reachable end | Discord limited every request and named no end. The run stops, Start is refused and `/phoenix status` names the limit. |
 | New signups blocked | Discord returned a rate limit. The plugin stores a deadline for that account. Already enrolled quests can continue. A limit with no reachable end stops signups for that run only. |
 | No channel for a stream key | Activity tasks need a suitable DM or guild voice channel in the account's accessible channel lists. Desktop play does not. |
+| Listed under `WITHHELD` | The latest quest list cannot be trusted for that quest: its entry is unreadable or its ID is listed twice. Nothing is sent for it until a later list is clean. An unfinished quest that stays like this for five quest lists in a row ends as failed with that reason. |
+| Discord did not confirm video progress | Five answers in a row showed no higher progress, and no quest list showed any either. The task ended. Check the quest in Discord. |
 | Reward needs a CAPTCHA | Complete the claim through Discord. The plugin does not solve CAPTCHAs. |
 | Account changed | The plugin clears the queue, pause filters and badge run of the previous account. If a run ended, restart Sunbird before starting again, as the plugin's message instructs. |
 | Loop stops after an error | Reload the plugin. Start and Stop do not recreate deferred loops after a trap. |

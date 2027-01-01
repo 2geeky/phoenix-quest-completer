@@ -50,12 +50,30 @@ pub(crate) struct Active {
    pub(crate) sealed:      Option<String>,
    pub(crate) expires:     Option<u64>,
    pub(crate) note:        String,
+   /// Why the latest accepted list allows no write for this row.
+   pub(crate) withheld:    Option<&'static str>,
 }
 
 impl Active {
    pub(crate) fn video_timestamp(&self, stamp: u64) -> f64 {
       (self.progress as f64 + (stamp.saturating_sub(self.last_post) as f64) / 1000.0)
          .min(self.target as f64)
+   }
+
+   /// Takes Discord's credit. A video counts on from it only when it is above
+   /// the position already reached, so its timestamps never go back.
+   pub(crate) fn credit(&mut self, value: i64, stamp: u64) {
+      if value <= self.progress { return; }
+      if self.kind == quest::Kind::Video {
+         let at = self.video_suspended_at.unwrap_or(stamp);
+         let position = self.progress.saturating_mul(1_000)
+            .saturating_add_unsigned(at.saturating_sub(self.last_post));
+         let ahead = position.saturating_sub(value.saturating_mul(1_000)).max(0).unsigned_abs();
+         self.last_post = at.saturating_sub(ahead);
+      } else {
+         self.last_post = stamp;
+      }
+      self.progress = value;
    }
 
    pub(crate) fn start_slot(&mut self, stamp: u64) {
@@ -78,16 +96,47 @@ impl Active {
 
    /// Records Discord's own report that the quest is completed.
    pub(crate) fn confirm(&mut self) {
+      if !self.completed && !is_unsupported(self.kind) {
+         self.note = if self.claim_attempted && !self.claimed {
+            "a claim was already sent for this quest and is not repeated"
+         } else {
+            "completed"
+         }.to_owned();
+      }
       self.done = true;
       self.completed = true;
       self.unconfirmed = false;
    }
 
+   /// Whether both rows ask for the same work. A name or a reward can change,
+   /// these cannot.
+   pub(crate) fn same_task(&self, other: &Self) -> bool {
+      self.id == other.id && self.key == other.key && self.kind == other.kind
+         && self.target == other.target && self.app_id == other.app_id
+   }
+
+   /// Whether a write may be made for this row: the latest list, the pause
+   /// filters and the settings all still allow it.
+   pub(crate) fn eligible(&self) -> bool {
+      self.withheld.is_none() && !paused(&self.id, &self.name)
+         && !(Options::load().orb_quests_only && !self.orbs.any())
+   }
+
+   /// Whether task progress may be sent for this row.
+   pub(crate) fn workable(&self, stamp: u64) -> bool {
+      !self.done && !is_unsupported(self.kind) && !expired(self, stamp) && self.eligible()
+   }
+
    pub(crate) fn preserve_slot_state(&mut self, current: &Self) {
+      if !self.same_task(current) { return; }
       self.started = current.started;
       self.opened = current.opened;
       self.video_suspended_at = current.video_suspended_at;
-      if current.video_suspended_at.is_some() { self.last_post = current.last_post; }
+      // The video anchor is the queue's; this row only adds the scan's credit.
+      let credit = self.progress;
+      self.progress = current.progress;
+      self.last_post = current.last_post;
+      self.credit(credit, now());
    }
 }
 
@@ -220,7 +269,13 @@ impl RunState {
          },
          // A new run starts from the server's current uncompleted quests.
          // Terminal entries from the previous run must not inflate its count.
-         Engine::Finished => self.set_queue(Vec::new()),
+         // Neither does what else it learnt: skipped signups and the stream key.
+         // Pause filters are the user's and stay.
+         Engine::Finished => {
+            self.set_queue(Vec::new());
+            self.set_skipped(Vec::new());
+            self.set_stream_key(None);
+         },
          Engine::Stopped => {},
       }
       self.run.set(self.run.get() + 1);

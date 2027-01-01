@@ -138,15 +138,7 @@ pub(crate) async fn tick() {
       let mut held_video = 0usize;
       let mut held_game = 0usize;
       for active in active_list.iter() {
-         if active.done
-            || !active.started
-            || paused(&active.id, &active.name)
-            || expired(active, stamp)
-            || matches!(
-               active.kind,
-               quest::Kind::Stream | quest::Kind::Unsupported
-            )
-         {
+         if !active.started || !active.workable(stamp) {
             continue;
          }
          if active.kind == quest::Kind::Video {
@@ -158,15 +150,7 @@ pub(crate) async fn tick() {
       let mut free_video = video_limit.saturating_sub(held_video);
       let mut free_game = game_limit.saturating_sub(held_game);
       for (index, active) in active_list.iter_mut().enumerate() {
-         if active.done
-            || active.next_due > stamp
-            || paused(&active.id, &active.name)
-            || expired(active, stamp)
-            || matches!(
-               active.kind,
-               quest::Kind::Stream | quest::Kind::Unsupported
-            )
-         {
+         if active.next_due > stamp || !active.workable(stamp) {
             continue;
          }
          if !active.started {
@@ -257,7 +241,7 @@ mod engine_tests {
       run_state().set_queue(vec![active]);
       host::with(|host| {
          host.held = true;
-         host.replies = [(200, "{}".to_owned())].into();
+         host.replies = [(200, r#"{"progress":{"WATCH_VIDEO":{"value":5}}}"#.to_owned())].into();
       });
       let mut response = pin!(process(0, 6_000));
       let mut context = Context::from_waker(Waker::noop());
@@ -294,7 +278,9 @@ mod engine_tests {
          host.settings.insert("randomDelay".into(), sunbird::plugin::settings::Value::Number(0.0));
       });
       run_state().set_queue((0..2).map(|id| item(&id.to_string(), quest::Kind::Video)).collect());
-      let listed = [0, 1].map(|id| format!(r#"{{"id":"{id}"}}"#)).join(",");
+      let listed = [0, 1].map(|id| format!(
+         r#"{{"id":"{id}","config":{{"application":{{"id":"123"}},"task_config_v2":{{"tasks":{{"WATCH_VIDEO":{{"target":300}}}}}}}},"user_status":{{"enrolled_at":"x"}}}}"#
+      )).join(",");
       let listed = (200, format!(r#"{{"quests":[{listed}]}}"#));
       host::with(|host| host.replies = [listed.clone()].into());
       host::run(tick());

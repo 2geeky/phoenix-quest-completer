@@ -27,7 +27,7 @@ impl From<quest::ReadError> for Missed {
 
 pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
    let account = lease.account();
-   let quests = quest::fetch(lease, tick_active).await?;
+   let quest::Listing { mut quests, unreadable, repeated } = quest::fetch(lease, tick_active).await?;
    if !tick_active() { return Ok(false); }
    if current_user() != Some(account) {
       return Err("account changed during quest scan".to_owned().into());
@@ -35,7 +35,23 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
    let options = Options::load();
    let stamp = now();
    let mut active_list = run_state().queue(|active| active.clone());
-   active_list.retain(|item| item.done || quests.iter().any(|quest| quest.id == item.id));
+   // The rows this list allows work on.
+   let mut listed: Vec<String> = Vec::new();
+
+   // Neither copy of a repeated id can be trusted over the other. A duplicate
+   // gets a row to show why only where the run would work on the quest.
+   for (index, quest) in quests.iter().enumerate() {
+      if repeated.contains(&quest.id) && !active_list.iter().any(|item| item.id == quest.id)
+         && !quest.claimed && !paused(&quest.id, &quest.name)
+         && !(options.orb_quests_only && !quest.orbs.any())
+         && (quest.enrolled || !quest.completed && options.auto_enroll && !skipped(&quest.id))
+         && let Some(task) = quest::pick(quest)
+         && !is_unsupported(task.kind)
+      {
+         active_list.push(row(quest, task, index, stamp));
+      }
+   }
+   quests.retain(|quest| !repeated.contains(&quest.id));
 
    let mut with_tasks = 0usize;
    let mut runnable = 0usize;
@@ -53,71 +69,52 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
       }
       if quest.claimed {
          claimed_count += 1;
+         listed.push(quest.id.clone());
          // Claimed elsewhere: nothing is left to post.
          if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
+            // A confirmed claim clears what an earlier attempt reported.
+            let settled = active.unconfirmed || active.claim_attempted && !active.claimed;
             active.claimed = true;
-            if active.unconfirmed { active.note = "claimed".to_owned(); }
             active.confirm();
+            if settled {
+               active.note = "claimed".to_owned();
+            }
          }
+         continue;
+      }
+      // A completion settles an unconfirmed row, whatever the filters say now.
+      if quest.completed
+         && let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id && item.unconfirmed)
+      {
+         listed.push(quest.id.clone());
+         newly_completed.push(short_name(&active.name, 24));
+         active.confirm();
+         active.orbs = quest.orbs;
+         active.sealed = quest.sealed.clone();
+         active.expires = quest.expires;
+         active.withheld = None;
          continue;
       }
       let held = paused(&quest.id, &quest.name);
       let Some(task) = quest::pick(quest) else {
          continue;
       };
-      runnable += usize::from(!held && !is_unsupported(task.kind));
+      let unsupported = is_unsupported(task.kind);
+      runnable += usize::from(!held && !unsupported);
       if options.orb_quests_only && !quest.orbs.any() {
          continue;
       }
+      let existing = active_list.iter().position(|item| item.id == quest.id);
+      let mut enrolled = quest.enrolled;
       if held {
          // A filter holds the run open only over work the run would otherwise do.
-         filtered |= !quest.completed && !is_unsupported(task.kind)
+         filtered |= !quest.completed && !unsupported
             && (quest.enrolled || options.auto_enroll && !skipped(&quest.id));
-         continue;
+         // A paused row follows the list. A quest not queued yet stays out.
+         if existing.is_none() { continue; }
       }
-      if is_unsupported(task.kind) {
-         let note = unsupported_reason(&task.key);
-         if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
-            active.orbs = quest.orbs;
-            active.key = task.key;
-            active.kind = task.kind;
-            active.completed = quest.completed;
-            if !active.done {
-               active.note = note.to_owned();
-            }
-         } else {
-            active_list.push(Active {
-               id: quest.id.clone(),
-               name: quest.name.clone(),
-               key: task.key,
-               target: task.target,
-               app_id: task.app_id,
-               kind: task.kind,
-               started: false,
-               opened: false,
-               progress: 0,
-               next_due: u64::MAX,
-               last_post: stamp,
-               video_suspended_at: None,
-               failures: 0,
-               done: false,
-               completed: quest.completed,
-               unconfirmed: false,
-               earlier: quest.completed,
-               claimed: false,
-               claim_attempted: false,
-               orbs: quest.orbs,
-               sealed: quest.sealed.clone(),
-               expires: quest.expires,
-               note: note.to_owned(),
-            });
-         }
-         continue;
-      }
-
-      let mut enrolled = quest.enrolled;
       // A skipped quest is never enrolled again, but runs if the server lists it as enrolled.
-      if !enrolled && !quest.completed && options.auto_enroll && !skipped(&quest.id) {
+      else if !unsupported && !enrolled && !quest.completed && options.auto_enroll && !skipped(&quest.id) {
          // Discord's enroll route is one shared bucket. A 429 answers for every
          // quest, so wait out its `retry_after` without holding up the scan or
          // the quests already enrolled.
@@ -153,57 +150,74 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
          // A filter set while the signup waited holds this quest too.
          filtered |= !enrolled && !skipped(&quest.id) && paused(&quest.id, &quest.name);
       }
-      if !enrolled {
+      if !enrolled && !unsupported {
          continue;
       }
 
-      let progress = progress_of(quest, &task.key);
-      if let Some(active) = active_list.iter_mut().find(|item| item.id == quest.id) {
-         active.name = quest.name.clone();
-         active.orbs = quest.orbs;
-         active.expires = quest.expires;
-         active.key = task.key.clone();
-         active.target = task.target;
-         active.app_id = task.app_id.clone();
-         active.kind = task.kind;
-         active.progress = active.progress.max(progress);
-         if quest.completed {
-            if !active.completed { newly_completed.push(short_name(&active.name, 24)); }
-            active.confirm();
-            active.note = "completed".to_owned();
+      listed.push(quest.id.clone());
+      let mut next = row(quest, task, index, stamp);
+      // The same task goes on from where it is. Another one starts anew.
+      if let Some(at) = existing {
+         let old = &active_list[at];
+         // A claim is never sent twice for one quest.
+         next.claim_attempted = old.claim_attempted;
+         if !old.same_task(&next) && old.claim_attempted {
+            // The claim's result stays with the quest, whatever its task is now.
+            next.claimed |= old.claimed;
+            if !next.claimed && !unsupported {
+               next.note.clone_from(&old.note);
+            }
          }
+         if old.same_task(&next) {
+            let mut kept = old.clone();
+            kept.name = next.name;
+            kept.orbs = next.orbs;
+            kept.expires = next.expires;
+            kept.sealed = next.sealed;
+            if kept.withheld.take().is_some() {
+               kept.failures = 0;
+            }
+            if next.progress > kept.progress {
+               kept.failures = 0;
+               kept.credit(next.progress, stamp);
+            }
+            if quest.completed && !kept.completed {
+               if !unsupported { newly_completed.push(short_name(&kept.name, 24)); }
+               kept.confirm();
+            }
+            next = kept;
+         }
+         active_list[at] = next;
       } else {
-         active_list.push(Active {
-            id: quest.id.clone(),
-            name: quest.name.clone(),
-            key: task.key,
-            target: task.target,
-            app_id: task.app_id,
-            kind: task.kind,
-            started: false,
-            opened: false,
-            progress,
-            next_due: stamp + 1_500 + (index as u64 % 3) * 1_200,
-            last_post: stamp,
-            video_suspended_at: None,
-            failures: 0,
-            done: quest.completed,
-            completed: quest.completed,
-            unconfirmed: false,
-            earlier: quest.completed,
-            claimed: quest.claimed,
-            claim_attempted: false,
-            orbs: quest.orbs,
-            sealed: quest.sealed.clone(),
-            expires: quest.expires,
-            note: if quest.completed {
-               "completed".to_owned()
-            } else {
-               String::new()
-            },
-         });
+         active_list.push(next);
       }
    }
+
+   // A row the list does not allow keeps no claim on the run: an unfinished one
+   // goes, unless the list cannot be read for it, and a finished one is history.
+   let anonymous = unreadable.iter().any(Option::is_none);
+   // An unfinished row that stays withheld must not hold the run open forever.
+   let mut given_up = Vec::new();
+   active_list.retain_mut(|item| {
+      if listed.contains(&item.id) { return true; }
+      let reason = if repeated.contains(&item.id) {
+         "listed more than once in the quest list"
+      } else if unreadable.iter().flatten().any(|id| *id == item.id) || anonymous {
+         "its entry in the quest list cannot be read"
+      } else if item.done {
+         "no longer in the quest list"
+      } else {
+         return false;
+      };
+      item.withheld = Some(reason);
+      if !item.done && !item.completed {
+         item.failures = item.failures.saturating_add(1);
+         if item.failures >= MAX_FAILURES {
+            given_up.push((item.id.clone(), reason));
+         }
+      }
+      true
+   });
    run_state().last_scan.set(stamp);
    run_state().queue(|current| {
       for item in &mut active_list {
@@ -213,6 +227,9 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
       }
    });
    run_state().set_queue(active_list);
+   for (id, reason) in given_up {
+      done(&id, reason, false);
+   }
    run_state().held.set(match (signup, filtered) {
       (true, _) => Held::Signup,
       (false, true) => Held::Filter,
@@ -228,17 +245,57 @@ pub(crate) async fn refresh(lease: traffic::Lease) -> Result<bool, Missed> {
    log(
       Level::Info,
       &format!(
-         "scan: {} quests, {with_tasks} with tasks, {runnable} runnable, \
+         "scan: {} quests, {} unreadable, {with_tasks} with tasks, {runnable} runnable, \
           {enrolled_count} enrolled, {claimed_count} claimed, {queued} queued",
-         quests.len()
+         quests.len(),
+         unreadable.len()
       ),
    );
    Ok(!(signup || filtered))
 }
 
+/// A new row for what the list says about `quest`.
+fn row(quest: &quest::Quest, task: quest::Task, index: usize, stamp: u64) -> Active {
+   let unsupported = is_unsupported(task.kind);
+   let progress = if unsupported { 0 } else { progress_of(quest, &task.key) };
+   let note = if unsupported {
+      unsupported_reason(&task.key)
+   } else if quest.completed {
+      "completed"
+   } else {
+      ""
+   };
+   Active {
+      id: quest.id.clone(),
+      name: quest.name.clone(),
+      key: task.key,
+      target: task.target,
+      app_id: task.app_id,
+      kind: task.kind,
+      started: false,
+      opened: false,
+      progress,
+      next_due: if unsupported { u64::MAX } else { stamp + 1_500 + (index as u64 % 3) * 1_200 },
+      last_post: stamp,
+      video_suspended_at: None,
+      failures: 0,
+      done: quest.completed && !unsupported,
+      completed: quest.completed,
+      unconfirmed: false,
+      earlier: quest.completed,
+      claimed: quest.claimed,
+      claim_attempted: false,
+      orbs: quest.orbs,
+      sealed: quest.sealed.clone(),
+      expires: quest.expires,
+      note: note.to_owned(),
+      withheld: None,
+   }
+}
+
 /// A claim that the setting asks for and that has not been sent yet.
 pub(crate) fn claim_due(item: &Active) -> bool {
-   item.done && item.completed && !item.claimed && !item.claim_attempted && !paused(&item.id, &item.name)
+   item.done && item.completed && !item.claimed && !item.claim_attempted && item.eligible()
 }
 
 pub(crate) async fn claim_done() {
@@ -271,6 +328,9 @@ pub(crate) async fn claim_done() {
          sealed: active.sealed.clone(),
          expires: active.expires,
       };
+      if Options::load().verbose {
+         log(Level::Info, "claim post");
+      }
       let result = quest::claim(lease, &quest).await;
       // A claim that never left is tried again after a resume.
       let limited = matches!(result, Err(traffic::Error::Limited(_)));
@@ -282,8 +342,16 @@ pub(crate) async fn claim_done() {
          });
          if limited { return; }
          if tick_active() { continue; }
+         return;
       }
-      if !tick_active() { return; }
+      // The claim was sent, so its answer is kept also when the queue was
+      // paused meanwhile. It is not sent again.
+      if !lease.valid() { return; }
+      let record = |note: String| run_state().queue_mut(|active_list| {
+         if let Some(item) = active_list.iter_mut().find(|item| item.id == active.id) {
+            item.note = note;
+         }
+      });
       match result {
          Ok(claim) if claim.claimed => {
             run_state().queue_mut(|active_list| {
@@ -296,17 +364,14 @@ pub(crate) async fn claim_done() {
                toast(&format!("Claimed · {}", short_name(&active.name, 24)));
             }
          },
-         Ok(claim) if claim.captcha => {
-            done(&active.id, "claim needs a captcha", false);
-         },
+         Ok(claim) if claim.captcha => record("claim needs a captcha".to_owned()),
          Ok(claim) if denied(claim.status) => {
-            done(&active.id, &format!("Discord refused the claim (HTTP {})", claim.status), false);
+            record(format!("Discord refused the claim (HTTP {})", claim.status));
          },
-         Ok(claim) => {
-            done(&active.id, &format!("claim not confirmed (HTTP {})", claim.status), false);
-         },
-         Err(err) => done(&active.id, &err.to_string(), false),
+         Ok(claim) => record(format!("claim not confirmed (HTTP {})", claim.status)),
+         Err(err) => record(err.to_string()),
       }
+      if !tick_active() { return; }
    }
 }
 
@@ -322,7 +387,7 @@ mod tests {
       run_state().engine.set(Engine::Running);
       run_state().begin_tick();
       run_state().set_queue(vec![item("1", quest::Kind::Video)]);
-      let listed = r#"{"quests":[{"id":"1","config":{"task_config_v2":{"tasks":{"WATCH_VIDEO":{"target":10}}}},"user_status":{"enrolled_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:00Z"}}]}"#;
+      let listed = r#"{"quests":[{"id":"1","config":{"application":{"id":"123"},"task_config_v2":{"tasks":{"WATCH_VIDEO":{"target":300}}}},"user_status":{"enrolled_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:00Z"}}]}"#;
       host::with(|h| h.replies = [(200, listed.to_owned()), (200, listed.to_owned())].into());
       assert!(run(refresh(traffic::Lease::current().unwrap())).is_ok());
       assert_eq!(host::with(|h| h.toasts.clone()), ["Completed · 1"]);

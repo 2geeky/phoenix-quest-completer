@@ -178,6 +178,35 @@ pub(crate) fn expiry_ms(text: &str) -> Option<u64> {
    (((days * 24 + hour) * 60 * 60 + minute * 60 + second) * 1_000 + millis).checked_add_signed(-offset)
 }
 
+/// The tasks under `config`, or `None` when the task list or a target cannot be
+/// read. A task with a target of zero or less asks for nothing and is left out.
+fn tasks_of(config: Option<&Value>, app_id: Option<&str>) -> Option<Vec<Task>> {
+   let Some(config) = config.filter(|config| non_null(config)) else { return Some(Vec::new()); };
+   if !matches!(config.kind(), JsonKind::Object) { return None; }
+   let Some(task_config) = either(config, "task_config_v2", "taskConfigV2").filter(non_null) else {
+      return Some(Vec::new());
+   };
+   let tasks = task_config.get("tasks")?;
+   if !matches!(tasks.kind(), JsonKind::Object) { return None; }
+   let mut found = Vec::new();
+   for (key, task) in tasks.entries() {
+      let target = task.get("target").and_then(|target| target.integer())?;
+      let task_app = task
+         .get("applications")
+         .and_then(|apps| apps.items().first().and_then(|app| app.get("id")))
+         .and_then(|id| id_text(&id));
+      if target > 0 {
+         found.push(Task {
+            key,
+            target,
+            app_id: task_app.or_else(|| app_id.map(str::to_owned)),
+            kind: Kind::Unsupported,
+         });
+      }
+   }
+   Some(found)
+}
+
 fn parse_quest(value: &Value) -> Option<Quest> {
    let id = value.get("id").and_then(|id| id_text(&id))?;
    let config = value.get("config");
@@ -223,10 +252,6 @@ fn parse_quest(value: &Value) -> Option<Quest> {
       Some(at) => Some(at.text().and_then(|at| expiry_ms(&at))?),
       None => None,
    };
-   let expired = expires.is_some_and(|expires| expires <= crate::host::runtime::now());
-   if expired && !completed {
-      return None;
-   }
    let mut orbs = Orbs::default();
    if let Some(rewards) = config
       .as_ref()
@@ -240,33 +265,7 @@ fn parse_quest(value: &Value) -> Option<Quest> {
          );
       }
    }
-   let tasks = config
-      .as_ref()
-      .and_then(|config| either(config, "task_config_v2", "taskConfigV2"))
-      .and_then(|task_config| task_config.get("tasks"))
-      .map(|tasks| {
-         tasks
-            .entries()
-            .into_iter()
-            .filter_map(|(key, task)| {
-               let target = task
-                  .get("target")
-                  .and_then(|target| target.integer())
-                  .unwrap_or(0);
-               let task_app = task
-                  .get("applications")
-                  .and_then(|apps| apps.items().first().and_then(|app| app.get("id")))
-                  .and_then(|id| id_text(&id));
-               (target > 0).then_some(Task {
-                  key,
-                  target,
-                  app_id: task_app.or_else(|| app_id.clone()),
-                  kind: Kind::Unsupported,
-               })
-            })
-            .collect()
-      })
-      .unwrap_or_default();
+   let tasks = tasks_of(config.as_ref(), app_id.as_deref())?;
    let progress: Vec<(String, i64)> = status
       .as_ref()
       .and_then(|status| status.get("progress"))
@@ -306,6 +305,34 @@ pub struct Snapshot {
    pub enrolled:   usize,
    pub claimed:    usize,
    pub orb_quests: usize,
+}
+
+/// One accepted quest list.
+pub struct Listing {
+   pub quests:     Vec<Quest>,
+   /// The id, where one can be read, of each entry that cannot be: a broken id,
+   /// completion, claim or end time. Such an entry is not a removed quest.
+   pub unreadable: Vec<Option<String>>,
+   /// The ids that more than one entry carries, before any entry is dropped.
+   pub repeated:   Vec<String>,
+}
+
+/// A broken entry is set aside and leaves the others alone. An expired quest
+/// that was never completed has nothing left to do, so it is not listed.
+fn listing(items: &[Value]) -> Listing {
+   let now = crate::host::runtime::now();
+   let mut ids: Vec<String> = items.iter().filter_map(|item| item.get("id").and_then(|id| id_text(&id))).collect();
+   ids.sort_unstable();
+   let repeated = ids.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| pair[0].clone()).collect();
+   let mut list = Listing { quests: Vec::new(), unreadable: Vec::new(), repeated };
+   for item in items {
+      match parse_quest(item) {
+         Some(quest) if quest.expires.is_some_and(|expires| expires <= now) && !quest.completed => {},
+         Some(quest) => list.quests.push(quest),
+         None => list.unreadable.push(item.get("id").and_then(|id| id_text(&id))),
+      }
+   }
+   list
 }
 
 /// When the quest list says this account is restricted, the time it ends. An
@@ -365,7 +392,7 @@ fn halt() -> ReadError {
    traffic::Error::Restricted.into()
 }
 
-async fn list(lease: Lease, active: impl Fn() -> bool) -> Result<Vec<Quest>, ReadError> {
+async fn list(lease: Lease, active: impl Fn() -> bool) -> Result<Listing, ReadError> {
    if crate::traffic::suspended() {
       return Err(halt());
    }
@@ -388,11 +415,11 @@ async fn list(lease: Lease, active: impl Fn() -> bool) -> Result<Vec<Quest>, Rea
    if !matches!(items.kind(), JsonKind::Array) {
       return Err(ReadError::NotAList);
    }
-   Ok(items.items().iter().filter_map(parse_quest).collect())
+   Ok(listing(&items.items()))
 }
 
 /// Reads the signed-in user's quests.
-pub async fn fetch(lease: Lease, active: impl Fn() -> bool) -> Result<Vec<Quest>, ReadError> {
+pub async fn fetch(lease: Lease, active: impl Fn() -> bool) -> Result<Listing, ReadError> {
    list(lease, active).await
 }
 
@@ -401,7 +428,7 @@ pub async fn snapshot() -> Result<Snapshot, String> {
    crate::notice_account();
    traffic::ready().map_err(|err| err.to_string())?;
    let lease = Lease::current().ok_or("no confirmed account for the quest scan")?;
-   let quests = list(lease, || true).await.map_err(|err| err.to_string())?;
+   let quests = list(lease, || true).await.map_err(|err| err.to_string())?.quests;
    Ok(Snapshot {
       scanned:    quests.len(),
       with_tasks: quests.iter().filter(|quest| !quest.tasks.is_empty()).count(),
@@ -514,9 +541,11 @@ pub async fn enroll(lease: Lease, quest: &Quest, verbose: bool) -> Result<Respon
       &format!("/quests/{}/enroll", quest.id),
       Some(body),
       || {
+         let options = crate::Options::load();
          crate::tick_active()
             && !crate::paused(&quest.id, &quest.name)
-            && crate::Options::load().auto_enroll
+            && options.auto_enroll
+            && !(options.orb_quests_only && !quest.orbs.any())
       },
    )
    .await?;
@@ -659,9 +688,11 @@ pub async fn claim(lease: Lease, quest: &Quest) -> Result<Claim, traffic::Error>
       &format!("/quests/{}/claim-reward", quest.id),
       Some(body),
       || {
+         let options = crate::Options::load();
          crate::tick_active()
             && !crate::paused(&quest.id, &quest.name)
-            && crate::Options::load().try_to_claim_reward
+            && options.try_to_claim_reward
+            && !(options.orb_quests_only && !quest.orbs.any())
       },
    )
    .await?;

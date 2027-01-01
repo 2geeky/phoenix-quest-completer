@@ -26,6 +26,8 @@ const PACE_MS: u64 = 1_200;
 const PACE_JITTER_MS: u64 = 600;
 /// A malformed rate-limit body still gets a conservative pause.
 const DEFAULT_COOLDOWN_MS: u64 = 60_000;
+/// Told wherever a limit on every route that never ends is the reason.
+pub const ENDLESS: &str = "Discord sent a rate limit with no reachable end.";
 /// Why a request has no answer to act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -47,6 +49,7 @@ impl fmt::Display for Error {
          Self::Cancelled => out.write_str("the request was cancelled before it was sent"),
          Self::Restricted => out.write_str("Discord has suspended quests on this account"),
          Self::SignedOut => out.write_str("Discord rejected the session (HTTP 401)"),
+         Self::Limited(u64::MAX) => out.write_str(ENDLESS),
          Self::Limited(until) => write!(
             out,
             "Discord rate limit: try again in {}s",
@@ -151,6 +154,11 @@ pub fn blocked_ms() -> u64 {
    BLOCKED_UNTIL.get().saturating_sub(now())
 }
 
+/// Whether a limit on every route holds that has no reachable end.
+pub fn endless() -> bool {
+   BLOCKED_UNTIL.get() == u64::MAX
+}
+
 /// An error while a rate limit holds. Nothing waits one out inside a request.
 pub fn ready() -> Result<(), Error> {
    match blocked_ms() {
@@ -239,10 +247,10 @@ fn limit(lease: Lease, path: &str, response: &Response) -> Error {
    if every_route {
       BLOCKED_UNTIL.set(BLOCKED_UNTIL.get().max(until));
    }
-   // A limit with no end on every route ends the run. On signups alone, the
-   // scan stops them and the rest goes on.
-   if every_route && until == u64::MAX && lease.valid() {
-      crate::halt("Discord sent a rate limit with no reachable end.");
+   // A limit with no end on every route ends the run, whichever run's answer
+   // carried it. On signups alone, the scan stops them and the rest goes on.
+   if every_route && until == u64::MAX {
+      crate::halt(ENDLESS);
    }
    Error::Limited(until)
 }

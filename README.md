@@ -55,6 +55,9 @@ The [install guide](docs/INSTALL.md) has every click, updates and fixes for comm
 | `/phoenix preview` | Shows the panel for 15 seconds without doing any work. |
 | `/phoenix types` | Lists unsupported task types. |
 | `/phoenix debug` | Shows a read-only summary. |
+| `/phoenix badge games:<n>` | Reports `n` games to Discord as played, although no game runs. See below. |
+
+`/phoenix badge games:<n>` is not a quest command. It reads your account's analytics token from Discord, downloads Discord's public game catalog, and posts synthetic game launch and play events to Discord's `/science` analytics endpoint.
 
 The [usage guide](docs/USAGE.md#commands) has the exact arguments.
 

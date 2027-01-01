@@ -17,7 +17,12 @@ pub(crate) fn status_text() -> String {
       let queue = Queue::new(items);
       let stamp = now();
       let mut lines = vec![title(), queue.summary(stamp, false)];
-      lines.extend(run_state().halted.get().map(str::to_owned));
+      let halted = run_state().halted.get();
+      lines.extend(halted.map(str::to_owned));
+      // A Stop forgets the halt reason, but the limit is still there.
+      if traffic::endless() && halted != Some(traffic::ENDLESS) {
+         lines.push(traffic::ENDLESS.to_owned());
+      }
       lines.extend(run_state().signups_stopped.get().map(str::to_owned));
       let (left, total) = queue.counts();
       if total > 0 {
@@ -45,7 +50,21 @@ pub(crate) fn status_text() -> String {
       section("PAUSE FILTERS", filters);
       section("FAILED", queue.failed.iter().map(|item| format!("{} · {}", name(item), item.note)).collect());
       section("UNCONFIRMED", queue.unconfirmed.iter().map(|item| format!("{} · {}", name(item), item.note)).collect());
-      section("COMPLETED", queue.completed.iter().map(name).collect());
+      // A completed row that cannot be claimed now says why.
+      let open_claim = items.iter().filter(|item| {
+         item.completed && !item.claimed && !item.claim_attempted && !is_unsupported(item.kind)
+            && item.withheld.is_some()
+      });
+      section("WITHHELD", queue.withheld.iter().copied().chain(open_claim)
+         .map(|item| format!("{} · {}", name(&item), item.withheld.unwrap_or_default()))
+         .collect());
+      // A claim that did not go through is told, also for a quest that was
+      // completed before this run.
+      let claim_failed = |item: &Active| item.claim_attempted && !item.claimed;
+      section("COMPLETED", items.iter()
+         .filter(|item| item.completed && !is_unsupported(item.kind) && (!item.earlier || claim_failed(item)))
+         .map(|item| if claim_failed(item) { format!("{} · {}", name(&item), item.note) } else { name(&item) })
+         .collect());
       section("UNSUPPORTED", queue.unsupported.iter().map(|item| {
          format!("{}\n  {} · {}", item.name, unsupported_reason(&item.key), item.key)
       }).collect());
@@ -217,6 +236,8 @@ pub(crate) struct Queue<'a> {
    pub(crate) unconfirmed: Vec<&'a Active>,
    pub(crate) unsupported: Vec<&'a Active>,
    pub(crate) paused: Vec<&'a Active>,
+   /// Unfinished rows the latest list allows no write for.
+   pub(crate) withheld: Vec<&'a Active>,
    pub(crate) orbs: i64,
    pub(crate) video_limit: usize,
    pub(crate) game_limit: usize,
@@ -231,7 +252,9 @@ impl<'a> Queue<'a> {
          ..Self::default()
       };
       for item in items {
-         if is_unsupported(item.kind) {
+         if item.withheld.is_some() && !item.done && !item.completed {
+            queue.withheld.push(item);
+         } else if is_unsupported(item.kind) {
             if !item.completed { queue.unsupported.push(item); }
          } else if item.completed {
             if !item.earlier { queue.completed.push(item); }
@@ -255,7 +278,7 @@ impl<'a> Queue<'a> {
 
    pub(crate) fn counts(&self) -> (usize, usize) {
       let left = self.video.held.len() + self.video.waiting.len()
-         + self.game.held.len() + self.game.waiting.len() + self.paused.len();
+         + self.game.held.len() + self.game.waiting.len() + self.paused.len() + self.withheld.len();
       (left, left + self.completed.len() + self.failed.len() + self.unconfirmed.len())
    }
 
@@ -342,7 +365,7 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
       Engine::Finished if failed == 0 && queue.unconfirmed.is_empty() => "completed",
       Engine::Finished => "queue ended",
       Engine::Paused(_) => "paused",
-      Engine::Stopped if traffic::suspended() => "blocked",
+      Engine::Stopped if traffic::suspended() || traffic::endless() => "blocked",
       Engine::Stopped => "stopped",
       Engine::Running if matches!(run_state().scan.get(), Scan::Failed) => "retrying",
       Engine::Running if left == 0 && run_state().held.get() == Held::Signup => "blocked",
@@ -374,6 +397,9 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
       for active in queue.game.held.iter().chain(&queue.video.held) {
          lines.push(slot_line(active, stamp));
       }
+   }
+   if traffic::endless() {
+      lines.push(traffic::ENDLESS.to_owned());
    }
    if wait > 0 && running() {
       lines.push(format!("🔒 signups in {}", estimate(wait)));
@@ -620,7 +646,7 @@ mod regression_tests {
          target: 120, app_id: None, kind, started: false, opened: false, progress: 0,
          next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
          earlier: false, claimed: false, unconfirmed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
-         claim_attempted: false,
+         claim_attempted: false, withheld: None,
       }
    }
 

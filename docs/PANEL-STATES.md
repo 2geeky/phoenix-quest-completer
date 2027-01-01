@@ -67,11 +67,13 @@ count. `stop` clears the queue. The next run counts from zero.
 
 `completed` appears only after the run has ended with no failed quest and none waiting for confirmation.
 
-A quest whose end, completion or claim time cannot be read is left out of the
-queue, so nothing is written for it.
+A quest whose ID, end, completion or claim time cannot be read is not added, and
+nothing is written for it. A row already queued stays and is listed under
+`WITHHELD` with the reason, as is a quest listed more than once.
 
 Automatic reward claiming is one attempt per quest. A CAPTCHA or claim error
-does not keep the queue scanning. Full failure notes remain in `/orion status`.
+does not keep the queue scanning. The reason stays next to the completed quest in
+`/orion status` until a claim is confirmed.
 
 ## Docked card fallback
 

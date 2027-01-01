@@ -103,7 +103,6 @@ fn confirm_completed(active: &Active, lease: traffic::Lease, notify: bool) {
       };
       item.confirm();
       item.progress = item.progress.max(item.target);
-      item.note = "completed".to_owned();
       true
    });
    if !newly { return; }
@@ -153,10 +152,7 @@ pub(crate) fn game_active(id: &str, account: u64) -> bool {
    tick_active()
       && current_user() == Some(account)
       && run_state().queue(|items| {
-         items.iter().any(|item| {
-            item.id == id && item.started && !item.done && !paused(&item.id, &item.name)
-               && !expired(item, now())
-         })
+         items.iter().any(|item| item.id == id && item.started && item.workable(now()))
       })
 }
 
@@ -174,8 +170,12 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
       done(&active.id, "desktop play needs a valid application id", false);
       return;
    };
+   let options = Options::load();
+   if options.verbose {
+      log(Level::Info, "desktop play post (terminal: false)");
+   }
    let response = quest::play(lease, &active.id, &active.key, app_id, false).await;
-   let notify = Options::load().notify;
+   let notify = options.notify;
    if !game_active(&active.id, account) {
       settle(&active, lease, notify, false, &response);
       return;
@@ -197,6 +197,9 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
          if progress.completed {
             // End the reporting session. Completion comes from Discord's
             // completed_at, even if this final best-effort request fails.
+            if options.verbose {
+               log(Level::Info, "desktop play post (terminal: true)");
+            }
             let _ = quest::play(lease, &active.id, &active.key, app_id, true).await;
             confirm_completed(&active, lease, notify);
             return;
@@ -217,7 +220,7 @@ pub(crate) async fn process(index: usize, stamp: u64) {
    let Some(active) = run_state().queue(|active_list| active_list.get(index).cloned()) else {
       return;
    };
-   if active.done || active.next_due > stamp || paused(&active.id, &active.name) || expired(&active, stamp) {
+   if active.next_due > stamp || !active.workable(stamp) {
       return;
    }
    let options = Options::load();
@@ -241,10 +244,16 @@ pub(crate) async fn process(index: usize, stamp: u64) {
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
-               next.progress = progress.value.unwrap_or(timestamp as i64);
-               next.last_post = stamp;
-               next.failures = 0;
+               // Only the server's number is credit. Until it passes the
+               // position, the next timestamp keeps counting from there.
+               apply_heartbeat_progress(&mut next, &active, progress.value);
+               let credit = std::mem::replace(&mut next.progress, active.progress);
+               next.credit(credit, stamp);
                next.next_due = stamp + 7_000 + jitter(2_500);
+               if next.failures >= MAX_FAILURES {
+                  next.done = true;
+                  next.note = "Discord did not confirm video progress".to_owned();
+               }
                store(next);
             },
             Ok(progress) if denied(progress.status) => refused(&active.id, progress.status),
@@ -324,6 +333,9 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             },
          };
          let terminal = active.progress >= active.target;
+         if options.verbose {
+            log(Level::Info, &format!("heartbeat (terminal: {terminal})"));
+         }
          let result = quest::heartbeat(
             lease,
             &active.id,

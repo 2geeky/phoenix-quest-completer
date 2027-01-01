@@ -1999,3 +1999,948 @@ fn preview_and_debug_end_another_users_run_at_once() {
       stop();
    }
 }
+
+/// One enrolled video quest that has a readable completion.
+fn completed(id: &str) -> String {
+   quest(id, "WATCH_VIDEO", 20, true)
+      .replace(r#""enrolled_at":"x""#, r#""enrolled_at":"x","completed_at":"2026-01-01T00:00:00Z""#)
+}
+
+/// Accepts the next list and no other request.
+fn rescan(list: (u16, String)) {
+   host::with(|h| {
+      h.replies.push_back(list);
+      h.clock += 60_000;
+   });
+   run_state().last_scan.set(0);
+}
+
+fn row<R>(id: &str, read: impl FnOnce(Option<&Active>) -> R) -> R {
+   run_state().queue(|items| read(items.iter().find(|item| item.id == id)))
+}
+
+fn writes(id: &str) -> usize {
+   sent_to(&format!("/quests/{id}/")).len()
+}
+
+/// Every video post is answered without any credit.
+fn uncredited(call: &str) -> (u16, String) {
+   if call == SCAN {
+      return listed(&[quest("v", "WATCH_VIDEO", 600, true)]);
+   }
+   (200, "{}".to_owned())
+}
+
+/// A broken entry neither hides the valid ones nor counts as a removed quest.
+#[test]
+fn an_unreadable_entry_removes_no_row() {
+   for broken in [
+      quest("b", "WATCH_VIDEO", 600, true).replace(r#""enrolled_at":"x""#, r#""enrolled_at":"x","completed_at":"soon""#),
+      r#"{"id":null}"#.to_owned(),
+   ] {
+      stop();
+      begin(|call| {
+         if call == SCAN {
+            return listed(&[quest("b", "WATCH_VIDEO", 600, true), quest("w", "WATCH_VIDEO", 600, true)]);
+         }
+         (200, "{}".to_owned())
+      });
+      elapse(5);
+      sent();
+      rescan(listed(&[broken.clone(), quest("w", "WATCH_VIDEO", 600, true)]));
+      elapse(20);
+      assert!(row("b", |item| item.is_some()), "{broken}");
+      assert_eq!(writes("b"), 0, "{broken}");
+      assert!(writes("w") > 0, "{broken}");
+   }
+}
+
+/// A queued claim leaves only for a quest the latest list still holds.
+#[test]
+fn a_completed_quest_missing_from_the_list_is_not_claimed() {
+   // `k` keeps the run open between the two scans.
+   let open = || quest("k", "WATCH_VIDEO", 600, true);
+   for (second, claims) in [(vec![completed("b"), open()], 1), (vec![completed("a"), completed("b"), open()], 2)] {
+      stop();
+      sent();
+      begin(|_| (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned()));
+      host::with(|h| h.replies.push_back(listed(&[completed("a"), completed("b"), open()])));
+      elapse(1);
+      sent();
+      rescan(listed(&second));
+      set("tryToClaimReward", true);
+      elapse(10);
+      assert_eq!(sent_to("/claim-reward").len(), claims);
+      assert!(row("a", |item| item.is_some()), "the finished row stays on screen");
+      set("tryToClaimReward", false);
+   }
+}
+
+/// A filter, an enrollment or a task that changed ends the row's eligibility.
+#[test]
+fn a_changed_listing_ends_the_writes() {
+   let paying = |id: &str| quest(id, "WATCH_VIDEO", 600, true)
+      .replace(r#""config":{"#, r#""config":{"rewards_config":{"rewards":[{"orb_quantity":5}]},"#);
+   for (second, change) in [
+      (quest("v", "WATCH_VIDEO", 600, true), "orb filter"),
+      (paying("v").replace(r#"{"enrolled_at":"x"}"#, "null"), "enrollment"),
+      (quest("v", "WATCH_VIDEO", 0, true), "task"),
+      (paying("v"), "none"),
+   ] {
+      stop();
+      set("orbQuestsOnly", false);
+      host::with(|h| h.replies.push_back(listed(&[paying("v")])));
+      begin(|_| (200, "{}".to_owned()));
+      elapse(5);
+      sent();
+      if change == "orb filter" { set("orbQuestsOnly", true); }
+      rescan(listed(&[second]));
+      elapse(12);
+      assert_eq!(writes("v") > 0, change == "none", "{change}");
+   }
+}
+
+#[test]
+fn a_paused_row_follows_the_scan_and_resumes_on_the_new_state() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("v", "WATCH_VIDEO", 600, true)]);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(5);
+   pause_command("v");
+   rescan(listed(&[quest("v", "WATCH_VIDEO", 600, true)
+      .replace(r#""enrolled_at":"x""#, r#""enrolled_at":"x","progress":{"WATCH_VIDEO":{"value":300}}"#)]));
+   elapse(2);
+   assert_eq!(row("v", |item| item.map(|item| item.progress)), Some(300));
+}
+
+/// A different task under the same id starts the row anew.
+#[test]
+fn a_replaced_task_keeps_nothing_of_the_old_row() {
+   for replacement in [
+      quest("v", "WATCH_VIDEO", 900, true),
+      quest("v", "WATCH_VIDEO", 600, true).replace(r#""id":"123""#, r#""id":"456""#),
+      quest("v", "PLAY_ON_DESKTOP", 600, true),
+      quest("v", "PLAY_ON_XBOX", 600, true),
+   ] {
+      stop();
+      begin(uncredited);
+      elapse(2);
+      run_state().queue_mut(|items| {
+         items[0].progress = 300;
+         items[0].failures = 3;
+         items[0].done = true;
+         items[0].completed = true;
+      });
+      rescan(listed(&[replacement.clone()]));
+      elapse(1);
+      row("v", |item| {
+         let item = item.expect("the row");
+         assert_eq!((item.progress, item.failures, item.done, item.completed), (0, 0, false, false), "{replacement}");
+      });
+      // Back again, it is workable.
+      rescan(listed(&[quest("v", "WATCH_VIDEO", 600, true)]));
+      sent();
+      elapse(12);
+      assert!(writes("v") > 0, "{replacement}");
+   }
+}
+
+#[test]
+fn duplicate_ids_are_withheld_with_a_reason() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[
+            quest("v", "WATCH_VIDEO", 600, true),
+            quest("v", "WATCH_VIDEO", 20, true),
+            quest("w", "WATCH_VIDEO", 600, true),
+         ]);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(12);
+   assert_eq!(writes("v"), 0);
+   assert!(writes("w") > 0);
+   assert!(status_text().contains("listed more than once"), "{}", status_text());
+}
+
+/// Answers the list, and every post with no credit in one of three ways.
+fn no_credit<const KIND: u8>(call: &str) -> (u16, String) {
+   if call == SCAN {
+      return uncredited(SCAN);
+   }
+   (200, ["{}", "not json", r#"{"progress":{"WATCH_VIDEO":{"value":0}}}"#][usize::from(KIND)].to_owned())
+}
+
+#[test]
+fn a_video_without_credit_ends_after_the_failure_limit() {
+   for server in [no_credit::<0> as fn(&str) -> (u16, String), no_credit::<1>, no_credit::<2>] {
+      stop();
+      sent();
+      begin(server);
+      elapse(90);
+      let posts = sent_to("/video-progress");
+      assert_eq!(posts.len(), MAX_FAILURES as usize, "{posts:?}");
+      row("v", |item| {
+         let item = item.expect("the row");
+         assert!(item.done && !item.completed, "{posts:?}");
+         assert_eq!(item.progress, 0, "{posts:?}");
+      });
+      assert!(status_text().contains("FAILED"), "{}", status_text());
+   }
+}
+
+/// Slow credit is still credit.
+#[test]
+fn a_video_credited_slowly_never_trips_the_limit() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("v", "WATCH_VIDEO", 600, true)]);
+      }
+      let posts = host::with(|h| h.requests.iter().filter(|r| r.1.contains("video-progress")).count());
+      progress("WATCH_VIDEO", posts as i64, false)
+   });
+   elapse(100);
+   assert!(row("v", |item| item.is_some_and(|item| !item.done && item.failures <= 1)));
+   // Healthy work reads the list every 30 seconds and nothing more.
+   assert_eq!(sent_to("GET ").len(), 4);
+}
+
+#[test]
+fn a_failed_claim_stays_visible_until_a_claim_is_confirmed() {
+   set("tryToClaimReward", true);
+   for (status, body) in [
+      (200, r#"{"captcha_key":["x"]}"#),
+      (403, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#),
+      (429, ""),
+      (500, "{}"),
+      (0, ""),
+      (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#),
+   ] {
+      stop();
+      sent();
+      host::with(|h| h.replies.extend([listed(&[completed("c"), quest("k", "WATCH_VIDEO", 600, true)]), (status, body.to_owned())]));
+      // A filter on `k` keeps the run open without writing for it.
+      pause_quest("k");
+      begin(|_| listed(&[completed("c"), quest("k", "WATCH_VIDEO", 600, true)]));
+      let sends = if status == 429 { 2 } else { 1 };
+      if status == 429 { serve(|call| if call == SCAN { listed(&[completed("c"), quest("k", "WATCH_VIDEO", 600, true)]) } else { (500, "{}".to_owned()) }); }
+      elapse(70);
+      rescan(listed(&[completed("c"), quest("k", "WATCH_VIDEO", 600, true)]));
+      elapse(3);
+      assert_eq!(sent_to("/claim-reward").len(), sends, "{status} {body}");
+      let ok = status == 200 && body.contains("claimed_at");
+      row("c", |item| assert!(item.is_some_and(|item| item.completed && item.claimed == ok), "{status} {body}"));
+      let status_now = status_text();
+      let told = |text: &str| text.contains("claim") || text.contains("no answer");
+      assert_eq!(told(&status_now), !ok, "{status} {body}: {status_now}");
+      rescan(listed(&[completed("c").replace(
+         r#""enrolled_at":"x""#, r#""enrolled_at":"x","claimed_at":"2026-01-01T00:00:00Z""#), quest("k", "WATCH_VIDEO", 600, true)]));
+      elapse(3);
+      let cleared = status_text();
+      assert!(!told(&cleared), "{status} {body}: {cleared}");
+   }
+}
+
+/// The panel and status after a refused reward and then a list that cannot be
+/// read: the completion still counts, the reason stays, nothing is sent again.
+#[test]
+fn a_captcha_claim_and_a_malformed_list_keep_the_completion_and_the_reason() {
+   set("tryToClaimReward", true);
+   pause_quest("k");
+   host::with(|h| h.replies.extend([
+      listed(&[completed("c"), quest("k", "WATCH_VIDEO", 600, true)]),
+      (200, r#"{"captcha_key":["x"]}"#.to_owned()),
+   ]));
+   begin(|_| listed(&[completed("c"), quest("k", "WATCH_VIDEO", 600, true)]));
+   elapse(70);
+   rescan((200, "not json".to_owned()));
+   elapse(3);
+   assert_eq!(sent_to("/claim-reward").len(), 1);
+   assert!(row("c", |item| item.is_some_and(|item| item.completed && !item.claimed)));
+   assert!(status_text().contains("claim needs a captcha"), "{}", status_text());
+}
+
+#[test]
+fn a_fresh_run_after_finished_inherits_only_the_pause_filters() {
+   begin(|_| listed(&[]));
+   pause_quest("p");
+   run_state().skip("s".to_owned());
+   run_state().set_stream_key(Some(Ok("call:1:7".to_owned())));
+   run_state().set_queue(vec![crate::fixtures::item("old", quest::Kind::Video)]);
+   run_state().engine.set(Engine::Finished);
+   start();
+   assert!(run_state().queue(Vec::is_empty));
+   assert!(!skipped("s"));
+   assert!(run_state().stream_key().is_none());
+   assert!(paused("p", "p"));
+}
+
+#[test]
+fn a_completion_answered_across_a_pause_and_resume_counts_once() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("v", "WATCH_VIDEO", 20, true)]);
+      }
+      progress("WATCH_VIDEO", 20, true)
+   });
+   elapse(2);
+   sent();
+   held_pass(|| {
+      pause_command("v");
+      resume_command("v");
+   });
+   elapse(40);
+   assert_eq!(sent().iter().filter(|call| call.contains("/video-progress")).count(), 1);
+   assert_eq!(toasts().iter().filter(|text| text.starts_with("Completed")).count(), 1);
+}
+
+/// Today's policy: a queue with nothing to do now keeps watching the list.
+#[test]
+fn a_queue_with_nothing_to_do_stays_open() {
+   type Case = (fn(&str) -> (u16, String), fn(), &'static str);
+   let cases: [Case; 5] = [
+      (|_| listed(&[]), || {}, "Queue not confirmed yet"),
+      (|_| listed(&[quest("x", "PLAY_ON_XBOX", 60, true)]), || {}, "Queue not confirmed yet"),
+      (|_| listed(&[quest("v", "WATCH_VIDEO", 60, true)]), || { set("orbQuestsOnly", true); }, "Queue not confirmed yet"),
+      (|_| listed(&[quest("v", "WATCH_VIDEO", 60, false)]), || {
+         set("autoEnroll", true);
+         crate::cooldown::record(11, 2_000_000).unwrap();
+      }, "signup"),
+      (|_| listed(&[quest("v", "WATCH_VIDEO", 60, true)]), || { pause_quest("v"); }, "Waiting for a paused quest"),
+   ];
+   for (server, prepare, told) in cases {
+      stop();
+      sent();
+      host::with(|h| h.settings.clear());
+      prepare();
+      // No first-scan replies: every read asks the server.
+      host::with(|h| {
+         h.user = Some(11);
+         h.clock = 1_000_000;
+         h.server = Some(server);
+      });
+      start();
+      elapse(40);
+      assert!(running(), "{told}: {}", status_text());
+      assert!(sent().iter().all(|call| call.ends_with(SCAN)), "{told}");
+   }
+}
+
+/// A limit on every route with no reachable end stays. A later Start is refused
+/// and says why, and nothing claims to run.
+#[test]
+fn a_start_after_an_endless_limit_names_the_limit() {
+   begin(|_| (429, r#"{"retry_after":1e30,"global":true}"#.to_owned()));
+   elapse(2);
+   sent();
+   let shown = banners();
+   for _ in 0..2 {
+      start();
+      elapse(40);
+      assert!(!running());
+      assert!(run_state().engine.get() == Engine::Stopped);
+      assert!(status_text().contains("no reachable end"), "{}", status_text());
+   }
+   assert_eq!(banners(), shown + 2);
+   assert_eq!(resume_command(""), "Nothing is paused");
+   preview();
+   let card = crate::panel_view(&[]);
+   assert!(card.title.contains("blocked"), "{}", card.title);
+   assert!(card.subtitle.contains("no reachable end"), "{}", card.subtitle);
+   assert_eq!(sent(), Vec::<String>::new());
+   assert!(traffic::ready().unwrap_err().to_string().contains("no reachable end"));
+}
+
+#[test]
+fn a_badge_answer_after_stop_updates_only_the_senders_history() {
+   sign_in(Some(11));
+   host::with(|h| h.replies.extend([
+      (200, r#"{"analytics_token":"first"}"#.to_owned()),
+      (200, r#"[{"id":"1","name":"G","executables":[{"os":"win32","name":"g.exe"}]},{"id":"2","name":"H","executables":[{"os":"win32","name":"h.exe"}]}]"#.to_owned()),
+   ]));
+   host::run(badge::start(1)).unwrap();
+   for status in [204, 500] {
+      let before = crate::progress::load(11);
+      host::with(|h| {
+         h.held = true;
+         h.replies.push_back((status, String::new()));
+      });
+      let mut post = std::pin::pin!(badge::tick());
+      assert!(host::poll(post.as_mut()).is_pending());
+      stop();
+      host::with(|h| {
+         h.held = false;
+         h.replies.extend([
+            (200, r#"{"analytics_token":"next"}"#.to_owned()),
+            (200, r#"[{"id":"3","name":"I","executables":[{"os":"win32","name":"i.exe"}]}]"#.to_owned()),
+         ]);
+      });
+      // The old answer is still queued first, so take it before the new run reads.
+      assert!(host::poll(post.as_mut()).is_ready());
+      assert_eq!(crate::progress::load(11).len(), before.len() + usize::from(status == 204), "{status}");
+      assert!(crate::progress::load(22).is_empty());
+      host::run(badge::start(1)).unwrap();
+      let run = badge::snapshot().unwrap();
+      assert_eq!((run.number, run.failed, run.state), (0, 0, badge::State::Running), "{status}");
+      assert!(run.error.is_none() && run.advice.is_none(), "{status}");
+   }
+}
+
+/// The limit holds for every run, so an old run's answer that carries it ends
+/// the new one too.
+#[test]
+fn an_endless_limit_from_an_old_run_halts_the_new_one() {
+   begin(video);
+   let lease = traffic::Lease::current().unwrap();
+   host::with(|h| {
+      h.held = true;
+      h.replies = [(429, r#"{"retry_after":1e30,"global":true}"#.to_owned())].into();
+   });
+   let mut read = std::pin::pin!(traffic::get(lease, "/quests/@me".to_owned(), || true));
+   assert!(host::poll(read.as_mut()).is_pending());
+   stop();
+   start();
+   host::with(|h| h.held = false);
+   assert!(host::poll(read.as_mut()).is_ready());
+   assert!(!running());
+   assert!(status_text().contains("no reachable end"), "{}", status_text());
+}
+
+/// Seconds since the start of the test.
+fn since_start() -> i64 {
+   (host::with(|h| h.clock) as i64 - 1_000_000) / 1_000
+}
+
+/// `(second sent, timestamp)` of every video post.
+fn video_posts() -> Vec<(i64, f64)> {
+   host::with(|h| h.requests.iter()
+      .filter(|r| r.1.contains("/video-progress"))
+      .map(|r| {
+         let at: f64 = r.1.split(':').next_back().unwrap().trim_end_matches('}').parse().unwrap();
+         ((r.0 as i64 - 1_000_000) / 1_000, at)
+      })
+      .collect())
+}
+
+/// Timestamps never go back and never run ahead of real time.
+fn assert_real_time(posts: &[(i64, f64)]) {
+   assert!(posts.len() > 2, "{posts:?}");
+   assert!(posts.windows(2).all(|pair| {
+      let step = pair[1].1 - pair[0].1;
+      step >= 0.0 && step <= (pair[1].0 - pair[0].0) as f64 + 0.001
+   }), "{posts:?}");
+}
+
+/// Scans with `list` now, before any write can take the reply.
+fn scanned(list: (u16, String)) {
+   host::with(|h| h.replies.push_front(list));
+   run_state().begin_tick();
+   assert!(host::run(crate::scan::refresh(traffic::Lease::current().unwrap())).is_ok());
+}
+
+/// A video whose posts are answered `{}` and whose list shows `credit`.
+fn listed_credit(credit: i64, completed: bool) -> (u16, String) {
+   let at = if completed { r#","completed_at":"2026-01-01T00:00:00Z""# } else { "" };
+   listed(&[quest("v", "WATCH_VIDEO", 600, true).replace(
+      r#""enrolled_at":"x""#,
+      &format!(r#""enrolled_at":"x"{at},"progress":{{"WATCH_VIDEO":{{"value":{credit}}}}}"#),
+   )])
+}
+
+#[test]
+fn credit_seen_only_by_scans_keeps_a_video_going_until_a_scan_completes_it() {
+   begin(|call| {
+      if call == SCAN {
+         return listed_credit(since_start() / 10, since_start() >= 150);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(200);
+   row("v", |item| {
+      let item = item.expect("the row");
+      assert!(item.completed, "done {} failures {} {}", item.done, item.failures, item.note);
+   });
+   assert!(video_posts().len() > MAX_FAILURES as usize);
+}
+
+#[test]
+fn a_claim_answer_during_a_queue_pause_keeps_its_result() {
+   for (answer, told) in [
+      ((200, r#"{"captcha_key":["x"]}"#), "claim needs a captcha"),
+      ((403, "{}"), "refused the claim"),
+      ((500, "{}"), "claim not confirmed"),
+      ((0, ""), "got no answer"),
+      ((200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#), ""),
+   ] {
+      stop();
+      sent();
+      set("tryToClaimReward", false);
+      pause_quest("k");
+      begin(|_| listed(&[completed("c"), quest("k", "WATCH_VIDEO", 600, true)]));
+      elapse(1);
+      set("tryToClaimReward", true);
+      held_pass(|| {
+         pause_queue();
+         host::with(|h| h.replies.push_back((answer.0, answer.1.to_owned())));
+      });
+      let status = status_text();
+      let claimed = row("c", |item| item.is_some_and(|item| item.claimed));
+      assert_eq!(claimed, told.is_empty(), "{answer:?}: {status}");
+      if !told.is_empty() {
+         assert!(status.contains(told), "{answer:?}: {status}");
+      }
+      start();
+      elapse(40);
+      assert_eq!(sent_to("/claim-reward").len(), 1, "{answer:?}");
+   }
+}
+
+/// The list with `v` unreadable, next to `k`.
+fn broken_v() -> (u16, String) {
+   listed(&[
+      quest("v", "WATCH_VIDEO", 600, true).replace(r#""enrolled_at":"x""#, r#""enrolled_at":"x","completed_at":"soon""#),
+   ])
+}
+
+#[test]
+fn a_row_withheld_by_five_scans_fails_and_lets_the_run_finish() {
+   begin(|_| listed(&[quest("v", "WATCH_VIDEO", 600, true)]));
+   elapse(2);
+   serve(|_| broken_v());
+   elapse(200);
+   row("v", |item| {
+      let item = item.expect("the row");
+      assert!(item.done && !item.completed, "failures {}", item.failures);
+      assert_eq!(item.note, "its entry in the quest list cannot be read");
+   });
+   assert!(run_state().engine.get() == Engine::Finished, "{}", status_text());
+}
+
+#[test]
+fn a_clean_list_resets_the_withheld_count() {
+   begin(|_| (200, "{}".to_owned()));
+   host::with(|h| h.replies.push_front(listed(&[quest("v", "WATCH_VIDEO", 600, true)])));
+   elapse(1);
+   for _ in 0..2 {
+      for _ in 0..MAX_FAILURES - 1 {
+         scanned(broken_v());
+      }
+      assert!(row("v", |item| item.is_some_and(|item| !item.done)), "{}", status_text());
+      scanned(listed(&[quest("v", "WATCH_VIDEO", 600, true)]));
+      assert_eq!(row("v", |item| item.map(|item| item.failures)), Some(0));
+   }
+}
+
+#[test]
+fn a_duplicate_id_makes_a_row_only_for_work_the_run_would_do() {
+   fn twice(enrolled: bool) -> (u16, String) {
+      listed(&[quest("v", "WATCH_VIDEO", 600, enrolled), quest("v", "WATCH_VIDEO", 20, enrolled)])
+   }
+   for (case, enrolled, rows) in [("not enrolled", false, 0), ("paused", true, 0), ("orb filter", true, 0), ("enrolled", true, 1)] {
+      stop();
+      set("orbQuestsOnly", case == "orb filter");
+      if case == "paused" { pause_quest("v"); }
+      host::with(|h| h.replies.push_back(twice(enrolled)));
+      begin(|_| (200, "{}".to_owned()));
+      elapse(2);
+      assert_eq!(run_state().queue(Vec::len), rows, "{case}");
+   }
+}
+
+#[test]
+fn a_withheld_completed_row_with_an_open_claim_shows_its_reason() {
+   let open = || quest("k", "WATCH_VIDEO", 600, true);
+   host::with(|h| h.replies.push_back(listed(&[completed("c"), open()])));
+   begin(|_| (200, "{}".to_owned()));
+   elapse(2);
+   rescan(listed(&[open()]));
+   elapse(1);
+   let status = status_text();
+   assert!(status.contains("WITHHELD") && status.contains("no longer in the quest list"), "{status}");
+}
+
+#[test]
+fn an_expired_copy_still_makes_an_id_a_duplicate() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[
+            quest("v", "WATCH_VIDEO", 600, true),
+            quest("v", "WATCH_VIDEO", 600, true).replace(r#""config":{"#, r#""config":{"expires_at":"1970-01-01T00:00:01Z","#),
+         ]);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(12);
+   assert_eq!(writes("v"), 0);
+   assert!(status_text().contains("listed more than once"), "{}", status_text());
+}
+
+#[test]
+fn one_readable_and_one_unreadable_copy_of_an_id_are_a_duplicate() {
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[
+            quest("v", "WATCH_VIDEO", 600, true),
+            quest("v", "WATCH_VIDEO", 600, true).replace(r#""enrolled_at":"x""#, r#""enrolled_at":"x","completed_at":"soon""#),
+         ]);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(12);
+   assert_eq!(writes("v"), 0);
+   assert!(status_text().contains("listed more than once"), "{}", status_text());
+}
+
+#[test]
+fn an_unreadable_task_config_or_target_is_unreadable_and_an_unknown_task_unsupported() {
+   let good = || quest("b", "WATCH_VIDEO", 600, true);
+   for broken in [
+      good().replace(r#""target":600"#, r#""target":"soon""#),
+      good().replace(r#""target":600"#, r#""goal":600"#),
+      good().replace(r#"{"tasks":{"WATCH_VIDEO":{"target":600}}}"#, r#""x""#),
+      good().replace(r#""tasks":{"WATCH_VIDEO":{"target":600}}"#, r#""tasks":7"#),
+   ] {
+      stop();
+      begin(|call| {
+         if call == SCAN {
+            return listed(&[quest("b", "WATCH_VIDEO", 600, true), quest("w", "WATCH_VIDEO", 600, true)]);
+         }
+         (200, "{}".to_owned())
+      });
+      elapse(2);
+      sent();
+      scanned(listed(&[broken.clone(), quest("w", "WATCH_VIDEO", 600, true)]));
+      row("b", |item| assert_eq!(
+         item.and_then(|item| item.withheld), Some("its entry in the quest list cannot be read"), "{broken}"));
+      sent();
+      elapse(5);
+      assert_eq!(writes("b"), 0, "{broken}");
+   }
+   stop();
+   sent();
+   begin(|_| listed(&[quest("u", "PLAY_ON_SOMETHING_NEW", 5, true)]));
+   elapse(2);
+   assert!(status_text().contains("UNSUPPORTED"), "{}", status_text());
+}
+
+#[test]
+fn an_unconfirmed_row_learns_its_completion_before_any_filter() {
+   let done_unenrolled = || listed(&[completed("v").replace(r#""enrolled_at":"x","#, "")]);
+   let done_taskless = || listed(&[completed("v").replace("WATCH_VIDEO\":{\"target\":20}", "BLOCKED\":{\"target\":0}")]);
+   for (case, list) in [
+      ("orb filter", listed(&[completed("v")])),
+      ("enrollment", done_unenrolled()),
+      ("no task", done_taskless()),
+   ] {
+      stop();
+      set("orbQuestsOnly", false);
+      host::with(|h| h.toasts.clear());
+      begin(failed_final_post);
+      elapse_until_settled();
+      if case == "orb filter" { set("orbQuestsOnly", true); }
+      rescan(list);
+      elapse(1);
+      row("v", |item| assert!(item.is_some_and(|item| item.completed && !item.unconfirmed && item.withheld.is_none()), "{case}"));
+      assert_eq!(toasts().iter().filter(|text| text.starts_with("Completed")).count(), 1, "{case}");
+   }
+}
+
+#[test]
+fn a_changed_task_keeps_the_claim_result_and_never_claims_again() {
+   for still_completed in [true, false] {
+      stop();
+      sent();
+      set("tryToClaimReward", true);
+      pause_quest("k");
+      let k = || quest("k", "WATCH_VIDEO", 600, true);
+      host::with(|h| h.replies.extend([listed(&[completed("c"), k()]), (200, r#"{"captcha_key":["x"]}"#.to_owned())]));
+      begin(|_| (200, "{}".to_owned()));
+      elapse(2);
+      let changed = if still_completed { completed("c") } else { quest("c", "WATCH_VIDEO", 20, true) };
+      rescan(listed(&[changed.replace(r#""target":20"#, r#""target":30"#), k()]));
+      elapse(2);
+      row("c", |item| assert!(item.is_some_and(|item| item.claim_attempted && item.note.contains("captcha")), "{still_completed}"));
+      // Completed again, it still says why no claim is sent.
+      rescan(listed(&[completed("c").replace(r#""target":20"#, r#""target":30"#), k()]));
+      elapse(5);
+      assert_eq!(sent_to("/claim-reward").len(), 1, "{still_completed}");
+      let status = status_text();
+      let told = if still_completed { "captcha" } else { "already sent" };
+      assert!(status.contains(told), "{still_completed}: {status}");
+   }
+}
+
+#[test]
+fn a_changed_task_keeps_no_slot_state() {
+   host::with(|h| h.replies.push_back(listed(&[quest("v", "WATCH_VIDEO", 600, true)])));
+   begin(|_| listed(&[quest("v", "WATCH_VIDEO", 900, true)]));
+   elapse(1);
+   run_state().queue_mut(|items| {
+      items[0].started = true;
+      items[0].opened = true;
+      items[0].video_suspended_at = Some(1_000_000);
+   });
+   run_state().begin_tick();
+   assert!(host::run(crate::scan::refresh(traffic::Lease::current().unwrap())).is_ok());
+   row("v", |item| {
+      let item = item.expect("the row");
+      assert_eq!((item.target, item.started, item.opened, item.video_suspended_at), (900, false, false, None));
+   });
+}
+
+#[test]
+fn a_setting_changed_between_scans_stops_the_queued_write() {
+   for setting in ["orbQuestsOnly", "tryToClaimReward"] {
+      stop();
+      sent();
+      set("orbQuestsOnly", false);
+      set("tryToClaimReward", true);
+      let claim = setting == "tryToClaimReward";
+      let server: fn(&str) -> (u16, String) = if claim {
+         |call| if call == SCAN { listed(&[completed("v")]) } else { (200, "{}".to_owned()) }
+      } else {
+         |call| if call == SCAN { listed(&[quest("v", "WATCH_VIDEO", 600, true)]) } else { (200, "{}".to_owned()) }
+      };
+      begin(server);
+      // A claim leaves with the first scan. A video post is due after one.
+      if !claim {
+         elapse(2);
+         host::with(|h| h.clock += 10_000);
+      }
+      let before = writes("v");
+      // Takes the write slot, so the next write waits for it.
+      host::run(traffic::send_once(traffic::Lease::current().unwrap(), crate::host::discord_write::WriteMethod::Post, "/first", None, || true)).unwrap();
+      host::with(|h| h.sleep_held = true);
+      let mut pass = std::pin::pin!(async {
+         host::with(|h| h.clock += 1_000);
+         turn().await;
+      });
+      assert!(host::poll(pass.as_mut()).is_pending(), "{setting}: the write was not queued");
+      set(setting, setting == "orbQuestsOnly");
+      host::with(|h| h.sleep_held = false);
+      assert!(host::poll(pass.as_mut()).is_ready());
+      assert_eq!(writes("v"), before, "{setting}");
+   }
+}
+
+#[test]
+fn video_timestamps_follow_real_time_while_answers_and_scans_lag() {
+   begin(|call| {
+      if call == SCAN {
+         return listed_credit(since_start() / 10, false);
+      }
+      let posts = host::with(|h| h.requests.iter().filter(|r| r.1.contains("video-progress")).count()) as i64;
+      progress("WATCH_VIDEO", posts - 1, false)
+   });
+   elapse(100);
+   assert_real_time(&video_posts());
+}
+
+#[test]
+fn video_timestamps_follow_real_time_when_only_scans_show_credit() {
+   begin(|call| {
+      if call == SCAN {
+         return listed_credit(since_start() / 10, false);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(100);
+   assert_real_time(&video_posts());
+}
+
+/// With nothing but `{}` answers the position is the time since the first post,
+/// as it was before only server numbers counted.
+#[test]
+fn video_timestamps_without_credit_are_the_elapsed_time() {
+   begin(uncredited);
+   elapse(90);
+   let posts = video_posts();
+   assert_eq!(posts.len(), MAX_FAILURES as usize);
+   assert!(posts.iter().all(|post| post.1 == (post.0 - posts[0].0) as f64), "{posts:?}");
+}
+
+#[test]
+fn credit_above_the_position_moves_it() {
+   begin(|call| {
+      if call == SCAN {
+         return listed_credit(if since_start() > 20 { 300 } else { 0 }, false);
+      }
+      (200, "{}".to_owned())
+   });
+   elapse(40);
+   assert!(video_posts().last().is_some_and(|post| post.1 >= 300.0), "{:?}", video_posts());
+}
+
+/// A finished queue run with a filter and a halt reason.
+fn finished_summary() {
+   begin(|_| listed(&[]));
+   pause_quest("p");
+   run_state().set_queue(vec![crate::fixtures::item("old", quest::Kind::Video)]);
+   run_state().engine.set(Engine::Finished);
+   run_state().halted.set(Some("halt reason"));
+   sent();
+}
+
+fn kept() -> (bool, usize, bool, bool) {
+   (run_state().engine.get() == Engine::Finished, run_state().queue(Vec::len),
+      run_state().paused(|paused| paused == &["p"]), run_state().halted.get().is_some())
+}
+
+#[test]
+fn a_failed_badge_start_leaves_the_run_as_it_was() {
+   finished_summary();
+   serve(|_| (403, "{}".to_owned()));
+   let reply = host::run(start_badge(1));
+   assert!(reply.starts_with("Badge:"), "{reply}");
+   assert_eq!(kept(), (true, 1, true, true));
+   assert!(!badge::present());
+}
+
+fn badge_server(call: &str) -> (u16, String) {
+   if call.contains("games.json") {
+      return (200, r#"[{"id":"1","name":"g","executables":[{"os":"win32","name":"g.exe"}]},{"id":"2","name":"h","executables":[{"os":"win32","name":"h.exe"}]}]"#.to_owned());
+   }
+   if call.starts_with("GET /users/@me?") {
+      return (200, r#"{"analytics_token":"t"}"#.to_owned());
+   }
+   (204, String::new())
+}
+
+#[test]
+fn a_badge_that_starts_keeps_the_pause_filters() {
+   finished_summary();
+   serve(badge_server);
+   let reply = host::run(start_badge(1));
+   assert!(reply.starts_with("Badge run started"), "{reply}");
+   assert_eq!(kept(), (false, 0, true, false));
+}
+
+#[test]
+fn a_failed_badge_start_keeps_a_finished_badge() {
+   sign_in(Some(11));
+   serve(badge_server);
+   host::run(start_badge(1));
+   elapse(5);
+   assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Completed));
+   serve(|_| (403, "{}".to_owned()));
+   host::run(start_badge(1));
+   assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Completed));
+}
+
+#[test]
+fn a_filter_that_matches_no_current_quest_says_so_and_stays() {
+   begin(video);
+   elapse(1);
+   assert_eq!(pause_command("zzz"), "Paused zzz. No current quest matches.");
+   assert!(paused("zzz", "zzz"));
+   assert_eq!(resume_command("zzz"), "Resumed zzz. No current quest matches.");
+   assert_eq!(pause_command("v"), "Paused v");
+   assert_eq!(resume_command("v"), "Resumed v");
+}
+
+#[test]
+fn logging_each_task_write_covers_desktop_play_and_claims() {
+   set("verbose", true);
+   set("tryToClaimReward", true);
+   begin(|call| {
+      if call == SCAN {
+         return listed(&[quest("g", "PLAY_ON_DESKTOP", 60, true), completed("c")]);
+      }
+      if call.contains("/claim-reward") {
+         return (200, r#"{"claimed_at":"2026-01-01T00:00:00Z"}"#.to_owned());
+      }
+      progress("PLAY_ON_DESKTOP", 60, true)
+   });
+   elapse(20);
+   let logs: Vec<String> = host::with(|h| h.events.iter().filter(|event| event.starts_with("log ")).cloned().collect());
+   for write in ["desktop play post (terminal: false)", "desktop play post (terminal: true)", "claim post"] {
+      assert!(logs.iter().any(|line| line.contains(write)), "{write}: {logs:#?}");
+   }
+}
+
+#[test]
+fn an_account_missing_when_badge_loading_ends_does_not_fail_the_badge() {
+   sign_in(Some(11));
+   serve(|call| {
+      if call.contains("games.json") { sign_in(None); }
+      badge_server(call)
+   });
+   let reply = host::run(start_badge(1));
+   assert!(reply.starts_with("Badge run started"), "{reply}");
+   sign_in(Some(11));
+   assert_eq!(badge::snapshot().map(|run| run.state), Some(badge::State::Running));
+}
+
+#[test]
+fn a_new_badge_does_not_repeat_a_batch_still_in_flight() {
+   sign_in(Some(11));
+   serve(badge_server);
+   host::run(start_badge(1));
+   host::with(|h| h.held = true);
+   let mut post = std::pin::pin!(badge::tick());
+   assert!(host::poll(post.as_mut()).is_pending());
+   stop();
+   host::with(|h| h.held = false);
+   host::run(start_badge(1));
+   assert!(host::poll(post.as_mut()).is_ready());
+   elapse(5);
+   let batches = sent_to("/science");
+   assert_eq!(batches.len(), 2, "{batches:?}");
+   let game = |batch: &String| batch.contains(r#""game_id":"1""#);
+   assert_eq!(batches.iter().filter(|batch| game(batch)).count(), 1, "{batches:?}");
+}
+
+#[test]
+fn start_ends_the_auto_start_wait_for_good() {
+   serve(|_| listed(&[]));
+   host::with(|h| h.clock = 1_000_000);
+   auto_start();
+   sign_in(Some(11));
+   start();
+   run_state().engine.set(Engine::Finished);
+   sent();
+   elapse(60);
+   assert_eq!(sent(), Vec::<String>::new());
+}
+
+#[test]
+fn a_card_press_after_an_account_switch_resumes_nothing() {
+   begin(video);
+   elapse(2);
+   pause_queue();
+   sent();
+   sign_in(Some(22));
+   on_ui_event(Hook::Resume, crate::ui_handler::Event::Press);
+   // The press itself ends the run, before the loop sees the switch.
+   assert!(run_state().engine.get() == Engine::Stopped);
+   elapse(60);
+   assert_eq!(sent(), Vec::<String>::new());
+}
+
+#[test]
+fn types_and_badge_first_after_a_switch_use_the_new_account() {
+   for badge_first in [false, true] {
+      stop();
+      begin(video);
+      elapse(2);
+      serve(badge_server);
+      sign_in(Some(22));
+      if badge_first {
+         host::run(start_badge(1));
+         assert!(badge::snapshot().is_some_and(|run| run.state == badge::State::Running));
+         elapse(5);
+         assert!(!crate::progress::load(22).is_empty());
+         assert!(crate::progress::load(11).is_empty());
+      } else {
+         serve(|_| listed(&[quest("x", "PLAY_ON_XBOX", 60, true)]));
+         assert!(host::run(quest_types()).is_ok_and(|summary| summary.contains("PLAY_ON_XBOX")));
+      }
+      assert_eq!(run_state().account.get(), Some(22));
+      assert!(run_state().queue(Vec::is_empty));
+      sign_in(Some(11));
+      on_account_switched(11);
+   }
+}

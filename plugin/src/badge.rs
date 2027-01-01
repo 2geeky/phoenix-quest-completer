@@ -186,6 +186,28 @@ pub struct Snapshot {
 thread_local! {
    static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
    static SERIAL: Cell<u64> = const { Cell::new(0) };
+   /// The `(account, game)` pairs of the batches whose answer is still out. A new
+   /// run must not send them again.
+   static IN_FLIGHT: RefCell<HashSet<(u64, u64)>> = RefCell::new(HashSet::new());
+}
+
+/// Holds a batch in `IN_FLIGHT` until its answer has been handled.
+struct InFlight(Vec<(u64, u64)>);
+
+impl InFlight {
+   fn hold(account: u64, batch: &[Game]) -> Self {
+      let keys: Vec<(u64, u64)> = batch.iter().map(|game| (account, game.id)).collect();
+      IN_FLIGHT.with_borrow_mut(|held| held.extend(keys.iter().copied()));
+      Self(keys)
+   }
+}
+
+impl Drop for InFlight {
+   fn drop(&mut self) {
+      IN_FLIGHT.with_borrow_mut(|held| {
+         for key in &self.0 { held.remove(key); }
+      });
+   }
 }
 
 /// Applies `change` to the run `serial`, if it is still the open one.
@@ -203,11 +225,15 @@ pub fn requested_games(value: i64) -> Result<usize, String> {
 async fn prepare(serial: u64, lease: traffic::Lease, requested: usize) -> Result<(String, Vec<Game>), String> {
    let account = lease.account();
    let token = analytics_token(serial, lease).await?;
-   if with_run(serial, |_| ()).is_none() || crate::host::runtime::current_user() != Some(account) {
+   if with_run(serial, |_| ()).is_none() || crate::host::runtime::current_user().is_some_and(|user| user != account) {
       return Err("the badge run ended while it was loading".to_owned());
    }
    let catalog = load_catalog().await?;
-   let games = select(&catalog, &progress::load(account), requested)?;
+   let mut sent = progress::load(account);
+   IN_FLIGHT.with_borrow(|held| {
+      sent.extend(held.iter().filter(|key| key.0 == account).map(|key| key.1));
+   });
+   let games = select(&catalog, &sent, requested)?;
    Ok((token, games))
 }
 
@@ -220,19 +246,21 @@ pub async fn start(requested: usize) -> Result<(), String> {
    if traffic::suspended() { return Err(traffic::Error::Restricted.to_string()); }
    let serial = SERIAL.get() + 1;
    SERIAL.set(serial);
-   RUN.set(Some(Run {
+   // A summary that is replaced comes back if this run cannot start.
+   let previous = RUN.replace(Some(Run {
       serial, account, state: State::Loading, token: String::new(), games: Vec::new(),
       total: requested, sent: 0, failed: 0, rate_limits: 0, advice: None, error: None,
    }));
    let prepared = prepare(serial, lease, requested).await;
-   if current_user() != Some(account) {
+   // A missing account keeps the run, as in `tick`.
+   if current_user().is_some_and(|user| user != account) {
       with_run(serial, |run| run.state = State::Failed);
       return Err("account changed while the badge run was loading".to_owned());
    }
    let (token, games) = match prepared {
       Ok(prepared) => prepared,
       Err(error) => {
-         if with_run(serial, |_| ()).is_some() { RUN.set(None); }
+         if with_run(serial, |_| ()).is_some() { RUN.set(previous); }
          return Err(error);
       },
    };
@@ -258,6 +286,7 @@ pub async fn tick() {
       return;
    }
    let Some(lease) = traffic::Lease::current() else { return; };
+   let _held = InFlight::hold(account, &batch);
    let body = batch_body(&token, &batch, account, now());
    let result = traffic::send_once(lease, WriteMethod::Post, "/science", Some(body),
       || with_run(serial, |run| run.state == State::Running) == Some(true)).await;

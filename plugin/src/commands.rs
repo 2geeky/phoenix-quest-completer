@@ -5,6 +5,12 @@ pub(crate) fn start() {
    if notice_account() { return; }
    run_state().auto_start.set(false);
    floating::reopen();
+   // Nothing could be sent, so nothing starts or resumes.
+   if traffic::endless() {
+      alert("Phoenix Quests did not start", traffic::ENDLESS);
+      draw_panel();
+      return;
+   }
    if badge::active() {
       badge::resume();
       draw_panel();
@@ -56,6 +62,15 @@ pub(crate) fn pause_queue() {
    }
 }
 
+/// What a quest filter reply adds when the filter matches no queued quest.
+fn unmatched(needle: &str) -> &'static str {
+   let lower = needle.to_lowercase();
+   let matched = run_state().queue(|items| {
+      items.iter().any(|item| item.id == needle || item.name.to_lowercase().contains(&lower))
+   });
+   if matched { "" } else { ". No current quest matches." }
+}
+
 /// The `pause` action: the whole run, or the quests matching `target`.
 pub(crate) fn pause_command(target: &str) -> String {
    notice_account();
@@ -80,7 +95,7 @@ pub(crate) fn pause_command(target: &str) -> String {
       }
    });
    draw_panel();
-   format!("Paused {}", target.trim())
+   format!("Paused {needle}{}", unmatched(&needle))
 }
 
 /// The `resume` action: a paused run, or the pause filters contained in `target`.
@@ -102,7 +117,7 @@ pub(crate) fn resume_command(target: &str) -> String {
    });
    if !removed { return format!("No pause filter matches {}", target.trim()); }
    draw_panel();
-   format!("Resumed {}", target.trim())
+   format!("Resumed {}{}", target.trim(), unmatched(target.trim()))
 }
 
 pub(crate) fn stop() {
@@ -127,7 +142,7 @@ pub(crate) async fn quest_types() -> Result<String, String> {
    let account = current_user().ok_or("no confirmed account for the quest scan")?;
    traffic::ready().map_err(|err| err.to_string())?;
    let lease = traffic::Lease::current().ok_or("no confirmed account for the quest scan")?;
-   let quests = quest::fetch(lease, || true).await.map_err(|err| err.to_string())?;
+   let quests = quest::fetch(lease, || true).await.map_err(|err| err.to_string())?.quests;
    if current_user() != Some(account) {
       return Err("account changed during quest scan".to_owned());
    }
@@ -153,8 +168,16 @@ pub(crate) async fn start_badge(requested: usize) -> String {
    if !matches!(run_state().engine.get(), Engine::Stopped | Engine::Finished) || badge::active() {
       return "Stop or close the current run before starting the badge".to_owned();
    }
-   stop();
+   run_state().auto_start.set(false);
    let result = badge::start(requested).await;
+   // Only a badge that started replaces the queue run. The pause filters are
+   // the user's and stay, as they do for Start.
+   if result.is_ok() {
+      let filters = run_state().paused(Clone::clone);
+      run_state().stop();
+      run_state().set_paused(filters);
+      PREVIEW_UNTIL.set(0);
+   }
    draw_panel();
    match result {
       Ok(()) => format!("Badge run started for {requested} games"),
@@ -242,8 +265,8 @@ mod tests {
 
    #[test]
    fn a_duplicate_pause_adds_no_second_filter() {
-      assert_eq!(pause_command("Alpha"), "Paused Alpha");
-      assert_eq!(pause_command(" alpha "), "Paused alpha");
+      assert_eq!(pause_command("Alpha"), "Paused Alpha. No current quest matches.");
+      assert_eq!(pause_command(" alpha "), "Paused alpha. No current quest matches.");
       assert_eq!(filters(), ["Alpha"]);
    }
 
@@ -254,7 +277,7 @@ mod tests {
       assert_eq!(filters(), ["alpha", "beta"]);
       assert_eq!(resume_command("   "), "Nothing is paused");
       assert_eq!(filters(), ["alpha", "beta"]);
-      assert_eq!(resume_command("ALPHA quest"), "Resumed ALPHA quest");
+      assert_eq!(resume_command("ALPHA quest"), "Resumed ALPHA quest. No current quest matches.");
       assert_eq!(filters(), ["beta"]);
    }
 

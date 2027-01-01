@@ -474,6 +474,7 @@ mod fixtures {
          sealed: None,
          expires: None,
          note: String::new(),
+         withheld: None,
       }
    }
 }
