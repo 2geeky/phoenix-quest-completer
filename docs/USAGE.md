@@ -117,13 +117,15 @@ Before you turn it on:
 - The app keeps access to your account until you remove it in Discord under **User Settings > Authorized Apps**. The plugin does not remove it.
 - The activity's server can refuse the report. The quest then fails with the reason.
 
+An update keeps the saved value. If you turned this setting on in version 0.3.6, it is on again in 0.3.7, and the plugin no longer removes the app's access afterward.
+
 The plugin does not use this route in view only or while Discord suspends quests on the account. To retry a failed quest after you turn the setting on, run `/phoenix stop`, then `/phoenix start`.
 
 ## Status panel
 
 The panel is a floating window. Drag its header to move it, and use the collapse control to shrink it to that header: the state, the number of finished quests out of the total, the failed count, the estimated time left, the Orbs, and a pause icon, or stop and resume icons while paused. Expanded, it shows one row per running quest with the time it has left, and the progress bar. **pause** keeps the queue, the run count and the last progress values. **resume** continues that run. **stop** clears the local queue and closes the panel. It does not undo progress already recorded by Discord. The run count starts at zero on each new run and leaves out quests that were already completed.
 
-The close control (×) hides the panel without stopping the run. `/phoenix status` opens it again. Use `/phoenix start` to open the panel expanded at its initial position, near the center of a 1430 × 1000 window. The position is fixed, so it can differ from the center on other window sizes. A Discord build without floating panels shows a card beside the account controls instead. On that card, **more** and **less** expand and collapse it. See [panel states](PANEL-STATES.md).
+The close control (×) stops the run, like **stop**: it ends quest and badge work, also while paused, and clears the local queue and filters. To keep quests running with less on screen, collapse the panel instead. In [view only](#view-only), × only hides the panel, because notices do not need it. `/phoenix status` opens it again. Use `/phoenix start` to open the panel expanded at its initial position, near the center of a 1430 × 1000 window. The position is fixed, so it can differ from the center on other window sizes. A Discord build without floating panels shows a card beside the account controls instead. On that card, **more** and **less** expand and collapse it. See [panel states](PANEL-STATES.md).
 
 The panel only counts failed quests. The reason for each failure shows in an error banner in the bottom right corner, which stays until you close it. The same banner reports a stop caused by an account change or a quest suspension. The **Notify** setting does not turn these banners off.
 

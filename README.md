@@ -2,7 +2,7 @@
 
 A Rust plugin for [Sunbird](https://github.com/sunbird-tools/sunbird) on Discord desktop. Run quests, follow progress and manage rewards from a floating panel.
 
-[Install](docs/INSTALL.md) · [Commands and settings](docs/USAGE.md) · [Panel controls](docs/PANEL-STATES.md) · [Build from source](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md)
+[Install](docs/INSTALL.md) · [Commands and settings](docs/USAGE.md) · [Panel controls](docs/PANEL-STATES.md) · [Build from source](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md)
 
 > [!WARNING]
 > The plugin automates activity on your signed-in Discord account. Game Variety reports synthetic play sessions without launching games. Discord's Inauthentic Engagement policy forbids faked Quest completion. Discord detects it, sends warnings and suspends Quest access. No version of this plugin prevents that, and its limits and pauses do not make it safe. Only install a build you trust.
@@ -27,7 +27,7 @@ To run quests, turn **View only** off, review enrollment and reward claims in **
 
 ![Collapsed header with quest count, time left and Orbs](docs/images/panel-collapsed.png)
 
-Closing the panel keeps the queue running. Use `/phoenix status` to reopen it. To end the run, select **Pause** and then **Stop**. If the host lacks floating panels, look beside the account controls.
+Closing the panel stops the run. To keep it running, collapse the panel instead. In view only, closing only hides it, and `/phoenix status` opens it again. If the host lacks floating panels, look beside the account controls.
 
 ## Commands at a glance
 
