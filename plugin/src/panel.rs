@@ -5,6 +5,7 @@ use crate::*;
 pub(crate) const PANEL_TITLE_LIMIT: usize = 36;
 
 pub(crate) fn status_text() -> String {
+   notice_account();
    if let Some(run) = badge::snapshot() {
       let mut lines = vec![title(), format!("{}/{} · {} failed", run.number, run.total, run.failed)];
       if let Some(advice) = run.advice { lines.push(advice.to_owned()); }
@@ -12,10 +13,18 @@ pub(crate) fn status_text() -> String {
       if let Some(seconds) = run.eta_seconds { lines.push(format!("ETA: {}", estimate(seconds))); }
       return lines.join("\n");
    }
+   if run_state().watching.get() { return watch::status(); }
    run_state().queue(|items| {
       let queue = Queue::new(items);
       let stamp = now();
       let mut lines = vec![title(), queue.summary(stamp, false)];
+      let halted = run_state().halted.get();
+      lines.extend(halted.map(str::to_owned));
+      // A Stop forgets the halt reason, but the limit is still there.
+      if traffic::endless() && halted != Some(traffic::ENDLESS) {
+         lines.push(traffic::ENDLESS.to_owned());
+      }
+      lines.extend(run_state().signups_stopped.get().map(str::to_owned));
       let (left, total) = queue.counts();
       if total > 0 {
          lines.push(format!("{}/{} done     {} failed", queue.completed.len(), total, queue.failed.len()));
@@ -41,7 +50,22 @@ pub(crate) fn status_text() -> String {
       let filters = run_state().paused(Clone::clone);
       section("PAUSE FILTERS", filters);
       section("FAILED", queue.failed.iter().map(|item| format!("{} · {}", name(item), item.note)).collect());
-      section("COMPLETED", queue.completed.iter().map(name).collect());
+      section("UNCONFIRMED", queue.unconfirmed.iter().map(|item| format!("{} · {}", name(item), item.note)).collect());
+      // A completed row that cannot be claimed now says why.
+      let open_claim = items.iter().filter(|item| {
+         item.completed && !item.claimed && !item.claim_attempted && !is_unsupported(item.kind)
+            && item.withheld.is_some()
+      });
+      section("WITHHELD", queue.withheld.iter().copied().chain(open_claim)
+         .map(|item| format!("{} · {}", name(&item), item.withheld.unwrap_or_default()))
+         .collect());
+      // A claim that did not go through is told, also for a quest that was
+      // completed before this run.
+      let claim_failed = |item: &Active| item.claim_attempted && !item.claimed;
+      section("COMPLETED", items.iter()
+         .filter(|item| item.completed && !is_unsupported(item.kind) && (!item.earlier || claim_failed(item)))
+         .map(|item| if claim_failed(item) { format!("{} · {}", name(&item), item.note) } else { name(&item) })
+         .collect());
       section("UNSUPPORTED", queue.unsupported.iter().map(|item| {
          format!("{}\n  {} · {}", item.name, unsupported_reason(&item.key), item.key)
       }).collect());
@@ -54,6 +78,7 @@ pub(crate) fn title() -> String {
       return format!("Phoenix Badge · {}", run.state.label());
    }
    let state = match run_state().engine.get() {
+      Engine::Running if run_state().watching.get() => "View only",
       Engine::Running => "Running",
       Engine::Paused(_) => "Paused",
       Engine::Stopped => "Stopped",
@@ -113,6 +138,21 @@ pub(crate) fn remaining(active: &Active, stamp: u64) -> Option<u64> {
    }
 }
 
+/// What an activity achievement counts for in the queue's total. It has no timer
+/// of its own, and takes one credited heartbeat and a closing one.
+const ACHIEVEMENT_SECONDS: u64 = 60;
+
+/// The share of one quest in the queue's total. Unlike `remaining`, it always has
+/// an answer, so a retry or a pending confirmation does not hide the total.
+fn share(active: &Active, stamp: u64) -> u64 {
+   let wait = active.next_due.saturating_sub(stamp).div_ceil(1_000);
+   if active.kind == quest::Kind::Achievement {
+      return wait.max(ACHIEVEMENT_SECONDS);
+   }
+   let left = active.target.saturating_sub(active.progress.max(0)).max(0);
+   left.unsigned_abs().max(wait)
+}
+
 pub(crate) fn estimate(seconds: u64) -> String {
    let minutes = seconds.div_ceil(60);
    match seconds {
@@ -129,20 +169,29 @@ pub(crate) struct Lane<'a> {
 }
 
 impl Lane<'_> {
-   pub(crate) fn duration(&self, limit: usize, stamp: u64) -> Option<u64> {
-      if self.held.len() > limit {
-         return None;
-      }
+   /// The sessions in flight. Quests of one game share one.
+   pub(crate) fn sessions(&self) -> usize {
+      self.held.iter().map(|active| active.session()).collect::<BTreeSet<_>>().len()
+   }
+
+   /// Quests of one game count one after another, which is the longest they take.
+   pub(crate) fn duration(&self, limit: usize, stamp: u64) -> u64 {
+      // A lowered limit does not take the slots of quests that already run.
+      let limit = limit.max(self.sessions());
       let mut slots = vec![0u64; limit];
-      for (slot, active) in slots.iter_mut().zip(&self.held) {
-         *slot = remaining(active, stamp)?;
-      }
+      let mut places: BTreeMap<&str, usize> = BTreeMap::new();
       // Reserve held slots first, even when waiting entries come first in the queue.
-      for active in &self.waiting {
-         let slot = slots.iter_mut().min()?;
-         *slot = slot.checked_add(remaining(active, stamp)?)?;
+      for active in &self.held {
+         let next = places.len();
+         let slot = *places.entry(active.session()).or_insert(next);
+         slots[slot] = slots[slot].saturating_add(share(active, stamp));
       }
-      slots.into_iter().max()
+      for active in &self.waiting {
+         let shortest = (0..limit).min_by_key(|slot| slots[*slot]).unwrap_or_default();
+         let slot = *places.entry(active.session()).or_insert(shortest);
+         slots[slot] = slots[slot].saturating_add(share(active, stamp));
+      }
+      slots.into_iter().max().unwrap_or_default()
    }
 }
 
@@ -210,8 +259,11 @@ pub(crate) struct Queue<'a> {
    pub(crate) game: Lane<'a>,
    pub(crate) completed: Vec<&'a Active>,
    pub(crate) failed: Vec<&'a Active>,
+   pub(crate) unconfirmed: Vec<&'a Active>,
    pub(crate) unsupported: Vec<&'a Active>,
    pub(crate) paused: Vec<&'a Active>,
+   /// Unfinished rows the latest list allows no write for.
+   pub(crate) withheld: Vec<&'a Active>,
    pub(crate) orbs: i64,
    pub(crate) video_limit: usize,
    pub(crate) game_limit: usize,
@@ -226,10 +278,14 @@ impl<'a> Queue<'a> {
          ..Self::default()
       };
       for item in items {
-         if is_unsupported(item.kind) {
+         if item.withheld.is_some() && !item.done && !item.completed {
+            queue.withheld.push(item);
+         } else if is_unsupported(item.kind) {
             if !item.completed { queue.unsupported.push(item); }
          } else if item.completed {
             if !item.earlier { queue.completed.push(item); }
+         } else if item.unconfirmed {
+            queue.unconfirmed.push(item);
          } else if item.done {
             queue.failed.push(item);
          } else if paused(&item.id, &item.name) {
@@ -248,8 +304,18 @@ impl<'a> Queue<'a> {
 
    pub(crate) fn counts(&self) -> (usize, usize) {
       let left = self.video.held.len() + self.video.waiting.len()
-         + self.game.held.len() + self.game.waiting.len() + self.paused.len();
-      (left, left + self.completed.len() + self.failed.len())
+         + self.game.held.len() + self.game.waiting.len() + self.paused.len() + self.withheld.len();
+      (left, left + self.completed.len() + self.failed.len() + self.unconfirmed.len())
+   }
+
+   /// The time until both lanes are empty, while a run has work in one. Quests
+   /// that are paused one by one or withheld do not count.
+   fn eta(&self, stamp: u64) -> Option<String> {
+      let work = [&self.video, &self.game].iter().any(|lane| lane.held.len() + lane.waiting.len() > 0);
+      (running() && work).then(|| {
+         let video = self.video.duration(self.video_limit, stamp);
+         estimate(video.max(self.game.duration(self.game_limit, stamp)))
+      })
    }
 
    pub(crate) fn append_orbs(&self, line: &mut String) {
@@ -260,20 +326,25 @@ impl<'a> Queue<'a> {
 
    pub(crate) fn summary(&self, stamp: u64, panel: bool) -> String {
       let (left, total) = self.counts();
-      let mut line = if total == 0 {
-         "Queue empty".to_owned()
-      } else if left == 0 {
-         if self.failed.is_empty() { "Queue complete" } else { "Queue ended" }.to_owned()
+      let (engine, held) = (run_state().engine.get(), run_state().held.get());
+      let open = matches!(engine, Engine::Running | Engine::Paused(_));
+      let mut line = if left == 0 {
+         match engine {
+            _ if open && held == Held::Signup => "Signups blocked",
+            _ if open && held == Held::Filter => "Waiting for a paused quest",
+            _ if total == 0 => "Queue empty",
+            // Only a scan ends a run.
+            _ if open => "Queue not confirmed yet",
+            _ if self.failed.is_empty() && self.unconfirmed.is_empty() => "Queue complete",
+            _ => "Queue ended",
+         }.to_owned()
       } else if left == self.paused.len() {
          format!("Queue paused · {left} left")
       } else {
          format!("{left} left")
       };
-      if running() && left > 0 && self.paused.is_empty()
-         && let Some(video) = self.video.duration(self.video_limit, stamp)
-         && let Some(game) = self.game.duration(self.game_limit, stamp)
-      {
-         line.push_str(&format!(" · {}", estimate(video.max(game))));
+      if let Some(eta) = self.eta(stamp) {
+         line.push_str(&format!(" · {eta}"));
       }
       if panel && running() {
          line.push_str(&format!(" · {}", scan_line(stamp)));
@@ -284,9 +355,16 @@ impl<'a> Queue<'a> {
    }
 }
 
-pub(crate) fn queue_finished(items: &[Active]) -> bool {
+/// Whether no task is left to run, so a scan can confirm the end.
+pub(crate) fn tasks_settled(items: &[Active]) -> bool {
    let (left, _) = Queue::new(items).counts();
    left == 0 && items.iter().any(|item| !is_unsupported(item.kind))
+}
+
+/// Whether the run has nothing left to do, a claim still to be sent included.
+pub(crate) fn queue_finished(items: &[Active]) -> bool {
+   tasks_settled(items)
+      && !(Options::load().try_to_claim_reward && items.iter().any(claim_due))
 }
 
 /// The card's text is all lowercase, quest and game names included.
@@ -297,6 +375,7 @@ pub(crate) fn panel_view(active_list: &[Active]) -> Panel {
 pub(crate) fn card(active_list: &[Active], expanded: bool) -> Panel {
    let mut panel = match badge::snapshot() {
       Some(run) => badge_panel(&run),
+      None if run_state().watching.get() => watch::panel(expanded),
       None => queue_panel(active_list, expanded),
    };
    panel.title = panel.title.to_lowercase();
@@ -317,25 +396,25 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
    let (left, _) = queue.counts();
    let wait = cooldown::until(current_user()).saturating_sub(stamp).div_ceil(1_000);
    let mut title = match run_state().engine.get() {
-      Engine::Finished if failed == 0 => "completed",
+      Engine::Finished if failed == 0 && queue.unconfirmed.is_empty() => "completed",
       Engine::Finished => "queue ended",
       Engine::Paused(_) => "paused",
+      Engine::Stopped if traffic::suspended() || traffic::endless() => "blocked",
       Engine::Stopped => "stopped",
       Engine::Running if matches!(run_state().scan.get(), Scan::Failed) => "retrying",
+      Engine::Running if left == 0 && run_state().held.get() == Held::Signup => "blocked",
+      Engine::Running if left == 0 && run_state().held.get() == Held::Filter => "waiting",
       Engine::Running if total == 0 && (matches!(run_state().scan.get(), Scan::Busy) || run_state().last_scan.get() == 0) => "scanning…",
       Engine::Running if total == 0 => "no quests · checking again",
-      Engine::Running if total > 0 && left == 0 => "completed",
+      // Every row has settled, but no scan has confirmed the end of the run.
+      Engine::Running if total > 0 && left == 0 => "confirming",
       Engine::Running => "running",
    }.to_owned();
    let word = title.clone();
-   let eta = if running() && left > 0 && queue.paused.is_empty() {
-      queue.video.duration(queue.video_limit, stamp)
-         .zip(queue.game.duration(queue.game_limit, stamp))
-         .map(|(video, game)| estimate(video.max(game)))
-   } else { None };
+   let eta = queue.eta(stamp);
    if running() && total > 0 {
       title.push_str(&format!(" · 🍿 {}/{} · 🎮 {}/{}",
-         queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit));
+         queue.video.sessions(), queue.video_limit, queue.game.sessions(), queue.game_limit));
       if queue.orbs > 0 { title.push_str(&format!(" · 🔮 {}", queue.orbs)); }
    } else if matches!(run_state().engine.get(), Engine::Paused(_)) {
       queue.append_orbs(&mut title);
@@ -348,6 +427,9 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
       for active in queue.game.held.iter().chain(&queue.video.held) {
          lines.push(slot_line(active, stamp));
       }
+   }
+   if traffic::endless() {
+      lines.push(traffic::ENDLESS.to_owned());
    }
    if wait > 0 && running() {
       lines.push(format!("🔒 signups in {}", estimate(wait)));
@@ -375,7 +457,7 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
 fn collapsed_panel(queue: &Queue, mut status: String, notices: &[String]) -> Panel {
    if running() {
       status.push_str(&format!(" 🍿{}/{} 🎮{}/{}",
-         queue.video.held.len(), queue.video_limit, queue.game.held.len(), queue.game_limit));
+         queue.video.sessions(), queue.video_limit, queue.game.sessions(), queue.game_limit));
    }
    if queue.orbs > 0 { status.push_str(&format!(" 🔮{}", queue.orbs)); }
    let mut buttons = panel_buttons(run_state().engine.get(), Some(false));
@@ -447,7 +529,7 @@ pub(crate) fn panel_progress_value(active_list: &[Active]) -> f32 {
       total += target;
       let progress = if item.completed {
          target
-      } else if item.done {
+      } else if item.done && !item.unconfirmed {
          0.0
       } else {
          item.progress.clamp(0, item.target.max(0)) as f64
@@ -500,6 +582,7 @@ mod regression_tests {
 
    #[test]
    fn pausing_one_video_during_queue_pause_does_not_count_queue_pause_time() {
+      host::with(|host| host.user = Some(11));
       let mut video = pending("Video", quest::Kind::Video, 300, true);
       video.progress = 30;
       video.last_post = 1_000;
@@ -530,6 +613,7 @@ mod regression_tests {
 
    #[test]
    fn queue_pause_does_not_double_count_a_single_quest_pause() {
+      host::with(|host| host.user = Some(11));
       let mut video = pending("Video", quest::Kind::Video, 300, true);
       video.progress = 30;
       video.last_post = 1_000;
@@ -591,8 +675,8 @@ mod regression_tests {
          id: id.to_owned(), name: id.to_owned(), key: "WATCH_VIDEO".to_owned(),
          target: 120, app_id: None, kind, started: false, opened: false, progress: 0,
          next_due: 0, last_post: 0, video_suspended_at: None, failures: 0, done: true, completed,
-         earlier: false, claimed: false, orbs: quest::Orbs::default(), sealed: None, expires: None, bypass_tried: false, note: "video HTTP 403".to_owned(),
-         claim_attempted: false,
+         earlier: false, claimed: false, unconfirmed: false, bypass_tried: false, orbs: quest::Orbs::default(), sealed: None, expires: None, note: "video HTTP 403".to_owned(),
+         claim_attempted: false, withheld: None, credited_at: None,
       }
    }
 
@@ -710,6 +794,65 @@ mod regression_tests {
    }
 
    #[test]
+   fn the_queue_total_stays_while_one_quest_has_no_estimate() {
+      use quest::Kind::{Achievement, Game, Video};
+      run_state().engine.set(Engine::Running);
+      let game = pending("Game", Game, 900, true);
+      let video = pending("Video", Video, 120, true);
+      let total = |second: Active| {
+         let rows = [game.clone(), second];
+         (panel_view(&rows), Queue::new(&rows).summary(now(), false))
+      };
+      DETAILS.set(true);
+      for second in [
+         Active { progress: 120, ..video.clone() },
+         Active { failures: 1, ..video.clone() },
+         Active { progress: -1, ..video.clone() },
+         pending("Werewolf", Achievement, 1, false),
+      ] {
+         let name = second.name.clone();
+         let (panel, summary) = total(second);
+         let minutes = if name == "Werewolf" { "~16m" } else { "~15m" };
+         assert_eq!(panel.progress.unwrap().end, minutes, "{name}");
+         assert!(summary.contains(minutes), "{summary}");
+      }
+      // A quest paused on its own leaves the total of the others.
+      run_state().set_paused(vec!["Video".to_owned()]);
+      assert_eq!(total(video.clone()).0.progress.unwrap().end, "~15m");
+      // With nothing left to run there is no total.
+      assert_eq!(panel_view(&[video]).progress.unwrap().end, "");
+   }
+
+   #[test]
+   fn the_header_says_completed_only_for_an_ended_run_without_failures() {
+      let rows = [item("done", quest::Kind::Game, true), item("failed", quest::Kind::Game, false)];
+      run_state().engine.set(Engine::Running);
+      assert!(card(&rows, false).title.starts_with("confirming"));
+      assert!(card(&rows[..1], false).title.starts_with("confirming"));
+      run_state().engine.set(Engine::Finished);
+      assert_eq!(card(&rows, false).title, "queue ended");
+      assert_eq!(card(&rows[..1], false).title, "completed");
+   }
+
+   #[test]
+   fn a_held_signup_or_a_suspended_account_reads_as_blocked() {
+      sign_in(Some(7));
+      set_clock(1_000);
+      run_state().engine.set(Engine::Running);
+      run_state().last_scan.set(1);
+      cooldown::record(current_user().unwrap(), 600_000).unwrap();
+      // A stored cooldown alone holds nothing.
+      assert!(!card(&[], false).title.starts_with("blocked"));
+      run_state().held.set(Held::Signup);
+      assert!(card(&[], false).title.starts_with("blocked"));
+      assert!(card(&[item("done", quest::Kind::Game, true)], false).title.starts_with("blocked"));
+      run_state().engine.set(Engine::Stopped);
+      assert_eq!(card(&[], false).title, "stopped");
+      traffic::suspend(current_user().unwrap(), 600_000);
+      assert_eq!(card(&[], false).title, "blocked");
+   }
+
+   #[test]
    fn paused_and_terminal_entries_never_hold_slots() {
       let tasks = [
          pending("Paused", quest::Kind::Video, 10, true),
@@ -723,12 +866,13 @@ mod regression_tests {
       let bar = panel.progress.unwrap();
       assert_eq!(bar.start, "1/3 · 1 failed");
       assert_eq!(bar.end, "");
-      assert!(panel_view(&tasks[1..]).title.starts_with("completed · "));
+      assert!(panel_view(&tasks[1..]).title.starts_with("confirming · "));
       assert_eq!(panel_view(&tasks[1..]).subtitle, "");
    }
 
    #[test]
    fn preview_controls_do_not_start_work_and_stop_frees_slots() {
+      host::with(|host| host.user = Some(11));
       fn press(tag: Hook) {
          on_ui_event(tag, ui_handler::Event::Press);
       }
@@ -793,7 +937,26 @@ mod regression_tests {
    }
 
    #[test]
+   fn explicit_start_restores_the_expanded_panel_but_updates_keep_it_in_place() {
+      host::with(|host| host.user = Some(7));
+      run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
+      for count in 1..=2 {
+         let action = Argument { name: "action".into(), value: CommandValue::Text("start".into()) };
+         host::run(dispatch_command(Hook::Command, vec![action]));
+         draw_panel();
+         assert!(float().is_some());
+         host::with(|host| {
+            assert_eq!(host.float_opens.len(), count);
+            let panel = host.float_opens.last().unwrap();
+            assert!(!panel.minimized);
+            assert_eq!(panel.at, Some((500.0, 360.0)));
+         });
+      }
+   }
+
+   #[test]
    fn floating_panel_follows_the_run() {
+      host::with(|host| host.user = Some(11));
       let mut video = pending("One", quest::Kind::Video, 120, true);
       video.orbs.add(100, 120);
       run_state().set_queue(vec![video, item("Broken", quest::Kind::Game, false)]);
@@ -803,21 +966,40 @@ mod regression_tests {
       assert_eq!(header, ["running", "· 0/2 · 1 failed · ~2m · 100 🔮", "[pause]"]);
       assert_eq!(body, ["🍿 0% · one · ~2m", "bar 0/2 · 1 failed · ~2m"]);
       press_float("pause");
-      let (header, body) = float().expect("panel open");
+      let (header, _) = float().expect("panel open");
       assert_eq!(header, ["paused", "· 0/2 · 1 failed · 100 left 🔮", "[stop]", "[resume]"]);
       press_float("stop");
       assert!(float().is_none());
    }
 
    #[test]
-   fn a_closed_panel_stays_closed_until_asked_for() {
+   fn closing_the_panel_stops_running_and_paused_quests() {
+      host::with(|host| host.user = Some(11));
+      for paused in [false, true] {
+         run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
+         start();
+         if paused { pause_queue(); }
+         draw_panel();
+         on_ui_event(Hook::Window, ui_handler::Event::Dismissed);
+         draw_panel();
+         assert!(float().is_none());
+         assert!(run_state().engine.get() == Engine::Stopped, "paused: {paused}");
+         assert!(run_state().queue(|items| items.is_empty()));
+         assert_eq!(host::with(|host| host.toasts.last().cloned()).unwrap(), "Phoenix Quests stopped. /phoenix start runs it again.");
+      }
+   }
+
+   #[test]
+   fn a_closed_view_only_panel_stays_closed_until_asked_for() {
+      host::with(|host| host.user = Some(11));
       run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
       start();
+      run_state().watching.set(true);
       draw_panel();
       on_ui_event(Hook::Window, ui_handler::Event::Dismissed);
       draw_panel();
       assert!(float().is_none());
-      assert!(running(), "closing the panel leaves the run alone");
+      assert!(running(), "view only keeps reading the list for its notices");
       assert_eq!(host::with(|host| host.toasts.last().cloned()).unwrap(), "Panel closed. /phoenix status opens it again.");
       floating::reopen();
       draw_panel();
@@ -826,6 +1008,7 @@ mod regression_tests {
 
    #[test]
    fn a_build_without_floating_panels_keeps_the_docked_card() {
+      host::with(|host| host.user = Some(11));
       host::with(|host| host.float_refused = true);
       PANEL.with_borrow_mut(|slot| *slot = host::ui::add_user_panel(None).ok());
       run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
@@ -837,6 +1020,7 @@ mod regression_tests {
 
    #[test]
    fn late_responses_cannot_update_a_paused_or_restarted_queue() {
+      host::with(|host| host.user = Some(11));
       let task = pending("Video", quest::Kind::Video, 120, true);
       let update = Active { progress: 10, ..task.clone() };
       run_state().set_queue(vec![task.clone()]);
@@ -894,7 +1078,9 @@ mod regression_tests {
       assert!(!panel.subtitle.contains("Enrolled quests"));
       run_state().scan.set(Scan::Failed);
       run_state().last_scan.set(now());
-      cooldown::record(7, now()).unwrap();
+      // The longest deadline wins, so only time ends the cooldown.
+      host::with(|h| h.clock += 871_000);
+      run_state().last_scan.set(now());
       assert!(panel_view(&[]).title.starts_with("retrying"));
       assert_eq!(panel_view(&[]).subtitle, "");
    }
@@ -909,8 +1095,12 @@ mod regression_tests {
       let line = slot_line(&task, now());
       assert!(line.starts_with("🍿 99% · "));
       assert!(line.contains("One Two 三四五六七八九十") && !line.contains(char::is_control));
-      let lane = Lane { held: vec![&task, &task], waiting: vec![] };
-      assert_eq!(lane.duration(1, now()), None);
+      let other = Active { id: "other".to_owned(), ..task.clone() };
+      let lane = Lane { held: vec![&task, &other], waiting: vec![] };
+      assert_eq!(lane.duration(1, now()), 1);
+      let (huge, more) = (Active { progress: 0, ..task.clone() }, Active { progress: i64::MIN, ..task.clone() });
+      let lane = Lane { held: vec![], waiting: vec![&huge, &more, &huge] };
+      assert_eq!(lane.duration(1, now()), u64::MAX);
    }
 
    #[test]
@@ -1008,7 +1198,8 @@ mod regression_tests {
    }
 
    #[test]
-   fn unknown_startup_identity_does_not_invent_an_account_switch() {
+   fn a_first_notification_for_the_owner_is_not_a_switch() {
+      sign_in(Some(123));
       start();
       on_account_switched(123);
       assert!(running());
@@ -1091,7 +1282,7 @@ mod regression_tests {
       assert_eq!(quest::expiry_ms("2000-02-29T12:34:56.789+00:00"), Some(951827696789));
       assert_eq!(quest::expiry_ms("2026-02-29T00:00:00Z"), None);
       assert_eq!(quest::expiry_ms("2026-12-17T25:00:00Z"), None);
-      assert_eq!(quest::expiry_ms("2026-12-17T00:00:00+02:00"), None);
+      assert_eq!(quest::expiry_ms("2026-12-17T00:00:00+02:00"), Some(1_797_458_400_000));
    }
 
    #[test]

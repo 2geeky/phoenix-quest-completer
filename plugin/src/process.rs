@@ -13,60 +13,108 @@ pub(crate) fn progress_of(quest: &quest::Quest, key: &str) -> i64 {
 
 /// Channel membership rarely changes, and building a key may walk 20 guilds,
 /// so one success is reused for the session.
-pub(crate) async fn cached_stream_key(id: &str) -> Result<String, String> {
+pub(crate) async fn cached_stream_key(
+   lease: traffic::Lease,
+   id: &str,
+) -> Result<String, quest::ReadError> {
    if let Some(key) = run_state().stream_key() {
       return key;
    }
-   let key = quest::stream_key(|account| game_active(id, account)).await;
-   if !tick_active() { return Err(traffic::STOPPED.to_owned()); }
-   if key.as_ref().map_or_else(|err| err == quest::NO_CHANNEL, |_| true) {
+   // One walk at a time: the others find its result on a later tick.
+   let run = Some(run_state().run());
+   if run_state().walking.get() == run {
+      return Err(traffic::Error::Cancelled.into());
+   }
+   run_state().walking.set(run);
+   let key = quest::stream_key(lease, || game_active(id, lease.account())).await;
+   // A run that started since has its own flag.
+   if run_state().walking.get() == run {
+      run_state().walking.set(None);
+   }
+   if !tick_active() || !lease.valid() { return Err(traffic::Error::Cancelled.into()); }
+   let final_answer = match &key {
+      Ok(_) | Err(quest::ReadError::NoChannel) => true,
+      Err(quest::ReadError::Status(_, status)) => denied(*status),
+      Err(_) => false,
+   };
+   if final_answer {
       run_state().set_stream_key(Some(key.clone()));
    }
    key
 }
 
-/// A rejected achievement heartbeat, or no channel to build a stream key
-/// from, cannot credit the task. Use the OAuth fallback when enabled, or mark
-/// a terminal failure when it is disabled.
-pub(crate) async fn achievement_fallback(active: &Active, bypass: bool, reason: &str) {
-   // A paused quest starts no new chain.
+/// A status that answers the same way however often the task is sent.
+pub(crate) fn denied(status: u16) -> bool {
+   matches!(status, 400 | 403 | 404 | 410)
+}
+
+fn refused(id: &str, status: u16) {
+   done(id, &format!("Discord refused this task (HTTP {status})"), false);
+}
+
+/// A rate limit or a cancelled request says nothing about the task.
+fn not_answered(err: traffic::Error) -> bool {
+   matches!(err, traffic::Error::Limited(_) | traffic::Error::Cancelled)
+}
+
+/// Keeps a rate-limited task as it was. Its next request is spaced as after a
+/// failure, so a short limit cannot make it send faster.
+fn wait_out(active: &Active, stamp: u64, err: traffic::Error) {
+   if matches!(err, traffic::Error::Limited(_)) {
+      let mut next = active.clone();
+      next.next_due = stamp + 5_000 + jitter(5_000);
+      store(next);
+   }
+}
+
+/// What a failed achievement says while the setting is off.
+const BYPASS_OFF: &str =
+   "turn on \"Achievement bypass\" in the plugin settings, read its warning, then start again";
+
+/// A rejected achievement heartbeat, or no channel to build a stream key from,
+/// cannot credit the task. With the setting on, the other route runs once per
+/// quest and run. Otherwise the failure is terminal and names the setting.
+pub(crate) async fn achievement_fallback(active: &Active, lease: traffic::Lease, reason: &str) {
    if paused(&active.id, &active.name) { return; }
-   if !bypass {
-      // The heartbeat path has already exhausted its retries. Keep this
-      // terminal when bypass is disabled so the queue cannot spin forever at
-      // zero progress. The banner shows the hint with the failure.
-      done(&active.id, &format!("{reason} · turn off achievement bypass"), false);
+   // No other route leads around a suspension.
+   if traffic::suspended() || watch::view_only() {
+      done(&active.id, reason, false);
+      return;
+   }
+   if !Options::load().achievement_bypass {
+      done(&active.id, &format!("{reason} · {BYPASS_OFF}"), false);
       return;
    }
    if active.bypass_tried {
-      done(&active.id, "the achievement bypass failed before", false);
+      done(&active.id, &format!("{reason} · the achievement bypass already ran"), false);
       return;
    }
-   let mut next = active.clone();
-   next.bypass_tried = true;
-   store(next);
-   let Some(app_id) = active.app_id.clone() else {
-      done(&active.id, "achievement quest has no application", false);
-      return;
+   let live = || {
+      game_active(&active.id, lease.account())
+         && Options::load().achievement_bypass
+         && !watch::view_only()
+         && !traffic::suspended()
    };
-   let account = current_user();
-   let result = achievement::bypass(&active.id, &app_id, active.target).await;
-   if !tick_active() {
-      if result.is_ok() { confirm_completed(active, account, Options::load().notify); }
-      return;
-   }
-   // A chain cut short is not a failed quest.
-   if let Err(err) = &result && (err == traffic::STOPPED || paused(&active.id, &active.name)) {
-      return;
-   }
+   // The access outlives the quest, so this shows whatever Notify says.
+   let authorized = || toast(&format!(
+      "Authorized the app of {} · remove it in Discord under Authorized Apps",
+      short_name(&active.name, 24)
+   ));
+   let app_id = active.app_id.as_deref().unwrap_or_default();
+   let result = achievement::bypass(lease, &active.id, app_id, active.target, live, authorized).await;
+   if result == Err(achievement::Failure::Unsent) || !lease.holds() { return; }
+   run_state().queue_mut(|items| {
+      if let Some(item) = items.iter_mut().find(|item| item.id == active.id) {
+         item.bypass_tried = true;
+      }
+   });
    match result {
-      Ok(()) => {
-         done(&active.id, &format!("achievement bypassed ({})", active.name), true);
-         if Options::load().notify {
-            toast(&format!("Completed · {}", short_name(&active.name, 24)));
-         }
+      // Only Discord's list tells whether the quest is complete.
+      Ok(()) | Err(achievement::Failure::Unanswered) => await_confirmation(active, lease),
+      Err(achievement::Failure::Refused(err)) if !paused(&active.id, &active.name) => {
+         done(&active.id, &format!("achievement bypass: {err}"), false);
       },
-      Err(err) => done(&active.id, &err, false),
+      Err(_) => {},
    }
 }
 
@@ -89,15 +137,14 @@ pub(crate) fn apply_heartbeat_progress(next: &mut Active, active: &Active, value
 /// Records Discord's own confirmation, even when the quest or the queue was
 /// paused while the request was on its way, so it is not posted again. A stop
 /// has already emptied the queue.
-fn confirm_completed(active: &Active, account: Option<u64>, notify: bool) {
-   if current_user() != account { return; }
+fn confirm_completed(active: &Active, lease: traffic::Lease, notify: bool) {
+   if !lease.holds() { return; }
    let newly = run_state().queue_mut(|items| {
       let Some(item) = items.iter_mut().find(|item| item.id == active.id && !item.completed) else {
          return false;
       };
-      item.done = true;
-      item.completed = true;
-      item.note = "completed".to_owned();
+      item.confirm();
+      item.progress = item.progress.max(item.target);
       true
    });
    if !newly { return; }
@@ -106,26 +153,81 @@ fn confirm_completed(active: &Active, account: Option<u64>, notify: bool) {
    }
 }
 
+/// The final write is not proof and is not sent again. The next scan reports
+/// what Discord recorded.
+fn await_confirmation(active: &Active, lease: traffic::Lease) {
+   if !lease.holds() { return; }
+   run_state().queue_mut(|items| {
+      if let Some(item) = items.iter_mut().find(|item| item.id == active.id && !item.completed) {
+         item.done = true;
+         item.unconfirmed = true;
+         item.note = "waiting for confirmation".to_owned();
+      }
+   });
+   run_state().last_scan.set(0);
+}
+
+/// Records what the answer to a task write proves, also when the quest was
+/// paused while it was out. Returns whether that settled the task.
+fn settle(
+   active: &Active,
+   lease: traffic::Lease,
+   notify: bool,
+   last: bool,
+   result: &Result<quest::Progress, traffic::Error>,
+) -> bool {
+   match result {
+      Ok(progress) if progress.completed => confirm_completed(active, lease, notify),
+      Ok(progress) if last && !denied(progress.status) => await_confirmation(active, lease),
+      Err(traffic::Error::Lost) if last => await_confirmation(active, lease),
+      _ => return false,
+   }
+   true
+}
+
 /// Whether Discord no longer accepts progress for this quest.
 pub(crate) fn expired(active: &Active, stamp: u64) -> bool {
    !active.completed && active.expires.is_some_and(|expires| expires <= stamp)
 }
 
+/// Whether desktop play may send for this quest now.
 pub(crate) fn game_active(id: &str, account: u64) -> bool {
-   tick_active()
-      && current_user() == Some(account)
+   current_user() == Some(account) && playing(id)
+}
+
+/// Whether an answer that settled nothing still changes its task. While the
+/// account is missing only a refusal does; any other such answer is dropped, so
+/// it costs the task no failure.
+fn follows(lease: traffic::Lease, result: &Result<quest::Progress, traffic::Error>) -> bool {
+   lease.holds()
+      && run_state().tick_current()
+      && (current_user().is_some() || matches!(result, Ok(progress) if denied(progress.status)))
+}
+
+fn playing(id: &str) -> bool {
+   run_state().tick_current()
       && run_state().queue(|items| {
-         items.iter().any(|item| {
-            item.id == id && item.started && !item.done && !paused(&item.id, &item.name)
-               && !expired(item, now())
-         })
+         items.iter().any(|item| item.id == id && item.started && item.workable(now()))
       })
 }
 
+/// How long one quest's credit covers the others of its game: two beats.
+const SESSION_CREDIT_MS: u64 = 120_000;
+
+/// Whether another quest in the same game session fits `check`.
+fn session_peer(active: &Active, check: impl Fn(&Active) -> bool) -> bool {
+   run_state().queue(|items| {
+      items.iter().any(|item| {
+         item.id != active.id && item.kind == active.kind && item.session() == active.session() && check(item)
+      })
+   })
+}
+
 pub(crate) async fn play_game(active: Active, stamp: u64) {
-   let Some(account) = current_user() else {
+   let Some(lease) = traffic::Lease::current() else {
       return;
    };
+   let account = lease.account();
    if !game_active(&active.id, account) {
       return;
    }
@@ -135,12 +237,14 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
       done(&active.id, "desktop play needs a valid application id", false);
       return;
    };
-   let response = quest::play(&active.id, &active.key, app_id, account, false).await;
-   let notify = Options::load().notify;
-   if !game_active(&active.id, account) {
-      if response.is_ok_and(|p| (200..300).contains(&p.status) && p.completed) {
-         confirm_completed(&active, Some(account), notify);
-      }
+   let options = Options::load();
+   if options.verbose {
+      log(Level::Info, "desktop play post (terminal: false)");
+   }
+   let response = quest::play(lease, &active.id, &active.key, app_id, false).await;
+   let notify = options.notify;
+   if !follows(lease, &response) || !playing(&active.id) {
+      settle(&active, lease, notify, false, &response);
       return;
    }
    match response {
@@ -151,34 +255,39 @@ pub(crate) async fn play_game(active: Active, stamp: u64) {
          if let Some(value) = progress.value {
             next.progress = next.progress.max(value);
          }
-         next.failures = if next.progress > active.progress {
-            0
-         } else {
-            active.failures + u32::from(active.opened)
-         };
+         if next.progress > active.progress {
+            next.failures = 0;
+            next.credited_at = Some(stamp);
+         } else if !session_peer(&active, |peer| {
+            peer.credited_at.is_some_and(|at| stamp.saturating_sub(at) <= SESSION_CREDIT_MS)
+         }) {
+            // Discord can credit the quests of one game in turns. Only a game
+            // that earns nothing at all counts against its quests.
+            next.failures = active.failures + u32::from(active.opened);
+         }
          next.opened = true;
          if progress.completed {
-            // End the reporting session. Completion comes from Discord's
-            // completed_at, even if this final best-effort request fails.
-            let _ = quest::play(&active.id, &active.key, app_id, account, true).await;
-            if !game_active(&active.id, account) {
-               confirm_completed(&active, Some(account), notify);
-               return;
+            // End the reporting session, unless another quest of the game still
+            // uses it. Completion comes from Discord's completed_at, even if
+            // this final best-effort request fails.
+            if !session_peer(&active, |peer| peer.started && peer.workable(now())) {
+               if options.verbose {
+                  log(Level::Info, "desktop play post (terminal: true)");
+               }
+               let _ = quest::play(lease, &active.id, &active.key, app_id, true).await;
             }
-            next.done = true;
-            next.completed = true;
-            next.note = "completed".to_owned();
-            if Options::load().notify {
-               toast(&format!("Completed · {}", short_name(&next.name, 24)));
-            }
+            confirm_completed(&active, lease, notify);
+            return;
          } else if next.failures >= MAX_FAILURES {
             next.done = true;
             next.note = "Discord did not confirm desktop play progress".to_owned();
          }
          store(next);
       },
+      Ok(progress) if denied(progress.status) => refused(&active.id, progress.status),
       Ok(progress) => fail(active, stamp, &format!("desktop play HTTP {}", progress.status)),
-      Err(err) => fail(active, stamp, &err),
+      Err(err) if not_answered(err) => wait_out(&active, stamp, err),
+      Err(err) => fail(active, stamp, &err.to_string()),
    }
 }
 
@@ -186,72 +295,72 @@ pub(crate) async fn process(index: usize, stamp: u64) {
    let Some(active) = run_state().queue(|active_list| active_list.get(index).cloned()) else {
       return;
    };
-   if active.done || active.next_due > stamp || paused(&active.id, &active.name) || expired(&active, stamp) {
+   if active.next_due > stamp || !active.workable(stamp) {
       return;
    }
    let options = Options::load();
+   let Some(lease) = traffic::Lease::current() else { return; };
    match active.kind {
       quest::Kind::Game => play_game(active, stamp).await,
       quest::Kind::Video => {
          let timestamp = active.video_timestamp(stamp);
          if options.verbose {
-            log(Level::Info, &format!("video {} at {timestamp:.1}s", active.name));
+            log(Level::Info, &format!("video post at {timestamp:.1}s"));
          }
-         let account = current_user();
-         let result = quest::video(&active.id, &active.key, timestamp).await;
-         if !tick_active() || paused(&active.id, &active.name)
+         let result = quest::video(lease, &active.id, &active.key, timestamp).await;
+         #[expect(clippy::cast_precision_loss, reason = "a video target is a few thousand seconds")]
+         let last = timestamp >= active.target as f64;
+         if settle(&active, lease, options.notify, last, &result) { return; }
+         if !follows(lease, &result) || paused(&active.id, &active.name)
             || !run_state().queue(|items| items.iter().any(|item| item.id == active.id && item.started))
          {
-            if result.is_ok_and(|p| (200..300).contains(&p.status) && p.completed) {
-               confirm_completed(&active, account, options.notify);
-            }
             return;
          }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
-               next.progress = progress.value.unwrap_or(timestamp as i64);
-               next.last_post = stamp;
-               next.failures = 0;
+               // Only the server's number is credit. Until it passes the
+               // position, the next timestamp keeps counting from there.
+               apply_heartbeat_progress(&mut next, &active, progress.value);
+               let credit = std::mem::replace(&mut next.progress, active.progress);
+               next.credit(credit, stamp);
                next.next_due = stamp + 7_000 + jitter(2_500);
-               if !progress.completed && next.progress >= next.target {
-                  next.failures = active.failures + 1;
-                  if next.failures >= MAX_FAILURES {
-                     next.done = true;
-                     next.note = "Discord did not confirm video completion".to_owned();
-                  }
-               }
-               if progress.completed {
+               if next.failures >= MAX_FAILURES {
                   next.done = true;
-                  next.completed = true;
-                  next.note = "completed".to_owned();
-                  if options.notify {
-                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
-                  }
+                  next.note = "Discord did not confirm video progress".to_owned();
                }
                store(next);
             },
+            Ok(progress) if denied(progress.status) => refused(&active.id, progress.status),
             Ok(progress) => fail(active, stamp, &format!("video HTTP {}", progress.status)),
-            Err(err) => fail(active, stamp, &err),
+            Err(err) if not_answered(err) => wait_out(&active, stamp, err),
+            Err(err) => fail(active, stamp, &err.to_string()),
          }
       },
       quest::Kind::Activity => {
-         let result = cached_stream_key(&active.id).await;
+         let result = cached_stream_key(lease, &active.id).await;
          if !tick_active() || paused(&active.id, &active.name) { return; }
          let stream_key = match result {
             Ok(key) => key,
-            Err(err) if err == traffic::STOPPED => return,
+            Err(quest::ReadError::Traffic(err)) if not_answered(err) => {
+               wait_out(&active, stamp, err);
+               return;
+            },
+            Err(quest::ReadError::Status(_, status)) if denied(status) => {
+               refused(&active.id, status);
+               return;
+            },
             Err(err) => {
-               fail(active, stamp, &err);
+               fail(active, stamp, &err.to_string());
                return;
             },
          };
          let terminal = active.progress >= active.target;
          if options.verbose {
-            log(Level::Info, &format!("heartbeat {} ({terminal})", active.name));
+            log(Level::Info, &format!("heartbeat (terminal: {terminal})"));
          }
-         let account = current_user();
          let result = quest::heartbeat(
+            lease,
             &active.id,
             &active.key,
             &stream_key,
@@ -259,26 +368,15 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             terminal,
          )
          .await;
-         if !tick_active() || paused(&active.id, &active.name) {
-            if terminal && result.is_ok_and(|p| (200..300).contains(&p.status)) {
-               confirm_completed(&active, account, options.notify);
-            }
-            return;
-         }
+         if settle(&active, lease, options.notify, terminal, &result) { return; }
+         if !follows(lease, &result) || paused(&active.id, &active.name) { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
                next.last_post = stamp;
                next.next_due = stamp + 19_000 + jitter(3_000);
                apply_heartbeat_progress(&mut next, &active, progress.value);
-               if terminal {
-                  next.done = true;
-                  next.completed = true;
-                  next.note = "completed".to_owned();
-                  if options.notify {
-                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
-                  }
-               } else if next.progress >= next.target {
+               if next.progress >= next.target {
                   // Discord expects one last beat marked terminal after the
                   // target is reached.
                   next.next_due = stamp + 500;
@@ -289,24 +387,32 @@ pub(crate) async fn process(index: usize, stamp: u64) {
                }
                store(next);
             },
+            Ok(progress) if denied(progress.status) => refused(&active.id, progress.status),
             Ok(progress) => fail(active, stamp, &format!("heartbeat HTTP {}", progress.status)),
-            Err(err) => fail(active, stamp, &err),
+            Err(err) if not_answered(err) => wait_out(&active, stamp, err),
+            Err(err) => fail(active, stamp, &err.to_string()),
          }
       },
       quest::Kind::Achievement => {
-         let result = cached_stream_key(&active.id).await;
+         let result = cached_stream_key(lease, &active.id).await;
          if !tick_active() { return; }
          let stream_key = match result {
             Ok(key) => key,
-            Err(err) if err == traffic::STOPPED => return,
+            Err(quest::ReadError::Traffic(err)) if not_answered(err) => {
+               wait_out(&active, stamp, err);
+               return;
+            },
             Err(err) => {
-               achievement_fallback(&active, options.achievement_bypass, &err).await;
+               achievement_fallback(&active, lease, &format!("channel lookup failed: {err}")).await;
                return;
             },
          };
          let terminal = active.progress >= active.target;
-         let account = current_user();
+         if options.verbose {
+            log(Level::Info, &format!("heartbeat (terminal: {terminal})"));
+         }
          let result = quest::heartbeat(
+            lease,
             &active.id,
             &active.key,
             &stream_key,
@@ -314,87 +420,39 @@ pub(crate) async fn process(index: usize, stamp: u64) {
             terminal,
          )
          .await;
-         if !tick_active() || paused(&active.id, &active.name) {
-            if terminal && result.is_ok_and(|p| (200..300).contains(&p.status)) {
-               confirm_completed(&active, account, options.notify);
-            }
-            return;
-         }
+         if settle(&active, lease, options.notify, terminal, &result) { return; }
+         if !follows(lease, &result) || paused(&active.id, &active.name) { return; }
          match result {
             Ok(progress) if (200..300).contains(&progress.status) => {
                let mut next = active.clone();
                next.last_post = stamp;
                next.next_due = stamp + 19_000 + jitter(3_000);
                apply_heartbeat_progress(&mut next, &active, progress.value);
-               if terminal {
-                  next.done = true;
-                  next.completed = true;
-                  next.note = "completed".to_owned();
-                  if options.notify {
-                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
-                  }
-               } else if next.progress >= next.target {
+               if next.progress >= next.target {
                   // Discord expects one last beat marked terminal after the
                   // target is reached.
                   next.next_due = stamp + 500;
                   next.note = "sending the terminal beat".to_owned();
                } else if next.failures >= MAX_FAILURES {
-                  // Upstream treats exhausted heartbeat retries as a reason to
-                  // try the Discord Says path, not as a dead quest.
-                  achievement_fallback(
-                     &active,
-                     options.achievement_bypass,
-                     "heartbeat credited nothing",
-                  )
-                  .await;
+                  // Upstream tries the Discord Says path here.
+                  achievement_fallback(&active, lease, "heartbeat credited nothing").await;
                   return;
                }
                store(next);
             },
             Ok(progress) => {
-               if terminal {
-                  // The target was already credited. Upstream ignores a failed
-                  // terminal beat and completes locally instead of falling
-                  // into the OAuth path.
-                  let mut next = active.clone();
-                  next.done = true;
-                  next.completed = true;
-                  next.note = "completed".to_owned();
-                  if options.notify {
-                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
-                  }
-                  store(next);
-                  return;
-               }
-               let routing = matches!(progress.status, 400 | 403 | 404 | 409 | 410);
-               // A rate limit says nothing about the heartbeat path, so it
-               // never starts the OAuth fallback.
-               let exhausted = active.failures + 1 >= MAX_FAILURES;
-               if progress.status != 429 && (routing || exhausted) {
-                  achievement_fallback(
-                     &active,
-                     options.achievement_bypass,
-                     &format!("heartbeat HTTP {}", progress.status),
-                  )
-                  .await;
+               if denied(progress.status) || active.failures + 1 >= MAX_FAILURES {
+                  achievement_fallback(&active, lease, &format!("heartbeat HTTP {}", progress.status)).await;
                } else {
                   fail(active, stamp, &format!("heartbeat HTTP {}", progress.status));
                }
             },
+            Err(err) if not_answered(err) => wait_out(&active, stamp, err),
             Err(err) => {
-               if terminal {
-                  let mut next = active.clone();
-                  next.done = true;
-                  next.completed = true;
-                  next.note = "completed".to_owned();
-                  if options.notify {
-                     toast(&format!("Completed · {}", short_name(&next.name, 24)));
-                  }
-                  store(next);
-               } else if active.failures + 1 >= MAX_FAILURES {
-                  achievement_fallback(&active, options.achievement_bypass, &err).await;
+               if active.failures + 1 >= MAX_FAILURES {
+                  achievement_fallback(&active, lease, &err.to_string()).await;
                } else {
-                  fail(active, stamp, &err);
+                  fail(active, stamp, &err.to_string());
                }
             },
          }
@@ -429,6 +487,7 @@ mod play_tests {
 
    fn setup() -> Active {
       host::with(|h| h.user = Some(11));
+      run_state().account.set(Some(11));
       run_state().engine.set(Engine::Running);
       run_state().begin_tick();
       let mut active = item("quest", quest::Kind::Game);
@@ -516,7 +575,7 @@ mod play_tests {
             let active = setup();
             // An earlier write takes the current slot, so this one has to wait.
             reply(0, false, 200);
-            host::run(traffic::send_once(11, WriteMethod::Post, "/science", None, || true)).unwrap();
+            host::run(traffic::send_once(traffic::Lease::current().unwrap(), WriteMethod::Post, "/science", None, || true)).unwrap();
             host::with(|h| { h.events.clear(); h.sleep_held = true; });
             let mut beat = pin!(play_game(active, 1_000));
             assert!(host::poll(beat.as_mut()).is_pending());
@@ -545,9 +604,17 @@ mod play_tests {
          let active = setup();
          reply(120, true, 401);
          host::run(play_game(active, 1_000));
+         // The run halts, so nothing is left to count progress on.
+         assert!(run_state().queue(Vec::is_empty));
+   }
+   #[test]
+   fn a_denied_heartbeat_counts_no_progress() {
+         let active = setup();
+         reply(120, true, 403);
+         host::run(play_game(active, 1_000));
          assert_eq!(queued().progress, 0);
          assert!(!queued().completed);
-         assert!(queued().note.contains("401"));
+         assert!(queued().note.contains("403"), "{}", queued().note);
    }
    #[test]
    fn missing_application_never_sends_a_heartbeat() {
@@ -562,7 +629,7 @@ mod play_tests {
    fn task_selection_keeps_its_own_application_and_blocks_console_tasks() {
          let mut quest = quest::Quest {
             id: "quest".into(), name: "game".into(),
-            enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(),
+            enrolled: true, completed: false, claimed: false, orbs: quest::Orbs::default(), reward: None,
             tasks: vec![quest::Task { key: "PLAY_ON_DESKTOP".into(), target: 120,
                   app_id: Some("123".into()), kind: quest::Kind::Unsupported }],
             progress: Vec::new(), sealed: None, expires: None,

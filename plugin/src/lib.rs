@@ -13,7 +13,7 @@ use std::{
       Cell,
       RefCell,
    },
-   collections::BTreeMap,
+   collections::{BTreeMap, BTreeSet},
    future::Future,
    pin::Pin,
    task::Poll,
@@ -35,7 +35,6 @@ use host::{
       Value as CommandValue,
       ChoiceValue,
       declare_command,
-      Suggestion,
    },
    runtime::{
       current_user,
@@ -107,6 +106,7 @@ mod process;
 mod scan;
 mod scheduler;
 mod state;
+mod watch;
 #[cfg(test)]
 mod request_tests;
 
@@ -133,19 +133,47 @@ enum Hook {
    Window,
 }
 
+/// How long before its end an accepted quest is announced.
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum Reminder {
+   #[choice(value = "24", label = "24 hours")]
+   Day,
+   #[choice(value = "6", label = "6 hours")]
+   SixHours,
+   #[choice(value = "1", label = "1 hour")]
+   Hour,
+}
+
+impl Reminder {
+   const fn hours(self) -> u64 {
+      match self {
+         Self::Day => 24,
+         Self::SixHours => 6,
+         Self::Hour => 1,
+      }
+   }
+}
+
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
+      key = "viewOnly",
+      title = "View only",
+      description = "Only read the quest list: show progress, end times and rewards, and send no quest requests. Turn off to run quests, which can get your Quest access suspended. Then start again",
+      default = true
+   )]
+   view_only:           bool,
+   #[setting(
       key = "autoStart",
       title = "Start on load",
-      description = "Run the engine as soon as the plugin loads",
+      description = "Run quests as soon as the plugin loads. Stays off for an account whose quests Discord suspended. View only with Notify on starts by itself",
       default = false
    )]
    auto_start:          bool,
    #[setting(
       key = "autoEnroll",
       title = "Enroll quests",
-      description = "Accept quests before running them",
+      description = "Accept quests before running them. Automated questing can get your Quest access suspended. Does nothing in View only, or for an account whose quests Discord suspended",
       default = false
    )]
    auto_enroll:         bool,
@@ -193,7 +221,7 @@ struct Options {
    #[setting(
       key = "achievementBypass",
       title = "Achievement bypass",
-      description = "Use the OAuth and discordsays path for achievement quests that refuse heartbeats",
+      description = "WARNING: can get your Quest access suspended. When heartbeats cannot finish an activity achievement, authorize the quest's app on your account and report the achievement to its server. The app keeps that access until you remove it in Discord under User Settings, Authorized Apps",
       default = false
    )]
    achievement_bypass:  bool,
@@ -207,10 +235,32 @@ struct Options {
    #[setting(
       key = "notify",
       title = "Notify",
-      description = "Toast when a quest completes",
+      description = "Toast when a quest completes. In View only, also for new quests, waiting rewards and quests about to end, and the quest list is read when Discord starts",
       default = true
    )]
    notify:              bool,
+   #[setting(
+      key = "noticeOrbsOnly",
+      title = "Notices for Orb quests only",
+      description = "In View only, toast only for quests with an Orb reward. The panel still shows the others",
+      default = false
+   )]
+   notice_orbs_only:    bool,
+   #[setting(
+      key = "endReminder",
+      title = "End reminder",
+      description = "In View only, how long before its end an accepted quest gets a toast",
+      default = Reminder::Day
+   )]
+   reminder:            Reminder,
+}
+
+impl Options {
+   /// Whether the plugin may accept quests. A suspension ends that for good, and
+   /// view only accepts none.
+   fn enrolls(&self) -> bool {
+      self.auto_enroll && !watch::view_only() && !traffic::manual_only()
+   }
 }
 
 fn log(level: Level, text: &str) {
@@ -223,6 +273,10 @@ pub(crate) fn log_info(text: &str) {
 
 /// One pass of the run loop.
 async fn turn() {
+   notice_account();
+   if run_state().auto_start.get() && current_user().is_some() {
+      auto_start();
+   }
    if badge::present() {
       badge::tick().await;
    } else if running() {
@@ -232,12 +286,102 @@ async fn turn() {
    draw_panel();
 }
 
-fn on_account_switched(user: u64) {
-   if !run_state().account_switched(user) { return; }
-   let had_queue = !matches!(run_state().engine.get(), Engine::Stopped) || badge::present();
+/// The host can change accounts without calling back, so the loop and every
+/// command look before they touch anything an account owns. Returns whether
+/// another account ended a run. A missing account changes nothing.
+fn notice_account() -> bool {
+   current_user().is_some_and(on_account_switched)
+}
+
+/// The one path that hands the plugin to another account. Queue, pause filters,
+/// skipped signups, stream key, halt reason and badge run all go.
+fn on_account_switched(user: u64) -> bool {
+   if !run_state().account_switched(user) { return false; }
+   let ended = matches!(run_state().engine.get(), Engine::Running | Engine::Paused(_)) || badge::active();
    stop();
-   if had_queue {
+   if ended {
       alert("Phoenix Quests stopped", "The account changed. Restart Sunbird before starting again.");
+   }
+   ended
+}
+
+async fn dispatch_command(tag: Hook, arguments: Vec<Argument>) -> Outcome {
+   if tag != Hook::Command {
+      return Outcome::None;
+   }
+   let mut action = String::new();
+   let mut target = String::new();
+   let mut requested = None;
+   let mut hours = 1.0;
+   for argument in arguments {
+      match (argument.name.as_str(), argument.value) {
+         ("action", CommandValue::Text(text)) => action = text,
+         ("resume" | "quest", CommandValue::Text(text)) => target = text,
+         ("games", CommandValue::Integer(value)) => requested = Some(value),
+         ("hours", CommandValue::Number(value)) => hours = value,
+         ("hours", CommandValue::Integer(value)) => hours = value as f64,
+         _ => {},
+      }
+   }
+   match action.trim().to_lowercase().as_str() {
+      "start" => {
+         floating::close();
+         start();
+         Outcome::Reply(title())
+      },
+      "stop" => {
+         stop();
+         Outcome::Reply("Phoenix Quests stopped".to_owned())
+      },
+      "status" => {
+         floating::reopen();
+         draw_panel();
+         let balance = match quest::orb_balance().await {
+            Ok(balance) => format!("Orb balance: {balance}"),
+            Err(err) => format!("Orb balance unavailable: {err}"),
+         };
+         Outcome::Reply(format!("{}\n\n{balance}", status_text()))
+      },
+      "badge" => {
+         let Some(value) = requested else {
+            return Outcome::Reply("Badge needs a game count from 1 to 500".to_owned());
+         };
+         let duration_ms = (hours * badge::HOUR_MS as f64).round();
+         if !(0.0..=24.0).contains(&hours) || duration_ms < 1.0 {
+            return Outcome::Reply("Choose more than 0 and at most 24 hours per game".to_owned());
+         }
+         Outcome::Reply(match badge::requested_games(value) {
+            Ok(games) => start_badge(games, duration_ms as u64).await,
+            Err(error) => format!("Badge: {error}"),
+         })
+      },
+      "types" => Outcome::Reply(match quest_types().await {
+         Ok(summary) => summary,
+         Err(err) => format!("types: {err}"),
+      }),
+      "preview" => {
+         floating::reopen();
+         preview();
+         Outcome::Reply("Status card previewed for 15 seconds".to_owned())
+      },
+      "debug" => match quest::snapshot().await {
+         Ok(snapshot) => Outcome::Reply(format!(
+            "scanned {}, tasks {}, runnable {}, enrolled {}, claimed {}, orb {}",
+            snapshot.scanned,
+            snapshot.with_tasks,
+            snapshot.runnable,
+            snapshot.enrolled,
+            snapshot.claimed,
+            snapshot.orb_quests
+         )),
+         Err(err) => Outcome::Reply(format!("debug: {err}")),
+      },
+      "pause" => Outcome::Reply(pause_command(&target)),
+      "resume" => Outcome::Reply(resume_command(&target)),
+      _ => Outcome::Reply(
+         "usage: /orion or /phoenix start | stop | status | preview | types | debug | badge games:<1-500> [hours] | pause [quest] | resume [quest]"
+            .to_owned(),
+      ),
    }
 }
 
@@ -250,7 +394,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.6",
+   version: "0.3.7",
    min_sunbird: "2026.12.19.2012",
    author: "2geeky (Rust fork)",
    platform: "desktop",
@@ -265,6 +409,22 @@ impl Plugin for PhoenixQuests {
             value: ChoiceValue::Text(name.to_owned()),
          })
          .collect();
+      let games = CommandOption {
+         name:        "games".to_owned(),
+         description: "Badge only · number of games to report".to_owned(),
+         kind:        OptionKind::Integer,
+         min_value:   Some(1.0),
+         max_value:   Some(badge::MAX_REQUESTED_GAMES as f64),
+         ..Default::default()
+      };
+      let hours = CommandOption {
+         name:        "hours".to_owned(),
+         description: "Badge only · hours per game, up to 24 (default 1)".to_owned(),
+         kind:        OptionKind::Number,
+         min_value:   Some(0.0),
+         max_value:   Some(24.0),
+         ..Default::default()
+      };
       let shape = CommandShape::Options(vec![
          CommandOption {
             name:        "action".to_owned(),
@@ -276,21 +436,13 @@ impl Plugin for PhoenixQuests {
          },
          CommandOption {
             name:        "quest".to_owned(),
-            description: "Quest ID or name for pause and resume".to_owned(),
+            description: "Pause/resume only · quest ID or name".to_owned(),
             kind:        OptionKind::Text,
             required:    false,
-            autocomplete: true,
             ..Default::default()
          },
-         CommandOption {
-            name:        "games".to_owned(),
-            description: "Badge game count (1-500)".to_owned(),
-            kind:        OptionKind::Integer,
-            required:    false,
-            min_value:   Some(1.0),
-            max_value:   Some(badge::MAX_REQUESTED_GAMES as f64),
-            ..Default::default()
-         },
+         games,
+         hours,
       ]);
       let mut commands = Vec::new();
       for name in ["orion", "phoenix"] {
@@ -316,10 +468,7 @@ impl Plugin for PhoenixQuests {
             &format!("no status panel on this build: {}", err.name()),
          ),
       }
-      let options = Options::load();
-      if options.auto_start {
-         start();
-      }
+      auto_start();
       // All queue states share one deferred loop.
       defer(Hook::Tick.into(), 0);
       Ok(())
@@ -330,123 +479,13 @@ impl Plugin for PhoenixQuests {
          return;
       }
       loop {
-         sleep(1_000).await;
+         sleep(badge::tick_delay_ms()).await;
          turn().await;
       }
    }
 
    async fn command_with(tag: Hook, arguments: Vec<Argument>, _place: Place) -> Outcome {
-      if tag != Hook::Command {
-         return Outcome::None;
-      }
-      let mut action = String::new();
-      let mut target = String::new();
-      let mut requested = None;
-      for argument in arguments {
-         match (argument.name.as_str(), argument.value) {
-            ("action", CommandValue::Text(text)) => action = text,
-            ("resume" | "quest", CommandValue::Text(text)) => target = text,
-            ("games", CommandValue::Integer(value)) => requested = Some(value),
-            _ => {},
-         }
-      }
-      match action.trim().to_lowercase().as_str() {
-         "start" => {
-            start();
-            Outcome::Reply(title())
-         },
-         "stop" => {
-            stop();
-            Outcome::Reply("Phoenix Quests stopped".to_owned())
-         },
-         "status" => {
-            floating::reopen();
-            draw_panel();
-            Outcome::Reply(status_text())
-         },
-         "badge" => {
-            let Some(value) = requested else {
-               return Outcome::Reply("Badge needs a game count from 1 to 500".to_owned());
-            };
-            Outcome::Reply(match badge::requested_games(value) {
-               Ok(games) => start_badge(games).await,
-               Err(error) => format!("Badge: {error}"),
-            })
-         },
-         "types" => Outcome::Reply(match quest_types().await {
-            Ok(summary) => summary,
-            Err(err) => format!("types: {err}"),
-         }),
-         "preview" => {
-            PREVIEW_UNTIL.set(now() + 15_000);
-            floating::reopen();
-            draw_panel();
-            Outcome::Reply("Status card previewed for 15 seconds".to_owned())
-         },
-         "debug" => match quest::snapshot().await {
-            Ok(snapshot) => Outcome::Reply(format!(
-               "scanned {}, tasks {}, runnable {}, enrolled {}, claimed {}, orb {}\n{}",
-               snapshot.scanned,
-               snapshot.with_tasks,
-               snapshot.runnable,
-               snapshot.enrolled,
-               snapshot.claimed,
-               snapshot.orb_quests,
-               snapshot.sample.unwrap_or_else(|| "no sample".to_owned())
-            )),
-            Err(err) => Outcome::Reply(format!("debug: {err}")),
-         },
-         "pause" => {
-            if target.trim().is_empty() {
-               pause_queue();
-               return Outcome::Reply(title());
-            }
-            let needle = target.trim().to_owned();
-            run_state().paused_mut(|paused| paused.push(needle.clone()));
-            let stamp = pause_slot_stamp();
-            run_state().queue_mut(|active_list| {
-               for active in active_list {
-                  if !active.done
-                     && (active.id == needle
-                        || active
-                           .name
-                           .to_lowercase()
-                           .contains(&needle.to_lowercase()))
-                  {
-                     active.pause_slot(stamp);
-                  }
-               }
-            });
-            draw_panel();
-            Outcome::Reply(format!("Paused {}", target.trim()))
-         },
-         "resume" => {
-            if target.trim().is_empty() {
-               if matches!(run_state().engine.get(), Engine::Paused(_)) || badge::present() { start(); }
-               return Outcome::Reply(title());
-            }
-            run_state().paused_mut(|paused| {
-               paused.retain(|item| !target.to_lowercase().contains(&item.to_lowercase()));
-            });
-            draw_panel();
-            Outcome::Reply(format!("Resumed {}", target.trim()))
-         },
-         _ => Outcome::Reply(
-            "usage: /orion or /phoenix start | stop | status | preview | types | debug | badge games:<1-500> | pause [quest] | resume [quest]"
-               .to_owned(),
-         ),
-      }
-   }
-
-   async fn option_suggestions(
-      _tag: Hook,
-      invocation: Invocation,
-      option: String,
-      typed: String,
-      _place: Place,
-   ) -> Vec<Suggestion> {
-      let _ = (invocation, option, typed);
-      Vec::new()
+      dispatch_command(tag, arguments).await
    }
 
    async fn invoked(tag: Hook, invocation: Invocation, place: Place) -> Outcome {
@@ -472,11 +511,7 @@ impl Plugin for PhoenixQuests {
    /// The debug shell's `POST /plugins/phoenix-quests/press` reaches this; with
    /// `preview` it shows the card for 15 seconds without running a quest.
    async fn setting_pressed(key: String) {
-      if key != "preview" {
-         return;
-      }
-      PREVIEW_UNTIL.set(now() + 15_000);
-      draw_panel();
+      on_setting_pressed(&key);
    }
 }
 
@@ -499,16 +534,19 @@ mod fixtures {
          last_post: 1_000,
          video_suspended_at: None,
          failures: 0,
+         credited_at: None,
          done: false,
          completed: false,
+         unconfirmed: false,
+         bypass_tried: false,
          earlier: false,
          claimed: false,
          claim_attempted: false,
          orbs: Default::default(),
          sealed: None,
          expires: None,
-         bypass_tried: false,
          note: String::new(),
+         withheld: None,
       }
    }
 }

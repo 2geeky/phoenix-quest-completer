@@ -21,13 +21,15 @@ You need [Sunbird](https://github.com/sunbird-tools/sunbird) in your Discord des
 4. Type `/phoenix preview`. A panel appears for 15 seconds.
 5. Type `/phoenix start`.
 
-Automatic enrollment is off, so a first run works only on quests you already accepted.
+**View only** is on, so a first run only reads your quest list. See [first run](USAGE.md#first-run) before you turn it off.
 
 ## Update
 
 1. In your fork, select **Sync fork**, then **Update branch**.
 2. Build again with steps 3 to 6.
 3. Add the new file in Sunbird.
+
+An update from a version without **View only** turns it on. Quests do not progress until you turn it off. With **Notify** on, view only reads your quest list each time Discord starts.
 
 ## If something fails
 

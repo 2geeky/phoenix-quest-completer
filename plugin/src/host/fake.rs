@@ -26,6 +26,7 @@ pub struct State {
    pub banners: Vec<String>,
    /// The header and body of the open floating panel.
    pub float: Option<(ui::Node, ui::Node)>,
+   pub float_opens: Vec<ui::FloatingPanel>,
    /// A build without floating panels.
    pub float_refused: bool,
    pub events:  Vec<String>,
@@ -35,7 +36,7 @@ pub struct State {
    pub held: bool,
    /// Every request the plugin sent, with the clock time it left.
    pub requests: Vec<(u64, String)>,
-   /// Answers a call when `replies` is empty.
+   /// Answers a call when `replies` is empty. Status 0 is a transport failure.
    pub server: Option<fn(&str) -> (u16, String)>,
    /// Clock time a Discord read takes.
    pub read_ms: u64,
@@ -43,12 +44,15 @@ pub struct State {
    pub headers: Vec<Vec<(String, String)>>,
    /// While set, a sleep does not return.
    pub sleep_held: bool,
+   /// While set, every save fails.
+   pub storage_fails: bool,
 }
 
 impl Default for State {
    fn default() -> Self {
       Self {
-         settings: BTreeMap::new(),
+         // On by default in the plugin. Most tests are about running quests.
+         settings: [("viewOnly".to_owned(), settings::Value::Switch(false))].into(),
          // Not zero, which the plugin reads as "never".
          clock:   1_000,
          user:    None,
@@ -56,6 +60,7 @@ impl Default for State {
          toasts:  Vec::new(),
          banners: Vec::new(),
          float: None,
+         float_opens: Vec::new(),
          float_refused: false,
          events:  Vec::new(),
          replies: VecDeque::new(),
@@ -65,6 +70,7 @@ impl Default for State {
          read_ms: 0,
          headers: Vec::new(),
          sleep_held: false,
+         storage_fails: false,
       }
    }
 }
@@ -148,7 +154,7 @@ async fn reply(call: String) -> Option<(u16, String)> {
    // The server runs outside the borrow, so it can change the host while its
    // request is still in flight.
    let (queued, server) = with(|state| (state.replies.pop_front(), state.server));
-   queued.or_else(|| server.map(|server| server(&call)))
+   queued.or_else(|| server.map(|server| server(&call))).filter(|(status, _)| *status != 0)
 }
 
 pub mod discord {
@@ -297,7 +303,7 @@ pub mod ui {
 
    pub fn open_floating_panel(
       _title: &str,
-      _panel: FloatingPanel,
+      panel: FloatingPanel,
       root: &Node,
       header: Option<&Node>,
    ) -> Result<Mounted, UiError> {
@@ -305,6 +311,7 @@ pub mod ui {
          if state.float_refused {
             return Err(UiError::NotFoundInThisBuild);
          }
+         state.float_opens.push(panel);
          state.float = header.map(|header| (header.clone(), root.clone()));
          Ok(Mounted)
       })
@@ -363,8 +370,13 @@ pub mod storage {
    }
 
    pub fn set(key: &str, json: &str) -> Result<(), StorageError> {
-      with(|state| state.storage.insert(key.to_owned(), json.to_owned()));
-      Ok(())
+      with(|state| {
+         if state.storage_fails {
+            return Err(StorageError::Disk);
+         }
+         state.storage.insert(key.to_owned(), json.to_owned());
+         Ok(())
+      })
    }
 }
 

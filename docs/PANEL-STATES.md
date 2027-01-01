@@ -9,7 +9,7 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 
 ## Window behaviour
 
-- The panel opens collapsed to its header. Drag the header to move it.
+- The panel opens expanded. Drag the header to move it.
 - Collapsed, it shows the state, the finished count out of the total, the failed
   count, the time left, the Orbs, and a pause (`‖`) button, or a stop (`■`) and
   a resume (`▶`) button while paused. Expanded, it adds the rows and the progress
@@ -22,10 +22,12 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
 - The panel is as wide as its widest row, so nothing runs past the card. Near
   the right edge of the window a wide panel can reach past that edge.
 - The host does not tell the plugin where the panel is or whether it is
-  collapsed. Both last while the panel is open. A new panel opens collapsed in
-  the bottom right of a window about 1430 by 1000 points, for example after
-  `stop`, a reload or a restart. A plugin cannot read the window size.
-- `×` closes the panel and leaves the run alone. A toast names
+  collapsed. Updates preserve both settings. The `start` action restores the
+  expanded panel at its initial position, near the center of a 1430 × 1000
+  window. The plugin cannot read the window size to adjust that position.
+- `×` stops quest and badge work, also while paused, and closes the panel. A
+  toast names `/phoenix start`.
+- In view only, or once a run is over, `×` only closes the panel. A toast names
   `/phoenix status`, which opens the panel again. `start`, `resume` and
   `preview` open it too.
 
@@ -42,6 +44,20 @@ Paused:
 The expanded panel shows one row per occupied slot. Game rows appear before
 video rows. The progress count covers only this run.
 
+### View only
+
+The header shows `view only`, `scanning…` before the first read, `retrying`
+after a failed read, or `paused`. There is no progress bar and no estimate. The
+body starts with the counts, then shows at most five quests: waiting rewards
+first, then accepted quests, then new ones.
+
+```text
+1 rewards · 1 accepted · 1 new
+reward · Trailer
+50% · Werewolf · 9h 49m
+new · Trailer 2
+```
+
 ### Other header states
 
 | State | Header text | Header icons | Body buttons |
@@ -51,15 +67,30 @@ video rows. The progress count covers only this run.
 | Empty queue | `no quests` | pause | none |
 | Last scan failed | `retrying  · 0/9` | pause | none |
 | Paused | `paused  · 3/9 · 700 left 🔮` | stop, resume | none |
+| All rows settled, end not yet confirmed | `confirming  · 9/9` | pause | none |
+| Only quests held by a pause filter are left, queued or still to enroll | `waiting` | pause | none |
+| Signups held with nothing else to run | `blocked` | pause | none |
+| Account suspended from quests | `blocked` | none | none |
+| Rate limit with no reachable end | `blocked` | none | none |
 | All done | `completed  · 9/9` | none | none |
 | Ended with failures | `queue ended  · 8/9 · 1 failed` | none | none |
+
+A failed or rate-limited scan holds claims and quest work. After 5 failed reads in a row, or a
+401 from Discord, the run stops and `/orion status` shows the reason.
 
 `/orion preview` opens the panel for 15 seconds. It does not scan or send
 progress. Pause preserves the queue and the run
 count. `stop` clears the queue. The next run counts from zero.
 
+`completed` appears only after the run has ended with no failed quest and none waiting for confirmation.
+
+A quest whose ID, end, completion or claim time cannot be read is not added, and
+nothing is written for it. A row already queued stays and is listed under
+`WITHHELD` with the reason, as is a quest listed more than once.
+
 Automatic reward claiming is one attempt per quest. A CAPTCHA or claim error
-does not keep the queue scanning. Full failure notes remain in `/orion status`.
+does not keep the queue scanning. The reason stays next to the completed quest in
+`/orion status` until a claim is confirmed.
 
 ## Docked card fallback
 
@@ -94,6 +125,12 @@ UNSUPPORTED
 Console Quest
   Requires Xbox · PLAY_ON_XBOX
 ```
+
+In view only the title is `Phoenix Quests · View only` and the sections are
+`REWARD WAITING`, `ACCEPTED` and `NOT ACCEPTED`.
+
+Every status reply ends with the Orb balance, or with the reason why it could
+not be read.
 
 The status command uses full quest names. The panel uses short rows because
 the host controls the available width.

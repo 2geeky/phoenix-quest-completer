@@ -36,8 +36,15 @@ pub(crate) struct Active {
    pub(crate) last_post:   u64,
    pub(crate) video_suspended_at: Option<u64>,
    pub(crate) failures:    u32,
+   /// When Discord last credited this quest in the run.
+   pub(crate) credited_at: Option<u64>,
    pub(crate) done:        bool,
    pub(crate) completed:   bool,
+   /// The final write is out and no scan has reported the completion: the
+   /// task is done, but neither completed nor failed.
+   pub(crate) unconfirmed: bool,
+   /// Whether this run already authorized the quest's application, or tried to.
+   pub(crate) bypass_tried: bool,
    /// Completed before this run first saw it: claimable, but not this run's work.
    pub(crate) earlier:     bool,
    pub(crate) claimed:     bool,
@@ -46,14 +53,41 @@ pub(crate) struct Active {
    pub(crate) orbs:        quest::Orbs,
    pub(crate) sealed:      Option<String>,
    pub(crate) expires:     Option<u64>,
-   pub(crate) bypass_tried: bool,
    pub(crate) note:        String,
+   /// Why the latest accepted list allows no write for this row.
+   pub(crate) withheld:    Option<&'static str>,
 }
 
 impl Active {
    pub(crate) fn video_timestamp(&self, stamp: u64) -> f64 {
       (self.progress as f64 + (stamp.saturating_sub(self.last_post) as f64) / 1000.0)
          .min(self.target as f64)
+   }
+
+   /// Takes Discord's credit. A video counts on from it only when it is above
+   /// the position already reached, so its timestamps never go back.
+   pub(crate) fn credit(&mut self, value: i64, stamp: u64) {
+      if value <= self.progress { return; }
+      if self.kind == quest::Kind::Video {
+         let at = self.video_suspended_at.unwrap_or(stamp);
+         let position = self.progress.saturating_mul(1_000)
+            .saturating_add_unsigned(at.saturating_sub(self.last_post));
+         let ahead = position.saturating_sub(value.saturating_mul(1_000)).max(0).unsigned_abs();
+         self.last_post = at.saturating_sub(ahead);
+      } else {
+         self.last_post = stamp;
+      }
+      self.progress = value;
+      self.credited_at = Some(stamp);
+   }
+
+   /// What holds the lane slot: the game for desktop play, so quests of one game
+   /// share a session, and the quest itself for everything else.
+   pub(crate) fn session(&self) -> &str {
+      match &self.app_id {
+         Some(app) if self.kind == quest::Kind::Game => app,
+         _ => &self.id,
+      }
    }
 
    pub(crate) fn start_slot(&mut self, stamp: u64) {
@@ -74,22 +108,80 @@ impl Active {
       self.opened = false;
    }
 
+   /// Records Discord's own report that the quest is completed.
+   pub(crate) fn confirm(&mut self) {
+      if !self.completed && !is_unsupported(self.kind) {
+         self.note = if self.claim_attempted && !self.claimed {
+            "a claim was already sent for this quest and is not repeated"
+         } else {
+            "completed"
+         }.to_owned();
+      }
+      self.done = true;
+      self.completed = true;
+      self.unconfirmed = false;
+   }
+
+   /// Whether both rows ask for the same work. A name or a reward can change,
+   /// these cannot.
+   pub(crate) fn same_task(&self, other: &Self) -> bool {
+      self.id == other.id && self.key == other.key && self.kind == other.kind
+         && self.target == other.target && self.app_id == other.app_id
+   }
+
+   /// Whether a write may be made for this row: the latest list, the pause
+   /// filters and the settings all still allow it.
+   pub(crate) fn eligible(&self) -> bool {
+      self.withheld.is_none() && !paused(&self.id, &self.name)
+         && !(Options::load().orb_quests_only && !self.orbs.any())
+   }
+
+   /// Whether task progress may be sent for this row.
+   pub(crate) fn workable(&self, stamp: u64) -> bool {
+      !self.done && !is_unsupported(self.kind) && !expired(self, stamp) && self.eligible()
+   }
+
    pub(crate) fn preserve_slot_state(&mut self, current: &Self) {
+      if !self.same_task(current) { return; }
       self.started = current.started;
       self.opened = current.opened;
+      self.bypass_tried = current.bypass_tried;
       self.video_suspended_at = current.video_suspended_at;
-      if current.video_suspended_at.is_some() { self.last_post = current.last_post; }
+      // The video anchor is the queue's; this row only adds the scan's credit.
+      let credit = self.progress;
+      self.progress = current.progress;
+      self.last_post = current.last_post;
+      self.credit(credit, now());
    }
+}
+
+/// What the last accepted scan left open, so the run cannot end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Held {
+   #[default]
+   Nothing,
+   /// A signup waits out its cooldown.
+   Signup,
+   /// An unclaimed quest matches a pause filter.
+   Filter,
 }
 
 /// Everything one queue run owns. Each thread of the plugin, and each test, has
 /// one. Borrows end inside the accessors, so none can be held across an await.
 #[derive(Default)]
 pub(crate) struct RunState {
+   pub(crate) held:         Cell<Held>,
+   /// `autoStart` is on and still waits for the first signed-in user.
+   pub(crate) auto_start:   Cell<bool>,
+   /// The run whose stream key lookup is in flight.
+   pub(crate) walking:      Cell<Option<u64>>,
+   /// The last confirmed account. It owns everything here that an account set.
    pub(crate) account:      Cell<Option<u64>>,
    pub(crate) engine:       Cell<Engine>,
    /// Counts the pauses and stops.
    generation:              Cell<u64>,
+   /// Counts the stops and new runs, not the pauses.
+   run:                     Cell<u64>,
    /// The generation of the last tick. Only the engine loop can begin a tick, so
    /// a quick resume never reactivates a request left over from the previous one.
    ticking:                 Cell<u64>,
@@ -97,10 +189,28 @@ pub(crate) struct RunState {
    /// Name or ID filters of the quests the user paused.
    paused:                  RefCell<Vec<String>>,
    skipped:                 RefCell<Vec<String>>,
-   stream_key:              RefCell<Option<Result<String, String>>>,
+   /// Unfinished rows that left the queue in this run, so that one that returns
+   /// goes on from where it was.
+   departed:                RefCell<Vec<Active>>,
+   stream_key:              RefCell<Option<Result<String, quest::ReadError>>>,
    pub(crate) scan:         Cell<Scan>,
+   /// Quest list reads that failed in a row. A rate limit is not one.
+   pub(crate) scan_failures: Cell<u32>,
+   /// The last list read was not accepted, so claims and jobs wait. Unlike
+   /// `scan`, a pause or the next read leaves it alone.
+   pub(crate) list_rejected: Cell<bool>,
+   /// Why Discord ended the last run, for the status command.
+   /// Why this run signs up no more quests.
+   pub(crate) signups_stopped: Cell<Option<&'static str>>,
+   pub(crate) halted:       Cell<Option<&'static str>>,
    pub(crate) last_scan:    Cell<u64>,
    pub(crate) initial_starts: Cell<[(usize, u64); 2]>,
+   /// This run only reads the quest list.
+   pub(crate) watching:     Cell<bool>,
+   /// The quests a view-only run last read.
+   pub(crate) watched:      RefCell<Vec<quest::Quest>>,
+   /// What a view-only run has already announced, by quest id.
+   pub(crate) told:         RefCell<Vec<(String, watch::Notice)>>,
 }
 
 thread_local! {
@@ -144,21 +254,49 @@ impl RunState {
       self.skipped.borrow_mut().push(id);
    }
 
+   /// Keeps a row that the list no longer allows, as one released from its slot.
+   pub(crate) fn depart(&self, mut row: Active, stamp: u64) {
+      row.pause_slot(stamp);
+      let mut departed = self.departed.borrow_mut();
+      departed.retain(|kept| kept.id != row.id);
+      departed.push(row);
+   }
+
+   /// What the run knew of a quest when it left the queue.
+   pub(crate) fn recall(&self, id: &str) -> Option<Active> {
+      let mut departed = self.departed.borrow_mut();
+      let at = departed.iter().position(|kept| kept.id == id)?;
+      Some(departed.remove(at))
+   }
+
    pub(crate) fn set_skipped(&self, ids: Vec<String>) {
       self.skipped.replace(ids);
    }
 
    /// The key, or the finding that there is no channel to build one from.
-   pub(crate) fn stream_key(&self) -> Option<Result<String, String>> {
+   pub(crate) fn stream_key(&self) -> Option<Result<String, quest::ReadError>> {
       self.stream_key.borrow().clone()
    }
 
-   pub(crate) fn set_stream_key(&self, key: Option<Result<String, String>>) {
+   pub(crate) fn set_stream_key(&self, key: Option<Result<String, quest::ReadError>>) {
       self.stream_key.replace(key);
    }
 
+   pub(crate) fn run(&self) -> u64 {
+      self.run.get()
+   }
+
+   /// Whether the current tick may still send.
    pub(crate) fn tick_active(&self) -> bool {
-      self.engine.get() == Engine::Running && self.ticking.get() == self.generation.get()
+      current_user().is_some() && self.tick_current()
+   }
+
+   /// Whether the current tick may still record an answer. A missing account
+   /// keeps the run, so only another account stops this.
+   pub(crate) fn tick_current(&self) -> bool {
+      self.engine.get() == Engine::Running
+         && self.ticking.get() == self.generation.get()
+         && self.account.get().is_some_and(|owner| current_user().is_none_or(|user| user == owner))
    }
 
    pub(crate) fn begin_tick(&self) {
@@ -177,9 +315,22 @@ impl RunState {
          },
          // A new run starts from the server's current uncompleted quests.
          // Terminal entries from the previous run must not inflate its count.
-         Engine::Finished => self.set_queue(Vec::new()),
+         // Neither does what else it learnt: skipped signups and the stream key.
+         // Pause filters are the user's and stay.
+         Engine::Finished => {
+            self.set_queue(Vec::new());
+            self.set_skipped(Vec::new());
+            self.departed.borrow_mut().clear();
+            self.set_stream_key(None);
+         },
          Engine::Stopped => {},
       }
+      self.run.set(self.run.get() + 1);
+      self.scan_failures.set(0);
+      self.list_rejected.set(false);
+      self.halted.set(None);
+      self.signups_stopped.set(None);
+      self.held.set(Held::Nothing);
       self.initial_starts.set([(0, 0); 2]);
       self.last_scan.set(0);
       Some(true)
@@ -207,7 +358,10 @@ impl RunState {
       if self.engine.get() != Engine::Running { return false; }
       self.engine.set(Engine::Paused(stamp));
       self.generation.set(self.generation.get() + 1);
-      self.scan.set(Scan::Idle);
+      // A read in flight is abandoned; an earlier failure still stands.
+      if matches!(self.scan.get(), Scan::Busy) {
+         self.scan.set(if self.list_rejected.get() { Scan::Failed } else { Scan::Idle });
+      }
       true
    }
 
@@ -215,13 +369,23 @@ impl RunState {
    pub(crate) fn stop(&self) {
       self.engine.set(Engine::Stopped);
       self.generation.set(self.generation.get() + 1);
+      self.run.set(self.run.get() + 1);
       self.set_queue(Vec::new());
       self.set_paused(Vec::new());
       self.set_skipped(Vec::new());
+      self.departed.borrow_mut().clear();
       self.set_stream_key(None);
       self.scan.set(Scan::Idle);
+      self.held.set(Held::Nothing);
+      self.scan_failures.set(0);
+      self.list_rejected.set(false);
+      self.halted.set(None);
+      self.signups_stopped.set(None);
       self.last_scan.set(0);
       self.initial_starts.set([(0, 0); 2]);
+      self.watching.set(false);
+      self.watched.take();
+      self.told.take();
    }
 
    /// Records the account. Returns whether it replaced a different one; a
@@ -261,7 +425,8 @@ pub(crate) fn skipped(id: &str) -> bool {
 
 /// The card only counts failures, so the reason goes to a banner and the log.
 fn report_failure(name: &str, note: &str) {
-   log(Level::Warn, &format!("{name} failed: {note}"));
+   // Logs name no quest.
+   log(Level::Warn, &format!("a quest failed: {note}"));
    alert(&format!("{name} failed"), note);
 }
 
@@ -288,7 +453,7 @@ pub(crate) fn store(active: Active) {
 }
 
 pub(crate) fn done(id: &str, note: &str, completed: bool) {
-   if !tick_active() { return; }
+   if !run_state().tick_current() { return; }
    let mut newly_failed = false;
    let mut failed_name = String::new();
    run_state().queue_mut(|active_list| {

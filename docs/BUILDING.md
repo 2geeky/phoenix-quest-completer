@@ -87,8 +87,7 @@ The first command needs the same clean host checkout as a build, but not Binarye
 | Desktop play, `play_tests` | Opening heartbeat, request shape, task application selection, queued-request cancellation, stale-account responses, server-confirmed completion, and failure handling. |
 | `traffic` | Write pacing and rate limit cooldowns. |
 | `quest` | No quest requests after Discord restricts the account, including queued writes. |
-| `achievement` | Achievement request handling. |
-| `request_tests` | Request sequences against a scripted fake server: video enrollment, progress and claim, heartbeats, the achievement grant chain, rate limits, and dropped writes after pause, stop or an account switch. |
+| `request_tests` | Request sequences against a scripted fake server: video enrollment, progress and claim, heartbeats, the achievement bypass, off and on, failed and unauthorized reads, rate limits, view only and its notices, shared game sessions, the Orb balance, and dropped writes after pause, stop or an account switch. |
 | Build tool | Rejection of a wrong revision, a modified host checkout and a missing Binaryen. |
 
 The native tests do not load the Wasm component. The fake host parses JSON with `serde_json`, not with the host's parser. The fake server returns scripted responses, so the tests do not show how Discord answers these requests.

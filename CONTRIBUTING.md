@@ -10,7 +10,7 @@ Read the [architecture](docs/ARCHITECTURE.md) before changing task selection, sc
 2. Follow the existing Rust structure. Avoid unrelated formatting changes.
 3. Add a small regression test when behavior changes. Use synthetic data and the fake host.
 4. Run the tests. Build the complete Wasm component when plugin code or packaging changes.
-5. Update the documentation for changed commands, settings, host requirements, or limitations.
+5. Update the documentation for changed commands, settings, host requirements, or limitations. Add user-visible changes to the [changelog](CHANGELOG.md).
 6. Open a pull request. Explain the problem, resulting behavior, checks run, and untested paths.
 
 A native test with stubs is not a full Wasm or client test. State which layer each check covers. For live checks, name the operating system and public client build. Do not include personal account details.
