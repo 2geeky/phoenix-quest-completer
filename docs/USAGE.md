@@ -24,7 +24,6 @@ Choose `action` first. The command picker shows all fields even when the selecte
 
 | Command | Effect |
 | --- | --- |
-| `/badge games:100 hours:1` | Reports 100 game sessions. You can also use the `badge` action in `/phoenix` or `/orion`. |
 | `/phoenix start` | Starts the engine. A later tick reads the quest list and, with **View only** off, processes eligible quests. |
 | `/phoenix pause` | Suspends the whole queue. |
 | `/phoenix resume` | Continues a paused queue or badge run. Otherwise starts nothing and replies `Nothing is paused`. |
@@ -33,7 +32,7 @@ Choose `action` first. The command picker shows all fields even when the selecte
 | `/phoenix preview` | Shows the status panel for 15 seconds. Does not start quest work. |
 | `/phoenix types` | Fetches quests and groups recognized unsupported task keys. Does not enroll quests. |
 | `/phoenix debug` | Fetches a read-only summary. |
-| `/phoenix badge games:<n>` | Starts a badge run for 1-500 games. See [badge run](#badge-run). |
+| `/phoenix badge games:<n> hours:<n>` | Starts a badge run for 1-500 games. `hours` is optional. See [Game Variety](#game-variety). |
 | `/phoenix pause <quest>` | Adds an exact quest ID or a case-insensitive name fragment to the pause filters. Releases matching lane slots. A repeated filter, ignoring case, is added once. |
 | `/phoenix resume <quest>` | Removes pause filters contained in the supplied text, ignoring case. Use the same filter text used for pause. Replies `No pause filter matches` when nothing was removed. |
 
@@ -59,7 +58,7 @@ Turning the setting on during a run clears the queue and stops quest writes that
 
 ## Game Variety
 
-Stop or close the current run first. Run `/badge games:100` to report one hour for each of 100 games. Choose 1 to 500 games. The optional `hours` value must be positive and cannot exceed 24. Use `hours:0.5` for 30 minutes per game. If another plugin owns `/badge`, use `/phoenix badge games:100`.
+Stop or close the current run first. Run `/phoenix badge games:100` to report one hour for each of 100 games. Choose 1 to 500 games. The optional `hours` value must be positive and cannot exceed 24. Use `hours:0.5` for 30 minutes per game.
 
 The plugin does the following:
 

@@ -3283,11 +3283,11 @@ fn a_rate_limited_terminal_heartbeat_is_sent_again_after_the_limit() {
 }
 
 #[test]
-fn badge_shortcut_and_both_action_aliases_use_the_same_sessions() {
-   for (tag, hours, duration) in [
-      (Hook::Badge, None, 3_600_000),
-      (Hook::Command, Some(0.5), 1_800_000),
-      (Hook::Badge, Some(24.0), 86_400_000),
+fn the_badge_action_reports_the_chosen_hours() {
+   for (hours, duration) in [
+      (None, 3_600_000),
+      (Some(0.5), 1_800_000),
+      (Some(24.0), 86_400_000),
    ] {
       host::with(|h| {
          h.user = Some(7);
@@ -3300,14 +3300,14 @@ fn badge_shortcut_and_both_action_aliases_use_the_same_sessions() {
             (204, String::new()),
          ]);
       });
-      let mut args = vec![Argument { name: "games".into(), value: CommandValue::Integer(1) }];
-      if tag == Hook::Command {
-         args.push(Argument { name: "action".into(), value: CommandValue::Text("badge".into()) });
-      }
+      let mut args = vec![
+         Argument { name: "action".into(), value: CommandValue::Text("badge".into()) },
+         Argument { name: "games".into(), value: CommandValue::Integer(1) },
+      ];
       if let Some(hours) = hours {
          args.push(Argument { name: "hours".into(), value: CommandValue::Number(hours) });
       }
-      assert!(matches!(host::run(dispatch_command(tag, args)), Outcome::Reply(text) if text.contains("started")));
+      assert!(matches!(host::run(dispatch_command(Hook::Command, args)), Outcome::Reply(text) if text.contains("started")));
       host::run(turn());
       let calls = sent();
       assert_eq!(calls.len(), 4);
@@ -3324,10 +3324,11 @@ fn badge_shortcut_and_both_action_aliases_use_the_same_sessions() {
 fn invalid_hours_start_no_requests() {
    for value in [0.0, -0.5, 24.01, f64::NAN] {
       let args = vec![
+         Argument { name: "action".into(), value: CommandValue::Text("badge".into()) },
          Argument { name: "games".into(), value: CommandValue::Integer(10) },
          Argument { name: "hours".into(), value: CommandValue::Number(value) },
       ];
-      assert!(matches!(host::run(dispatch_command(Hook::Badge, args)), Outcome::Reply(text) if text.contains("hours")));
+      assert!(matches!(host::run(dispatch_command(Hook::Command, args)), Outcome::Reply(text) if text.contains("hours")));
    }
    assert!(sent().is_empty());
 }

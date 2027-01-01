@@ -130,7 +130,6 @@ enum Hook {
    Close,
    /// The floating panel and its plain nodes.
    Window,
-   Badge,
 }
 
 /// How long before its end an accepted quest is announced.
@@ -299,16 +298,16 @@ fn on_account_switched(user: u64) -> bool {
 }
 
 async fn dispatch_command(tag: Hook, arguments: Vec<Argument>) -> Outcome {
-   if !matches!(tag, Hook::Command | Hook::Badge) {
+   if tag != Hook::Command {
       return Outcome::None;
    }
-   let mut action = if tag == Hook::Badge { "badge".to_owned() } else { String::new() };
+   let mut action = String::new();
    let mut target = String::new();
    let mut requested = None;
    let mut hours = 1.0;
    for argument in arguments {
       match (argument.name.as_str(), argument.value) {
-         ("action", CommandValue::Text(text)) if tag == Hook::Command => action = text,
+         ("action", CommandValue::Text(text)) => action = text,
          ("resume" | "quest", CommandValue::Text(text)) => target = text,
          ("games", CommandValue::Integer(value)) => requested = Some(value),
          ("hours", CommandValue::Number(value)) => hours = value,
@@ -404,7 +403,7 @@ impl Plugin for PhoenixQuests {
          .collect();
       let games = CommandOption {
          name:        "games".to_owned(),
-         description: "Number of games to report".to_owned(),
+         description: "Badge only · number of games to report".to_owned(),
          kind:        OptionKind::Integer,
          min_value:   Some(1.0),
          max_value:   Some(badge::MAX_REQUESTED_GAMES as f64),
@@ -412,7 +411,7 @@ impl Plugin for PhoenixQuests {
       };
       let hours = CommandOption {
          name:        "hours".to_owned(),
-         description: "Hours per game, up to 24 (default 1)".to_owned(),
+         description: "Badge only · hours per game, up to 24 (default 1)".to_owned(),
          kind:        OptionKind::Number,
          min_value:   Some(0.0),
          max_value:   Some(24.0),
@@ -434,14 +433,8 @@ impl Plugin for PhoenixQuests {
             required:    false,
             ..Default::default()
          },
-         CommandOption {
-            description: format!("Badge only · {}", games.description.to_lowercase()),
-            ..games.clone()
-         },
-         CommandOption {
-            description: format!("Badge only · {}", hours.description.to_lowercase()),
-            ..hours.clone()
-         },
+         games,
+         hours,
       ]);
       let mut commands = Vec::new();
       for name in ["orion", "phoenix"] {
@@ -455,16 +448,6 @@ impl Plugin for PhoenixQuests {
             )
             .map_err(|err| format!("{err:?}"))?,
          );
-      }
-      let badge_shape = CommandShape::Options(vec![CommandOption { required: true, ..games }, hours]);
-      match declare_command(
-         Hook::Badge.into(), "badge", "Report game sessions for Game Variety", None, &badge_shape,
-      ) {
-         Ok(command) => commands.push(command),
-         Err(sunbird::plugin::commands::DeclareError::Taken) => {
-            log(Level::Warn, "/badge is taken. Use /phoenix badge.");
-         },
-         Err(error) => return Err(format!("{error:?}")),
       }
       COMMAND.set(Some(commands));
       match add_user_panel(None) {

@@ -40,7 +40,7 @@ Closing the panel keeps the queue running. Use `/phoenix status` to reopen it. T
 | Clear the queue and pause filters | `/phoenix stop` | None |
 | Report Game Variety sessions | `/phoenix badge games:10` | `games` is required for this action. `hours` defaults to 1 per game. |
 
-Stop the quest queue before using [Game Variety](docs/USAGE.md#game-variety). The shortcut `/badge` accepts the same game count and duration. A completed report means Discord acknowledged the batches. It does not confirm a badge award.
+Stop the quest queue before using [Game Variety](docs/USAGE.md#game-variety). A completed report means Discord acknowledged the batches. It does not confirm a badge award.
 
 Game Variety is not a quest command. It reads your account's analytics token from Discord, downloads Discord's public game catalog, and posts synthetic game launch and play events to Discord's `/science` analytics endpoint.
 

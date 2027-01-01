@@ -2,7 +2,7 @@
 
 Phoenix Quests is a Rust WebAssembly component hosted by Sunbird Desktop. It uses Sunbird for authenticated Discord requests, generic HTTP, JSON, storage, timers, settings, commands, and UI.
 
-The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion`, `/phoenix` and `/badge` commands, and the settings and panel handlers.
+The plugin has no standalone executable or backend service. It does not ask users to paste a Discord token. Public entry points are lifecycle callbacks, the local `/orion` and `/phoenix` commands, and the settings and panel handlers.
 
 ## System boundaries
 
@@ -41,7 +41,7 @@ The SDK is the plugin crate's only direct dependency. The host defines the impor
 
 ## Lifecycle and state
 
-Initialization declares `/orion`, `/phoenix` and `/badge`, attempts to create the docked card, reads settings, and schedules a deferred callback. With auto-start on, or in view only with notices on, the engine starts at load if the host already reports an account. Otherwise it waits for the first account and starts once. A Start or Stop before then ends the wait. The settings are read again when the wait ends, so a wait for view only never starts quests.
+Initialization declares `/orion` and `/phoenix`, attempts to create the docked card, reads settings, and schedules a deferred callback. With auto-start on, or in view only with notices on, the engine starts at load if the host already reports an account. Otherwise it waits for the first account and starts once. A Start or Stop before then ends the wait. The settings are read again when the wait ends, so a wait for view only never starts quests.
 
 The callback normally waits one second between turns. During a Game Variety run it processes one batch per turn and waits 300 ms between batches. It scans when due, attempts configured reward claims, processes ready quests, and redraws the panel. Start, Pause, Resume and Stop change state. They do not create new loop instances. Reload the plugin if the deferred loop traps.
 
