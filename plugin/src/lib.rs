@@ -340,7 +340,7 @@ struct PhoenixQuests;
    settings: Options,
    grants: [discord_write, http, gateway],
    description: "Desktop play, video and activity quest progress (OrionQuests fork)",
-   version: "0.3.6",
+   version: "0.3.7",
    min_sunbird: "2026.12.19.2012",
    author: "2geeky (Rust fork)",
    platform: "desktop",
