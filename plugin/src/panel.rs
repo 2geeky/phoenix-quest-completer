@@ -138,6 +138,21 @@ pub(crate) fn remaining(active: &Active, stamp: u64) -> Option<u64> {
    }
 }
 
+/// What an activity achievement counts for in the queue's total. It has no timer
+/// of its own, and takes one credited heartbeat and a closing one.
+const ACHIEVEMENT_SECONDS: u64 = 60;
+
+/// The share of one quest in the queue's total. Unlike `remaining`, it always has
+/// an answer, so a retry or a pending confirmation does not hide the total.
+fn share(active: &Active, stamp: u64) -> u64 {
+   let wait = active.next_due.saturating_sub(stamp).div_ceil(1_000);
+   if active.kind == quest::Kind::Achievement {
+      return wait.max(ACHIEVEMENT_SECONDS);
+   }
+   let left = active.target.saturating_sub(active.progress.max(0)).max(0);
+   left.unsigned_abs().max(wait)
+}
+
 pub(crate) fn estimate(seconds: u64) -> String {
    let minutes = seconds.div_ceil(60);
    match seconds {
@@ -160,24 +175,23 @@ impl Lane<'_> {
    }
 
    /// Quests of one game count one after another, which is the longest they take.
-   pub(crate) fn duration(&self, limit: usize, stamp: u64) -> Option<u64> {
-      if self.sessions() > limit {
-         return None;
-      }
+   pub(crate) fn duration(&self, limit: usize, stamp: u64) -> u64 {
+      // A lowered limit does not take the slots of quests that already run.
+      let limit = limit.max(self.sessions());
       let mut slots = vec![0u64; limit];
       let mut places: BTreeMap<&str, usize> = BTreeMap::new();
       // Reserve held slots first, even when waiting entries come first in the queue.
       for active in &self.held {
          let next = places.len();
          let slot = *places.entry(active.session()).or_insert(next);
-         slots[slot] = slots[slot].checked_add(remaining(active, stamp)?)?;
+         slots[slot] = slots[slot].saturating_add(share(active, stamp));
       }
       for active in &self.waiting {
-         let shortest = (0..limit).min_by_key(|slot| slots[*slot])?;
+         let shortest = (0..limit).min_by_key(|slot| slots[*slot]).unwrap_or_default();
          let slot = *places.entry(active.session()).or_insert(shortest);
-         slots[slot] = slots[slot].checked_add(remaining(active, stamp)?)?;
+         slots[slot] = slots[slot].saturating_add(share(active, stamp));
       }
-      slots.into_iter().max()
+      slots.into_iter().max().unwrap_or_default()
    }
 }
 
@@ -294,6 +308,16 @@ impl<'a> Queue<'a> {
       (left, left + self.completed.len() + self.failed.len() + self.unconfirmed.len())
    }
 
+   /// The time until both lanes are empty, while a run has work in one. Quests
+   /// that are paused one by one or withheld do not count.
+   fn eta(&self, stamp: u64) -> Option<String> {
+      let work = [&self.video, &self.game].iter().any(|lane| lane.held.len() + lane.waiting.len() > 0);
+      (running() && work).then(|| {
+         let video = self.video.duration(self.video_limit, stamp);
+         estimate(video.max(self.game.duration(self.game_limit, stamp)))
+      })
+   }
+
    pub(crate) fn append_orbs(&self, line: &mut String) {
       if self.orbs > 0 {
          line.push_str(&format!(" · 🔮 {} left", self.orbs));
@@ -319,11 +343,8 @@ impl<'a> Queue<'a> {
       } else {
          format!("{left} left")
       };
-      if running() && left > 0 && self.paused.is_empty()
-         && let Some(video) = self.video.duration(self.video_limit, stamp)
-         && let Some(game) = self.game.duration(self.game_limit, stamp)
-      {
-         line.push_str(&format!(" · {}", estimate(video.max(game))));
+      if let Some(eta) = self.eta(stamp) {
+         line.push_str(&format!(" · {eta}"));
       }
       if panel && running() {
          line.push_str(&format!(" · {}", scan_line(stamp)));
@@ -390,11 +411,7 @@ pub(crate) fn queue_panel(active_list: &[Active], expanded: bool) -> Panel {
       Engine::Running => "running",
    }.to_owned();
    let word = title.clone();
-   let eta = if running() && left > 0 && queue.paused.is_empty() {
-      queue.video.duration(queue.video_limit, stamp)
-         .zip(queue.game.duration(queue.game_limit, stamp))
-         .map(|(video, game)| estimate(video.max(game)))
-   } else { None };
+   let eta = queue.eta(stamp);
    if running() && total > 0 {
       title.push_str(&format!(" · 🍿 {}/{} · 🎮 {}/{}",
          queue.video.sessions(), queue.video_limit, queue.game.sessions(), queue.game_limit));
@@ -777,6 +794,36 @@ mod regression_tests {
    }
 
    #[test]
+   fn the_queue_total_stays_while_one_quest_has_no_estimate() {
+      use quest::Kind::{Achievement, Game, Video};
+      run_state().engine.set(Engine::Running);
+      let game = pending("Game", Game, 900, true);
+      let video = pending("Video", Video, 120, true);
+      let total = |second: Active| {
+         let rows = [game.clone(), second];
+         (panel_view(&rows), Queue::new(&rows).summary(now(), false))
+      };
+      DETAILS.set(true);
+      for second in [
+         Active { progress: 120, ..video.clone() },
+         Active { failures: 1, ..video.clone() },
+         Active { progress: -1, ..video.clone() },
+         pending("Werewolf", Achievement, 1, false),
+      ] {
+         let name = second.name.clone();
+         let (panel, summary) = total(second);
+         let minutes = if name == "Werewolf" { "~16m" } else { "~15m" };
+         assert_eq!(panel.progress.unwrap().end, minutes, "{name}");
+         assert!(summary.contains(minutes), "{summary}");
+      }
+      // A quest paused on its own leaves the total of the others.
+      run_state().set_paused(vec!["Video".to_owned()]);
+      assert_eq!(total(video.clone()).0.progress.unwrap().end, "~15m");
+      // With nothing left to run there is no total.
+      assert_eq!(panel_view(&[video]).progress.unwrap().end, "");
+   }
+
+   #[test]
    fn the_header_says_completed_only_for_an_ended_run_without_failures() {
       let rows = [item("done", quest::Kind::Game, true), item("failed", quest::Kind::Game, false)];
       run_state().engine.set(Engine::Running);
@@ -1032,7 +1079,10 @@ mod regression_tests {
       assert!(line.contains("One Two 三四五六七八九十") && !line.contains(char::is_control));
       let other = Active { id: "other".to_owned(), ..task.clone() };
       let lane = Lane { held: vec![&task, &other], waiting: vec![] };
-      assert_eq!(lane.duration(1, now()), None);
+      assert_eq!(lane.duration(1, now()), 1);
+      let (huge, more) = (Active { progress: 0, ..task.clone() }, Active { progress: i64::MIN, ..task.clone() });
+      let lane = Lane { held: vec![], waiting: vec![&huge, &more, &huge] };
+      assert_eq!(lane.duration(1, now()), u64::MAX);
    }
 
    #[test]
