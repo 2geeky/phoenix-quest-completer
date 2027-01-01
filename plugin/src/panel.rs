@@ -973,15 +973,33 @@ mod regression_tests {
    }
 
    #[test]
-   fn a_closed_panel_stays_closed_until_asked_for() {
+   fn closing_the_panel_stops_running_and_paused_quests() {
+      host::with(|host| host.user = Some(11));
+      for paused in [false, true] {
+         run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
+         start();
+         if paused { pause_queue(); }
+         draw_panel();
+         on_ui_event(Hook::Window, ui_handler::Event::Dismissed);
+         draw_panel();
+         assert!(float().is_none());
+         assert!(run_state().engine.get() == Engine::Stopped, "paused: {paused}");
+         assert!(run_state().queue(|items| items.is_empty()));
+         assert_eq!(host::with(|host| host.toasts.last().cloned()).unwrap(), "Phoenix Quests stopped. /phoenix start runs it again.");
+      }
+   }
+
+   #[test]
+   fn a_closed_view_only_panel_stays_closed_until_asked_for() {
       host::with(|host| host.user = Some(11));
       run_state().set_queue(vec![pending("One", quest::Kind::Video, 120, true)]);
       start();
+      run_state().watching.set(true);
       draw_panel();
       on_ui_event(Hook::Window, ui_handler::Event::Dismissed);
       draw_panel();
       assert!(float().is_none());
-      assert!(running(), "closing the panel leaves the run alone");
+      assert!(running(), "view only keeps reading the list for its notices");
       assert_eq!(host::with(|host| host.toasts.last().cloned()).unwrap(), "Panel closed. /phoenix status opens it again.");
       floating::reopen();
       draw_panel();

@@ -25,7 +25,9 @@ Times use one form everywhere: `<1m`, `~4m`, `~1h 03m`.
   collapsed. Updates preserve both settings. The `start` action restores the
   expanded panel at its initial position, near the center of a 1430 × 1000
   window. The plugin cannot read the window size to adjust that position.
-- `×` closes the panel and leaves the run alone. A toast names
+- `×` stops quest and badge work, also while paused, and closes the panel. A
+  toast names `/phoenix start`.
+- In view only, or once a run is over, `×` only closes the panel. A toast names
   `/phoenix status`, which opens the panel again. `start`, `resume` and
   `preview` open it too.
 

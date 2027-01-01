@@ -229,9 +229,23 @@ pub(crate) fn on_setting_pressed(key: &str) {
    }
 }
 
+/// The floating panel's ×. It ends quest and badge work, also a paused one. View
+/// only sends nothing and its notices do not need the panel, so there, and once
+/// a run is over, the panel only closes.
+fn close_panel() {
+   let quests = matches!(run_state().engine.get(), Engine::Running | Engine::Paused(_))
+      && !run_state().watching.get();
+   if quests || badge::active() {
+      stop();
+      toast("Phoenix Quests stopped. /phoenix start runs it again.");
+   } else {
+      floating::dismissed();
+   }
+}
+
 pub(crate) fn on_ui_event(tag: Hook, event: ui_handler::Event) {
    if tag == Hook::Window && matches!(event, ui_handler::Event::Dismissed) {
-      floating::dismissed();
+      close_panel();
       return;
    }
    // A press on the card of another account does nothing more than end it.

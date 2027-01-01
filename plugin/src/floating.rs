@@ -257,7 +257,7 @@ pub(crate) fn draw(view: Option<View>) -> bool {
    false
 }
 
-/// The user pressed the panel's close control.
+/// The user closed a panel that has no work to stop.
 pub(crate) fn dismissed() {
    DISMISSED.set(true);
    close();
