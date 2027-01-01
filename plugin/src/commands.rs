@@ -54,12 +54,23 @@ pub(crate) fn start() {
    draw_panel();
 }
 
-/// The `autoStart` setting, applied once on load. The host may not know the user
-/// yet; the loop then starts on the first turn that sees one.
+/// Applied once on load. `autoStart` runs quests. View only only reads, so with
+/// notices on it starts without that setting. The host may not know the user yet;
+/// the loop then asks again on the first turn that sees one.
 pub(crate) fn auto_start() {
-   if current_user().is_some() {
+   let options = Options::load();
+   let watches = options.view_only && options.notify;
+   if !options.auto_start && !watches {
       run_state().auto_start.set(false);
-      if traffic::manual_only() {
+   } else if current_user().is_some() {
+      run_state().auto_start.set(false);
+      if options.view_only {
+         // The panel shows the suspension. An alert at every launch adds nothing.
+         if traffic::suspended() {
+            draw_panel();
+            return;
+         }
+      } else if traffic::manual_only() {
          toast("Start on load is off for this account because Discord suspended its quests.");
          return;
       }

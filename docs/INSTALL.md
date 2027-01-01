@@ -29,7 +29,7 @@ You need [Sunbird](https://github.com/sunbird-tools/sunbird) in your Discord des
 2. Build again with steps 3 to 6.
 3. Add the new file in Sunbird.
 
-An update from a version without **View only** turns it on. Quests do not progress until you turn it off.
+An update from a version without **View only** turns it on. Quests do not progress until you turn it off. With **Notify** on, view only reads your quest list each time Discord starts.
 
 ## If something fails
 

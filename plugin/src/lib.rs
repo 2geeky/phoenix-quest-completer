@@ -133,6 +133,27 @@ enum Hook {
    Badge,
 }
 
+/// How long before its end an accepted quest is announced.
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum Reminder {
+   #[choice(value = "24", label = "24 hours")]
+   Day,
+   #[choice(value = "6", label = "6 hours")]
+   SixHours,
+   #[choice(value = "1", label = "1 hour")]
+   Hour,
+}
+
+impl Reminder {
+   const fn hours(self) -> u64 {
+      match self {
+         Self::Day => 24,
+         Self::SixHours => 6,
+         Self::Hour => 1,
+      }
+   }
+}
+
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
@@ -145,7 +166,7 @@ struct Options {
    #[setting(
       key = "autoStart",
       title = "Start on load",
-      description = "Run the engine as soon as the plugin loads. Stays off for an account whose quests Discord suspended",
+      description = "Run quests as soon as the plugin loads. Stays off for an account whose quests Discord suspended. View only with Notify on starts by itself",
       default = false
    )]
    auto_start:          bool,
@@ -207,10 +228,24 @@ struct Options {
    #[setting(
       key = "notify",
       title = "Notify",
-      description = "Toast when a quest completes",
+      description = "Toast when a quest completes. In View only, also for new quests, waiting rewards and quests about to end, and the quest list is read when Discord starts",
       default = true
    )]
    notify:              bool,
+   #[setting(
+      key = "noticeOrbsOnly",
+      title = "Notices for Orb quests only",
+      description = "In View only, toast only for quests with an Orb reward. The panel still shows the others",
+      default = false
+   )]
+   notice_orbs_only:    bool,
+   #[setting(
+      key = "endReminder",
+      title = "End reminder",
+      description = "In View only, how long before its end an accepted quest gets a toast",
+      default = Reminder::Day
+   )]
+   reminder:            Reminder,
 }
 
 impl Options {
@@ -442,10 +477,7 @@ impl Plugin for PhoenixQuests {
             &format!("no status panel on this build: {}", err.name()),
          ),
       }
-      let options = Options::load();
-      if options.auto_start {
-         auto_start();
-      }
+      auto_start();
       // All queue states share one deferred loop.
       defer(Hook::Tick.into(), 0);
       Ok(())

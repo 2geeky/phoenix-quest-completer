@@ -40,6 +40,12 @@ fn set(key: &str, value: bool) {
    host::with(|h| h.settings.insert(key.into(), sunbird::plugin::settings::Value::Switch(value)));
 }
 
+/// A plugin load with Start on load turned on.
+fn load() {
+   set("autoStart", true);
+   auto_start();
+}
+
 fn begin(server: fn(&str) -> (u16, String)) {
    host::with(|h| {
       h.user = Some(11);
@@ -1270,7 +1276,7 @@ fn held_scans() -> usize {
 fn auto_start_waits_for_the_first_user() {
    serve(video);
    host::with(|h| h.clock = 1_000_000);
-   auto_start();
+   load();
    elapse(30);
    assert_eq!((sent(), toasts()), (Vec::<String>::new(), Vec::<String>::new()));
    sign_in(Some(11));
@@ -1283,14 +1289,14 @@ fn auto_start_waits_for_the_first_user() {
 fn a_stop_or_a_manual_start_ends_the_auto_start_wait() {
    serve(video);
    host::with(|h| h.clock = 1_000_000);
-   auto_start();
+   load();
    stop();
    sign_in(Some(11));
    elapse(10);
    assert_eq!((sent(), running()), (Vec::<String>::new(), false));
 
    sign_in(None);
-   auto_start();
+   load();
    sign_in(Some(11));
    start();
    elapse(10);
@@ -1976,7 +1982,7 @@ fn a_guild_walk_of_an_ended_run_leaves_the_new_flag_set() {
 fn start_itself_ends_the_auto_start_wait() {
    serve(video);
    host::with(|h| h.clock = 1_000_000);
-   auto_start();
+   load();
    sign_in(Some(11));
    start();
    pause_command("");
@@ -1989,7 +1995,7 @@ fn start_itself_ends_the_auto_start_wait() {
 fn a_pause_before_the_first_user_ends_the_auto_start_wait() {
    serve(video);
    host::with(|h| h.clock = 1_000_000);
-   auto_start();
+   load();
    pause_command("");
    sign_in(Some(11));
    elapse(10);
@@ -2930,7 +2936,7 @@ fn a_new_badge_does_not_repeat_a_batch_still_in_flight() {
 fn start_ends_the_auto_start_wait_for_good() {
    serve(|_| listed(&[]));
    host::with(|h| h.clock = 1_000_000);
-   auto_start();
+   load();
    sign_in(Some(11));
    start();
    run_state().engine.set(Engine::Finished);
@@ -3427,7 +3433,7 @@ fn a_suspension_survives_a_reload_and_refuses_every_start() {
       serve(|_| (200, "{}".to_owned()));
       start();
       assert!(!running());
-      auto_start();
+      load();
       assert!(!running());
       let reply = host::run(start_badge(1, badge::HOUR_MS));
       assert!(reply.contains("suspended"), "{reply}");
@@ -3448,7 +3454,7 @@ fn after_a_suspension_ends_only_a_manual_start_runs_and_nothing_enrolls() {
          (200, "{}".to_owned())
       });
       set("autoEnroll", true);
-      auto_start();
+      load();
       elapse(30);
       assert_eq!(sent(), Vec::<String>::new());
       start();
@@ -3517,7 +3523,7 @@ fn view_only_is_the_default_and_sends_no_write() {
    assert_eq!(sent(), ["1: GET /quests/@me", "301: GET /quests/@me", "601: GET /quests/@me"]);
    assert!(running());
    // No warning, and each notice once.
-   assert_eq!(host::with(|h| h.toasts.clone()), ["Reward waiting · won", "Ends within a day · half"]);
+   assert_eq!(host::with(|h| h.toasts.clone()), ["Reward waiting · won", "Ends within 24 h · half", "New quest · open"]);
    let status = status_text();
    for line in ["View only", "REWARD WAITING\nwon", "ACCEPTED\nhalf · 50% · ends in 9h 49m · 🔮 700", "NOT ACCEPTED\nopen"] {
       assert!(status.contains(line), "{line}: {status}");
@@ -3546,6 +3552,111 @@ fn view_only_announces_a_completion_once_and_notify_silences_it() {
       elapse(700);
       let expected: &[&str] = if notify { &["Completed · v"] } else { &[] };
       assert_eq!(toasts(), expected);
+   }
+}
+
+/// Two open quests, one with Orbs, and an accepted one without that ends in 5 hours.
+fn notices(call: &str) -> (u16, String) {
+   assert_eq!(call, SCAN);
+   let ends = |row: String, at: &str| row.replace(r#""config":{"#, &format!(r#""config":{{"expires_at":"1970-01-01T{at}Z","#));
+   let orbs = quest("orbs", "WATCH_VIDEO", 20, false)
+      .replace(r#""config":{"#, r#""config":{"rewards_config":{"rewards":[{"orb_quantity":700}]},"#);
+   listed(&[ends(orbs, "20:16:40"), quest("plain", "WATCH_VIDEO", 20, false),
+      ends(quest("mine", "WATCH_VIDEO", 20, true), "05:16:40")])
+}
+
+/// A load with the default settings, as when Discord starts.
+fn launch(server: fn(&str) -> (u16, String)) -> Vec<String> {
+   host::with(|h| h.settings.remove("viewOnly"));
+   serve(server);
+   auto_start();
+   elapse(10);
+   toasts()
+}
+
+#[test]
+fn a_launch_in_view_only_announces_new_quests_once_across_restarts() {
+   sign_in(Some(11));
+   host::with(|h| h.clock = 1_000_000);
+   assert_eq!(launch(notices), ["Ends within 24 h · mine", "2 new quests · see /phoenix status"]);
+   assert!(running());
+   after_reload(|| {
+      assert_eq!(launch(notices), ["Ends within 24 h · mine"]);
+      // Only the added quest is new, and it is announced with its details.
+      serve(|_| {
+         let (status, body) = notices(SCAN);
+         (status, body.replace(r#""id":"orbs""#, r#""id":"fresh""#))
+      });
+      elapse(310);
+      assert_eq!(toasts(), ["New quest · fresh · 🔮 700 · ends in 19h 55m"]);
+      assert!(sent().iter().all(|call| call.ends_with(SCAN)));
+      // Another account has its own list.
+      stop();
+      host::with(|h| h.user = Some(22));
+      start();
+      elapse(10);
+      assert!(toasts().contains(&"2 new quests · see /phoenix status".to_owned()));
+   });
+}
+
+#[test]
+fn view_only_starts_on_load_only_with_notices_or_start_on_load() {
+   sign_in(Some(11));
+   set("notify", false);
+   assert_eq!(launch(notices), Vec::<String>::new());
+   assert!(!running());
+   set("autoStart", true);
+   assert_eq!(launch(notices), Vec::<String>::new());
+   assert!(running());
+}
+
+#[test]
+fn a_wait_for_the_account_does_not_start_quests_after_view_only_is_turned_off() {
+   sign_in(None);
+   assert_eq!(launch(video), Vec::<String>::new());
+   set("viewOnly", false);
+   sign_in(Some(11));
+   elapse(30);
+   assert_eq!((sent(), running()), (Vec::<String>::new(), false));
+}
+
+#[test]
+fn a_launch_in_view_only_waits_for_the_end_of_a_suspension() {
+   sign_in(Some(11));
+   traffic::suspend(11, 2_000_000);
+   after_reload(|| {
+      host::with(|h| h.clock = 1_000_000);
+      assert_eq!(launch(notices), Vec::<String>::new());
+      assert!(!running());
+      assert_eq!((sent(), host::with(|h| h.banners.len())), (Vec::<String>::new(), 0));
+   });
+   after_reload(|| {
+      host::with(|h| h.clock = 3_000_000);
+      assert_eq!(launch(notices).len(), 2);
+      assert!(sent().iter().all(|call| call.ends_with(SCAN)));
+   });
+}
+
+#[test]
+fn notices_follow_the_orb_filter_and_the_reminder_time() {
+   for (hours, ending) in [("24", true), ("6", true), ("1", false)] {
+      for orbs_only in [false, true] {
+         stop();
+         host::with(|h| {
+            h.storage.clear();
+            h.clock = 1_000_000;
+            h.settings.insert("endReminder".into(), sunbird::plugin::settings::Value::Text(hours.into()));
+         });
+         set("noticeOrbsOnly", orbs_only);
+         sign_in(Some(11));
+         let shown = launch(notices);
+         let mine = format!("Ends within {hours} h · mine");
+         assert_eq!(shown.contains(&mine), ending && !orbs_only, "{hours} {orbs_only}: {shown:?}");
+         let new = if orbs_only { "New quest · orbs · 🔮 700 · ends in 20h 00m" } else { "2 new quests · see /phoenix status" };
+         assert_eq!(shown.last().map(String::as_str), Some(new));
+         // The filter hides no quest from the status.
+         assert!(status_text().contains("plain"));
+      }
    }
 }
 

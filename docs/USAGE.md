@@ -12,7 +12,7 @@
 > [!WARNING]
 > Automated questing can get your Quest access suspended. A start with **View only** off shows this warning each time. No other setting lowers that risk.
 
-Auto-start and automatic enrollment are off by default. With enrollment on and **View only** off, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting. Start does nothing until the host reports that account, so start again if it says so. Auto-start waits for the account by itself.
+Running quests on load and automatic enrollment are off by default. [View only](#view-only) starts by itself on load while **Notify** is on. With enrollment on and **View only** off, starting the engine accepts available quests. The plugin uses the host's signed-in account. It has no separate token setting. Start does nothing until the host reports that account, so start again if it says so. Auto-start waits for the account by itself.
 
 ## Commands
 
@@ -49,7 +49,11 @@ With **View only** on, a run reads the quest list every five minutes and sends n
 
 - The panel counts rewards that wait, accepted quests and new quests. It shows up to five of them with progress and time left.
 - `/phoenix status` lists all of them with progress, end time and reward.
-- With **Notify** on, a toast appears once per quest in a run: when Discord reports it completed, when its reward waits, and when an accepted quest ends within a day.
+- With **Notify** on, a toast appears once per quest in a run: when Discord reports it completed, when its reward waits, and when an accepted quest is about to end. **End reminder** sets that time to 24, 6 or 1 hour.
+- A new quest gets one toast with its name, reward and end time. Several new quests share one toast with their number. The plugin stores the quest IDs it has seen for each account, so a restart does not announce them again. The first read announces every quest you have not accepted.
+- **Notices for Orb quests only** limits these toasts to quests with an Orb reward. The panel and the status still show the others.
+
+With **Notify** on, view only starts by itself when Discord starts. It does not start while Discord suspends quests on the account, and starts again at the first launch after the suspension ends.
 
 Turning the setting on during a run clears the queue and stops quest writes that have not left yet. Turning it off changes nothing until the next `/phoenix start`.
 
@@ -85,7 +89,7 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Setting | Storage key | Default | Behavior |
 | --- | --- | --- | --- |
 | View only | `viewOnly` | `true` | Reads the quest list and sends no quest requests. See [view only](#view-only). Also on after an update from a version without this setting. |
-| Start on load | `autoStart` | `false` | Starts the engine when the plugin loads, or when the host first reports an account. Ignored for an account whose quests Discord has suspended, also after the suspension ends. |
+| Start on load | `autoStart` | `false` | Starts the engine when the plugin loads, or when the host first reports an account. With **View only** off, ignored for an account whose quests Discord has suspended, also after the suspension ends. [View only](#view-only) also starts on load without this setting while **Notify** is on. |
 | Enroll quests | `autoEnroll` | `false` | Accepts eligible quests during a scan. Automated questing can get your Quest access suspended. Ignored in view only. Ignored for an account whose quests Discord has suspended, also after the suspension ends. |
 | Orb quests only | `orbQuestsOnly` | `false` | Filters out quests without an Orb reward. |
 | Random Delay | `randomDelay` | `15` seconds | Maximum extra delay added to initial parallel starts. Values are clamped to 0-3600 seconds. |
@@ -93,7 +97,9 @@ Defaults below come from `Options` in [lib.rs](../plugin/src/lib.rs). Existing i
 | Video Concurrency | `videoConcurrency` | `2.0` | Number of video quests that hold lane slots. Clamped to 1-4. |
 | Try To Claim Reward | `tryToClaimReward` | `false` | Attempts reward claims after completion. A claim can require a CAPTCHA. |
 | Verbose Logging | `verbose` | `false` | Logs each task write, including desktop play and claim posts. The lines name no quest or account and hold no payload or token. |
-| Notify | `notify` | `true` | Shows toasts for completion and successful claims, and the [view only](#view-only) notices. The warning at a start always shows. |
+| Notify | `notify` | `true` | Shows toasts for completion and successful claims, and the [view only](#view-only) notices. Also starts view only on load. The warning at a start always shows. |
+| Notices for Orb quests only | `noticeOrbsOnly` | `false` | Limits the view only toasts to quests with an Orb reward. Hides no quest. |
+| End reminder | `endReminder` | `24` hours | How long before its end an accepted quest gets a toast in view only: 24, 6 or 1 hour. |
 
 Video Concurrency (1-4) and Game Concurrency (1-3) are sliders. The engine clamps numeric values when it uses them. Higher concurrency does not bypass shared request pacing. Initial parallel starts in each lane are spaced by 45 seconds plus the random delay. Later replacements start when their slot is available.
 

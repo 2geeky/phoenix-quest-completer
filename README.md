@@ -15,7 +15,7 @@ A Rust plugin for [Sunbird](https://github.com/sunbird-tools/sunbird) on Discord
 
 1. Leave **View only** on to follow your quests without sending any quest progress. It is on by default.
 2. Run `/phoenix preview` to see the panel for 15 seconds without sending quest progress.
-3. Run `/phoenix start` to read your quest list. Auto-start is off by default.
+3. Run `/phoenix start` to read your quest list. Later launches of Discord read it by themselves and show a toast for new quests. Turn **Notify** off to stop that.
 
 To run quests, turn **View only** off, review enrollment and reward claims in **Settings**, and start again. Automated questing can get your Quest access suspended. View only lowers that risk only while it is on.
 
